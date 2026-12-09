@@ -38,3 +38,23 @@ def test_timeout_kills_process_group(shell, tmp_path):
     r = shell.run("r1", "tester", "sleep 30 & sleep 30", tmp_path, timeout_s=1)
     assert r.timed_out and r.exit_code == 124
     assert time.monotonic() - t < 5
+
+
+def test_untrusted_denied_trusted_runs(shell, db, tmp_path):
+    with pytest.raises(CommandDenied):
+        shell.run("r1", "t", "sudo ls", tmp_path)
+    r = shell.run("r1", "t", "echo sudo", tmp_path, trusted=True)
+    assert r.exit_code == 0 and r.output == "sudo\n"
+    assert len(db.query("SELECT * FROM tool_commands")) == 1
+    assert db.one("SELECT * FROM events WHERE type='tool.command'")
+
+
+def test_stdin_is_devnull(shell, tmp_path):
+    r = shell.run("r1", "t", "cat", tmp_path, timeout_s=5)
+    assert r.exit_code == 0 and r.output == "" and not r.timed_out
+
+
+def test_env_non_interactive(shell, tmp_path):
+    r = shell.run("r1", "t", "echo $GIT_TERMINAL_PROMPT $GCM_INTERACTIVE", tmp_path,
+                  env={"X": "1"})
+    assert r.output == "0 never\n"

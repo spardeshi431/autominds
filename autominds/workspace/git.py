@@ -35,7 +35,7 @@ class Git:
 
     def _run(self, args: str, cwd: Path | None = None, timeout_s: int | None = None) -> CmdResult:
         return self.shell.run(self.run_id, self.agent, f"{GIT} {args}", cwd or self.repo,
-                              timeout_s=timeout_s)
+                              timeout_s=timeout_s, trusted=True)
 
     def _must(self, args: str, cwd: Path | None = None) -> str:
         r = self._run(args, cwd)
@@ -46,7 +46,7 @@ class Git:
     def clone(self, url: str | None) -> None:
         if url:
             self.repo.parent.mkdir(parents=True, exist_ok=True)
-            self._must(f"clone {shlex.quote(url)} {shlex.quote(str(self.repo))}", self.repo.parent)
+            self._must(f"clone -- {shlex.quote(url)} {shlex.quote(str(self.repo))}", self.repo.parent)
             return
         self.repo.mkdir(parents=True, exist_ok=True)
         self._must("init -b main")

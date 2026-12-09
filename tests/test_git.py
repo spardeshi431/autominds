@@ -102,3 +102,11 @@ def test_show_file_reset_and_rename(git):
     git.commit_all("chore: rename")
     fs = git.changed_files("HEAD~1")
     assert [(f.path, f.status) for f in fs] == [("b.txt", "R")]
+
+
+def test_commit_message_with_deny_word_and_shell_chars_is_verbatim(git):
+    msg = 'fix: remove sudo usage "quoted" $(echo pwned)\nline2'
+    _write(git, "m.txt")
+    assert git.commit_all(msg)
+    out = git.shell.run("r1", "t", "git log -1 --format=%B", git.repo).output
+    assert out.strip() == msg

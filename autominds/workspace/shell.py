@@ -13,6 +13,9 @@ from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
 
 TAIL_CHARS = 20_000
+DRAIN_TIMEOUT_S = 10
+NON_INTERACTIVE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/true",
+                       "GCM_INTERACTIVE": "never"}
 
 
 @dataclass
@@ -40,8 +43,9 @@ class Shell:
                 raise ValueError(f"invalid deny pattern {p!r}: {e}") from e
 
     def run(self, run_id: str, agent: str, cmd: str, cwd: Path, task_id: int | None = None,
-            timeout_s: int | None = None, env: dict | None = None) -> CmdResult:
-        for pat in self._deny:
+            timeout_s: int | None = None, env: dict | None = None,
+            trusted: bool = False) -> CmdResult:
+        for pat in () if trusted else self._deny:
             if pat.search(cmd):
                 self.bus.emit(run_id, EventType.TOOL_DENIED, agent, f"denied: {cmd[:200]}",
                               task_id=task_id, cmd=cmd, pattern=pat.pattern)
@@ -49,8 +53,8 @@ class Shell:
         timeout = timeout_s if timeout_s is not None else self.default_timeout_s
         start = time.monotonic()
         proc = subprocess.Popen(
-            ["bash", "-c", cmd], cwd=cwd, env=(os.environ | env) if env else None,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+            ["bash", "-c", cmd], cwd=cwd, env=os.environ | NON_INTERACTIVE_ENV | (env or {}),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         )
         timed_out = False
         try:
@@ -62,7 +66,12 @@ class Shell:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            out, _ = proc.communicate()
+            try:
+                out, _ = proc.communicate(timeout=DRAIN_TIMEOUT_S)
+            except subprocess.TimeoutExpired as e2:
+                # a detached grandchild still holds the pipe; give up on it
+                out = e2.output or b""
+                proc.stdout.close()
             code = 124
         duration_ms = int((time.monotonic() - start) * 1000)
         text = (out or b"").decode("utf-8", errors="replace")

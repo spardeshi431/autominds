@@ -6,7 +6,7 @@ from pathlib import Path
 
 from autominds.config import ModelNotAllowed, ModelsConfig, UnknownModel
 from autominds.events import EventBus, EventType
-from autominds.hands.base import HandsResult, child_env, gateway_base, run_streaming
+from autominds.hands.base import HandsResult, build_cache_env, child_env, gateway_base, run_streaming
 from autominds.hands.brief import TaskBrief
 from autominds.stations.standards import _read_doc
 
@@ -91,6 +91,7 @@ class OpenCodeHands:
             "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(cache),
             "npm_config_cache": str(npm_cache),
+            **build_cache_env(),
         })
         tail = [*self.command, "run", "--pure", "--auto", "-m", f"autominds/{model_key}",
                 "--format", "json", "--title", f"task-{n}", "--dir", str(workdir)]

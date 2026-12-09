@@ -49,6 +49,21 @@ def child_env(extra: dict[str, str]) -> dict[str, str]:
     return {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ} | extra
 
 
+def build_cache_env(real_home: Path | None = None) -> dict[str, str]:
+    """Point build tools at the user's real caches despite the isolated hands HOME.
+
+    Values the factory process already has set win. Caches hold no prompt-visible secrets.
+    """
+    home = real_home if real_home is not None else Path(os.path.expanduser("~"))
+    defaults = {
+        "MAVEN_USER_HOME": str(home / ".m2"),
+        "MAVEN_ARGS": f"-Dmaven.repo.local={home / '.m2' / 'repository'}",
+        "GRADLE_USER_HOME": str(home / ".gradle"),
+        "PIP_CACHE_DIR": str(home / ".cache" / "pip"),
+    }
+    return {k: os.environ.get(k, v) for k, v in defaults.items()}
+
+
 def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)

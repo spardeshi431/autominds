@@ -191,3 +191,73 @@ def test_run_streaming_survives_failing_on_line(tmp_path, bus):
     assert seen == ["a", "b", "c"]
     errs = bus.db.query("SELECT summary FROM events WHERE type='error'")
     assert len(errs) == 1 and "bad handler" in errs[0]["summary"]
+
+
+CACHE_VARS = ("MAVEN_USER_HOME", "MAVEN_ARGS", "GRADLE_USER_HOME", "PIP_CACHE_DIR")
+
+
+def _fake_real_home(tmp_path, monkeypatch):
+    real = tmp_path / "realhome"
+    real.mkdir()
+    monkeypatch.setenv("HOME", str(real))
+    for k in CACHE_VARS:
+        monkeypatch.delenv(k, raising=False)
+    return real
+
+
+def test_build_cache_env_values_and_passthrough(tmp_path, monkeypatch):
+    from autominds.hands.base import build_cache_env
+    for k in CACHE_VARS:
+        monkeypatch.delenv(k, raising=False)
+    real = tmp_path / "rh"
+    assert build_cache_env(real) == {
+        "MAVEN_USER_HOME": str(real / ".m2"),
+        "MAVEN_ARGS": f"-Dmaven.repo.local={real / '.m2' / 'repository'}",
+        "GRADLE_USER_HOME": str(real / ".gradle"),
+        "PIP_CACHE_DIR": str(real / ".cache" / "pip"),
+    }
+    monkeypatch.setenv("HOME", str(real))
+    assert build_cache_env()["GRADLE_USER_HOME"] == str(real / ".gradle")
+    monkeypatch.setenv("PIP_CACHE_DIR", "/custom/pip")
+    assert build_cache_env(real)["PIP_CACHE_DIR"] == "/custom/pip"
+
+
+def test_opencode_env_shares_build_caches(tmp_path, bus, cfg, monkeypatch):
+    real = _fake_real_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
+    _run(tmp_path, bus, cfg, monkeypatch)
+    env = json.loads((tmp_path / "runs/run-1/hands/dump.json").read_text())["env"]
+    assert env["MAVEN_USER_HOME"] == str(real / ".m2")
+    assert env["MAVEN_ARGS"] == f"-Dmaven.repo.local={real / '.m2' / 'repository'}"
+    assert env["GRADLE_USER_HOME"] == str(real / ".gradle")
+    assert env["PIP_CACHE_DIR"] == str(real / ".cache" / "pip")
+    assert env["HOME"] == str(tmp_path / "runs/run-1/hands/home")
+    assert "OPENROUTER_API_KEY" not in env
+
+
+def test_opencode_env_passes_through_preset_maven_home(tmp_path, bus, cfg, monkeypatch):
+    _fake_real_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("MAVEN_USER_HOME", "/preset/m2")
+    _run(tmp_path, bus, cfg, monkeypatch)
+    env = json.loads((tmp_path / "runs/run-1/hands/dump.json").read_text())["env"]
+    assert env["MAVEN_USER_HOME"] == "/preset/m2"
+
+
+def test_miniswe_env_shares_build_caches(tmp_path, bus, cfg, monkeypatch):
+    real = _fake_real_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
+    fake = REPO / "tests" / "fixtures" / "fake_miniswe.py"
+    py = tmp_path / "fakepy"
+    py.write_text(f"#!{sys.executable}\nimport runpy, sys\n"
+                  f"sys.argv = [{str(fake)!r}] + sys.argv[1:]\n"
+                  f"runpy.run_path({str(fake)!r}, run_name='__main__')\n")
+    py.chmod(py.stat().st_mode | stat.S_IEXEC)
+    work = tmp_path / "work"
+    work.mkdir()
+    MiniSweHands(bus, tmp_path / "runs", cfg.models, python=str(py)).run(
+        _brief(), work, "qwen3-coder", "http://gw", 30, 1)
+    env = json.loads((tmp_path / "runs/run-1/hands/dump.json").read_text())["env"]
+    assert env["MAVEN_USER_HOME"] == str(real / ".m2")
+    assert env["PIP_CACHE_DIR"] == str(real / ".cache" / "pip")
+    assert env["HOME"] == str(tmp_path / "runs/run-1/hands/home")
+    assert "OPENROUTER_API_KEY" not in env

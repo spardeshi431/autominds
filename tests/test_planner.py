@@ -97,6 +97,7 @@ def test_planner_gives_up_after_two_reasks(ctx_factory):
         run_planner(ctx, SPEC, "ctx", rmap, False)
     assert e.value.errors
     assert len(ctx.llm.calls) == 3
+    assert ctx.db.query("SELECT 1 FROM tasks WHERE run_id='run-test'") == []
 
 
 def _seed(ctx_factory, script, ids=(1, 2, 3)):
@@ -146,3 +147,70 @@ def test_replan_dropped_pending_task_is_skipped(ctx_factory):
     row = ctx.db.one("SELECT status, blocked_reason FROM tasks WHERE run_id='run-test' AND id=3")
     assert row["status"] == "skipped" and row["blocked_reason"] == "dropped by replan"
     assert "pending3" in ctx.read_artifact("plan_diff.md")
+
+
+def _replan_with(ctx_factory, returned_tasks, ids=(1, 2, 4)):
+    ctx, rmap, old = _seed(ctx_factory, [plan_of(*returned_tasks)], ids=ids)
+    return replan(ctx, SPEC, SPEC.model_copy(deep=True), old, {1, 2}, repo_map=rmap)
+
+
+def _base():
+    return [task(1, acceptance=["AC-1"], contract_items=["C-1"]),
+            task(2, acceptance=["AC-2"], depends_on=[1])]
+
+
+def test_replan_two_stale_ids(ctx_factory):
+    # old ids 1,2,5 (done 1,2; pending 5); stale ids 3 and 4
+    ctx, rmap = _planner_ctx(ctx_factory, [])
+    mk = plan_of(*_base(), task(5, title="p5", depends_on=[2]))
+    for t in mk.tasks:
+        ctx.db.insert("tasks", run_id="run-test", id=t.id, title=t.title, kind=t.kind,
+                      goal=t.goal, spec_json=t.model_dump_json(), status="pending")
+    ctx.llm.script["planner"] = [plan_of(*_base(), task(3, title="s3"), task(4, title="s4"),
+                                         task(5, title="p5", depends_on=[2]))]
+    out = replan(ctx, SPEC, SPEC, mk, {1, 2}, repo_map=rmap)
+    ids = {t.title: t.id for t in out.tasks}
+    assert ids["s3"] == 6 and ids["s4"] == 7 and ids["p5"] == 5
+    assert len({t.id for t in out.tasks}) == len(out.tasks)
+
+
+def test_replan_stale_collides_with_new_id(ctx_factory):
+    out = _replan_with(ctx_factory, [*_base(), task(3, title="stale"),
+                                     task(4, title="p4"), task(5, title="new")])
+    ids = {t.title: t.id for t in out.tasks}
+    assert ids == {"t1": 1, "t2": 2, "p4": 4, "new": 5, "stale": 6}
+    assert len({t.id for t in out.tasks}) == len(out.tasks)
+
+
+def test_replan_dependency_on_stale_is_remapped(ctx_factory):
+    # stale 3 -> 8 (after max(4, 7)); the new task 7 depends on it, so the remapped
+    # (forward) reference is reported to the planner rather than silently reordered.
+    ctx, rmap, old = _seed(ctx_factory, [], ids=(1, 2, 4))
+    bad = plan_of(*_base(), task(3, title="stale"), task(4, title="p4"),
+                  task(7, title="new", depends_on=[3]))
+    ctx.llm.script["planner"] = [bad, bad, bad]
+    with pytest.raises(PlanInvalid) as e:
+        replan(ctx, SPEC, SPEC.model_copy(deep=True), old, {1, 2}, repo_map=rmap)
+    assert any("task 7 depends on 8" in x for x in e.value.errors)
+
+
+def test_validate_unknown_references(tmp_path):
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc/ops.py").write_text("x")
+    lim = Limits()
+    for field, val, needle in (("depends_on", [9], "depends on unknown task 9"),
+                               ("acceptance", ["AC-1", "AC-2", "AC-9"], "unknown AC-9"),
+                               ("contract_items", ["C-1", "C-9"], "unknown C-9")):
+        p = good_plan().model_dump()
+        p["tasks"][1][field] = val
+        errs = validate_plan(Plan.model_validate(p), SPEC, tmp_path, lim, False)
+        assert any(needle in e for e in errs), (needle, errs)
+
+
+def test_validate_removed_ac_reference_ok(tmp_path):
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc/ops.py").write_text("x")
+    spec = SPEC.model_copy(deep=True)
+    spec.acceptance[1].status = "removed"
+    p = plan_of(task(1, acceptance=["AC-1", "AC-2"], contract_items=["C-1"]))
+    assert validate_plan(p, spec, tmp_path, Limits(), False) == []

@@ -37,6 +37,9 @@ def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield
                       f"and {limits.plan_max_tasks}")
     prev = None
     seen: set[int] = set()
+    all_ids = {t.id for t in tasks}
+    known_ac = {a.id for a in spec.acceptance}
+    known_c = {c.id for c in spec.contract}
     for t in tasks:
         if t.id in seen:
             errors.append(f"task id {t.id} is not unique")
@@ -44,8 +47,16 @@ def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield
             errors.append(f"task ids must be strictly increasing; {t.id} follows {prev}")
         seen.add(t.id)
         prev = t.id
+        for ac in t.acceptance:
+            if ac not in known_ac:
+                errors.append(f"task {t.id} references unknown {ac}")
+        for c in t.contract_items:
+            if c not in known_c:
+                errors.append(f"task {t.id} references unknown {c}")
         for d in t.depends_on:
-            if d >= t.id:
+            if d not in all_ids:
+                errors.append(f"task {t.id} depends on unknown task {d}")
+            elif d >= t.id:
                 errors.append(f"task {t.id} depends on {d}, which is not an earlier task id")
         new_files = {_norm(f) for f in t.new_files}
         if not greenfield:
@@ -145,21 +156,16 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
                     schema=json.dumps(Plan.model_json_schema()))
 
     def fixup(p: Plan) -> Plan:
+        returned = [t for t in p.tasks if t.id not in done_ids]
+        nxt = max(old_max, *(t.id for t in p.tasks)) + 1
         remap: dict[int, int] = {}
-        nxt = old_max
-        kept: list[PlanTask] = []
-        for t in p.tasks:
-            if t.id in done_ids:
-                continue
+        for t in returned:
             if t.id <= old_max and t.id not in old_pending:
-                nxt += 1
                 remap[t.id] = nxt
-                t = t.model_copy(update={"id": nxt})
-            elif t.id > old_max:
-                nxt = max(nxt, t.id)
-            kept.append(t)
-        kept = [t.model_copy(update={"depends_on": [remap.get(d, d) for d in t.depends_on]})
-                for t in kept]
+                nxt += 1
+        kept = [t.model_copy(update={"id": remap.get(t.id, t.id),
+                                     "depends_on": [remap.get(d, d) for d in t.depends_on]})
+                for t in returned]
         merged = [old_by_id[i] for i in sorted(done_ids) if i in old_by_id] + kept
         return Plan(version=plan.version + 1, tasks=sorted(merged, key=lambda t: t.id))
 

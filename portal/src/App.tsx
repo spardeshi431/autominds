@@ -3,6 +3,9 @@ import { Nav } from "./components/Nav";
 import NewRun from "./pages/NewRun";
 import FactoryFloor from "./pages/FactoryFloor";
 import Observability from "./pages/Observability";
+import Runs from "./pages/Runs";
+import Models from "./pages/Models";
+import Bench from "./pages/Bench";
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -24,12 +27,12 @@ export default function App() {
         </header>
         <main>
           <Routes>
-            <Route path="/" element={<Placeholder title="Runs" />} />
+            <Route path="/" element={<Runs />} />
             <Route path="/new" element={<NewRun />} />
             <Route path="/runs/:id" element={<FactoryFloor />} />
             <Route path="/runs/:id/observability" element={<Observability />} />
-            <Route path="/models" element={<Placeholder title="Models" />} />
-            <Route path="/bench" element={<Placeholder title="Bench" />} />
+            <Route path="/models" element={<Models />} />
+            <Route path="/bench" element={<Bench />} />
             <Route path="*" element={<Placeholder title="Not found" />} />
           </Routes>
         </main>

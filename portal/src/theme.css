@@ -226,3 +226,18 @@ p.form-error { padding-left: 0; }
 
 .other-legend { font-size: 0.75rem; color: var(--coditas-grey-1); margin: 0 0 var(--space-2); }
 .other-legend .tl-key { background: var(--series-other); }
+
+/* ---- Runs / Models / Bench ---- */
+/* Probe heat-table: one-hue sequential blue ramp (dataviz palette steps 100/200/300/550/700); the score is always printed in the cell. */
+.heat { text-align: center; font-weight: 600; }
+.heat-0 { background: #cce3fd; color: var(--coditas-text); }
+.heat-1 { background: #9dc8f7; color: var(--coditas-text); }
+.heat-2 { background: #6aabf1; color: var(--coditas-text); }
+.heat-3 { background: #1b64be; color: #fff; }
+.heat-4 { background: #0e3d7e; color: #fff; }
+.heat-none { text-align: center; color: var(--coditas-grey-1); }
+.model-closed td { color: var(--coditas-grey-1); background: var(--coditas-grey-3); }
+.role-chip { display: inline-block; margin: 0 var(--space-1) var(--space-1) 0; padding: 2px 8px; font-size: 0.75rem; }
+.btn-sm { padding: 6px 12px; font-size: 0.8125rem; }
+.test-error { padding-left: 0; margin: var(--space-1) 0 0; }
+.row-links { white-space: nowrap; }

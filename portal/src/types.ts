@@ -226,6 +226,12 @@ export interface ProbeResult {
   latency_ms: number | null;
   tokens: number | null;
   ts: string | null;
+  run_id?: string | null;
+}
+
+export interface ProbeSuggested {
+  run_id: string;
+  roles: Record<string, string[]>;
 }
 
 export interface BenchResult {

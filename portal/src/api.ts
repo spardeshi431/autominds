@@ -1,6 +1,6 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
-  LlmCallSummary, ModelsResponse, ModelTestResult, ProbeResult, Question, RunCreated, RunDetail,
+  LlmCallSummary, ModelsResponse, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
   RunSummary, StatusPost, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
 } from "./types";
 
@@ -82,5 +82,6 @@ export const getModels = () => http<ModelsResponse>("/api/models");
 export const testModel = (key: string) =>
   http<ModelTestResult>(`/api/models/${enc(key)}/test`, { method: "POST" });
 export const getProbe = () => http<ProbeResult[]>("/api/probe/latest");
+export const getProbeSuggested = () => http<ProbeSuggested>("/api/probe/suggested");
 export const runProbe = () => http<void>("/api/probe", { method: "POST" });
 export const getBench = () => http<BenchResult[]>("/api/bench");

@@ -52,7 +52,8 @@ def test_happy_path_two_tasks(orch_env):
     stations = env.db.query("SELECT name, status FROM stations WHERE run_id=? AND task_id IS NULL "
                             "ORDER BY id", (rid,))
     assert [(s["name"], s["status"]) for s in stations] == [
-        ("scout", "done"), ("standards", "done"), ("analyst", "done"), ("planner", "done")]
+        ("scout", "done"), ("standards", "done"), ("analyst", "done"), ("planner", "done"),
+        ("final_qa", "done"), ("deploy", "done"), ("report", "done")]
     assert [e["type"] for e in _events(env, rid, "run.finished")] == ["run.finished"]
     assert len(_events(env, rid, "station.enter")) == len(_events(env, rid, "station.exit"))
     assert {r["status"] for r in env.db.query(
@@ -220,7 +221,7 @@ def test_resume_after_station_failure_reuses_done_stations(orch_env):
     assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
     assert env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"] is None
     assert [c["agent"] for c in env.llm.calls] == ["scout", "analyst", "analyst", "planner",
-                                                   "reviewer"]
+                                                   "reviewer", "qa", "reporter"]
     clones = env.db.query("SELECT cmd FROM tool_commands WHERE run_id=? AND cmd LIKE '%clone%'",
                           (rid,))
     assert len(clones) == 1
@@ -506,3 +507,61 @@ def test_recover_stale_runs(orch_env, monkeypatch):
     env.orch.resume(stale)
     assert env.orch.wait(stale, timeout_s=TIMEOUT) == "done"
     assert _tasks(env, stale)[1]["status"] == "merged"
+
+
+def _coverage_env(env, qa):
+    from autominds.stations.qa import QAMapping, QARow
+    task = _task(1)
+    task.acceptance = ["AC-1", "AC-2"]
+    plan = _plan(task)
+    spec = Spec(summary="s", contract=[], acceptance=[
+        AcceptanceCriterion(id="AC-1", text="one"), AcceptanceCriterion(id="AC-2", text="two")])
+    env.llm.script["qa"] = [QAMapping(rows=[QARow(ac=a, covered_by=c) for a, c in m]) for m in qa]
+    env.llm.script["reporter"] = ["done"]
+    return plan, spec
+
+
+def test_orchestrator_adds_coverage_task_once(orch_env):
+    env = orch_env
+    plan, spec = _coverage_env(env, [[("AC-1", ["tests/test_ops.py::test_add"])],
+                                     [("AC-1", ["tests/test_ops.py::test_add"])]])
+    ops_test = {"tests/test_ops.py": "from calc.ops import add\n\n\ndef test_add():\n"
+                                     "    assert add(1, 2) == 3\n"}
+    cover = {"tests/test_cover.py": "def test_two():\n    assert 1 + 1 == 2\n"}
+    rid, status = env.run(plan, {(1, 0): ops_test, (2, 0): cover}, spec=spec,
+                          reviews=[APPROVE, APPROVE])
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    tasks = _tasks(env, rid)
+    assert tasks[2]["blocked_reason"] is None, tasks[2]["blocked_reason"]
+    assert sorted(tasks) == [1, 2] and tasks[2]["kind"] == "test" and tasks[2]["status"] == "merged"
+    assert "AC-2" in tasks[2]["title"]
+    assert [e["summary"] for e in _events(env, rid, "decision")].count("coverage task added") == 1
+    names = [r["name"] for r in env.db.query("SELECT name FROM stations WHERE run_id=? AND "
+                                              "task_id IS NULL ORDER BY id", (rid,))]
+    assert names[-4:] == ["final_qa", "final_qa_recheck", "deploy", "report"]
+    assert (env.cfg.factory.runs_dir / rid / "artifacts" / "REPORT.md").exists()
+    assert json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "plan.json").read_text())["version"] == 2
+    assert len(env.hands.calls) == 2  # no second coverage task although AC-2 stayed uncovered
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_coverage_task_resume_never_adds_a_second(orch_env):
+    env = orch_env
+    mapping = [("AC-1", ["tests/test_ops.py::test_add"])]
+    plan, spec = _coverage_env(env, [mapping, mapping])
+    env.hands.crash_on.add((2, 0))
+    ops_test = {"tests/test_ops.py": "from calc.ops import add\n\n\ndef test_add():\n"
+                                     "    assert add(1, 2) == 3\n"}
+    cover = {"tests/test_cover.py": "def test_two():\n    assert 1 + 1 == 2\n"}
+    rid, status = env.run(plan, {(1, 0): ops_test, (2, 0): cover}, spec=spec,
+                          reviews=[APPROVE, APPROVE])
+    assert status == "failed" and sorted(_tasks(env, rid)) == [1, 2]
+    env.hands.crash_on.clear()
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    tasks = _tasks(env, rid)
+    assert sorted(tasks) == [1, 2] and tasks[2]["status"] == "merged"
+    assert [e["summary"] for e in _events(env, rid, "decision")].count("coverage task added") == 1
+    done = [r["name"] for r in env.db.query(
+        "SELECT name FROM stations WHERE run_id=? AND task_id IS NULL AND status='done'", (rid,))]
+    assert done.count("final_qa") == 1 and done.count("final_qa_recheck") == 1

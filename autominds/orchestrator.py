@@ -6,7 +6,6 @@ whose dependencies never merged. Runs resume from DB state after a crash or a pa
 """
 from __future__ import annotations
 
-import importlib
 import json
 import secrets
 import shutil
@@ -34,7 +33,10 @@ from autominds.stations.analyst import run_analyst, update_spec
 from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult, run_gate
 from autominds.stations.merge import run_merge
-from autominds.stations.planner import replan, run_planner
+from autominds.stations.deployer import run_deploy
+from autominds.stations.planner import _task_row, replan, run_planner
+from autominds.stations.qa import Acceptance, run_final_qa
+from autominds.stations.reporter import run_report
 from autominds.stations.reviewer import run_reviewer
 from autominds.stations.scout import ScoutResult, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
@@ -42,6 +44,7 @@ from autominds.workspace.detect import Commands
 from autominds.workspace.git import Git, GitError
 from autominds.workspace.repomap import RepoMap
 from autominds.workspace.shell import Shell
+from autominds.workspace.testdiff import is_test_file
 from autominds.workspace.testparse import TestResult
 
 ACTOR = "orchestrator"
@@ -53,7 +56,11 @@ INTERRUPTED = "interrupted; redone on resume"
 STALE = "process restarted while running"
 RETRY = "retry blocked task {id} once on a fresh branch"
 ERROR_TB_CHARS = 2000
-STATION_AGENT = {"final_qa": "qa", "deploy": "deployer", "report": "reporter"}
+STATION_AGENT = {"final_qa": "qa", "final_qa_recheck": "qa", "deploy": "deployer",
+                 "report": "reporter"}
+COVERAGE_TITLE = "Coverage: tests for "
+COVERAGE_DECISION = "coverage task added"
+COVERAGE_FILES = 8
 
 
 class _Stop(Exception):
@@ -89,14 +96,6 @@ class _TaskRun:
     review_items: list[str] = field(default_factory=list)
     base_ref: str | None = None
     model: str | None = None
-
-
-def _optional(module: str, name: str) -> Callable | None:
-    """The hook `module.name`, or None while the module (a later task) does not exist yet."""
-    try:
-        return getattr(importlib.import_module(module), name)
-    except (ImportError, AttributeError):
-        return None
 
 
 def _local_now() -> datetime:
@@ -297,13 +296,62 @@ class Orchestrator:
         self._task_loop(ctx, st)
 
         commands = st.scout.commands
-        hooks = (("final_qa", "autominds.stations.qa", "run_final_qa", (st.spec, st.plan, commands)),
-                 ("deploy", "autominds.stations.deployer", "run_deploy", (commands,)),
-                 ("report", "autominds.stations.reporter", "run_report", ()))
-        for name, module, fn_name, args in hooks:
-            hook = _optional(module, fn_name)
-            if hook is not None:
-                self._station(ctx, name, lambda h=hook, a=args: h(ctx, *a))
+        acceptance = self._station(
+            ctx, "final_qa", lambda: run_final_qa(ctx, st.spec, commands, target),
+            load=lambda: Acceptance.model_validate_json(ctx.read_artifact("acceptance.json")))
+        self._coverage(ctx, st, acceptance)
+        self._station(ctx, "deploy", lambda: run_deploy(ctx, commands))
+        self._station(ctx, "report", lambda: run_report(ctx))
+
+    # ---------------------------------------------------------------- coverage task
+
+    def _coverage_row(self, ctx: RunContext) -> dict | None:
+        return ctx.db.one("SELECT * FROM tasks WHERE run_id=? AND title LIKE ? ORDER BY id LIMIT 1",
+                          (ctx.run_id, COVERAGE_TITLE + "%"))
+
+    def _coverage(self, ctx: RunContext, st: _RunState, acceptance: Acceptance) -> None:
+        """After the first final QA: at most one `test` task for the uncovered ACs (ruling 4).
+        The decision event and the tasks row are the persistent markers, so a resume never adds
+        a second one; it only finishes the recheck."""
+        existing = self._coverage_row(ctx)
+        done = ctx.db.one("SELECT 1 FROM events WHERE run_id=? AND type=? AND summary=?",
+                          (ctx.run_id, str(EventType.DECISION), COVERAGE_DECISION)) is not None
+        if existing is None and not done:
+            uncovered = [r.ac for r in acceptance.rows if r.status == "uncovered"]
+            normal = ctx.clock is None or ctx.clock.phase() == "normal"
+            if (not acceptance.mapped or not uncovered or not normal
+                    or self.budget_exhausted.get(ctx.run_id)):
+                return
+            task = self._add_coverage_task(ctx, st, uncovered)
+            self._decide_once(ctx, COVERAGE_DECISION, task_id=task.id, acs=uncovered)
+            self._do_task(ctx, st, task)
+        else:
+            if not done:
+                self._decide_once(ctx, COVERAGE_DECISION, task_id=existing["id"])
+            task = next((t for t in st.plan.tasks if existing and t.id == existing["id"]), None)
+            if task is not None and existing["status"] in RUNNABLE:
+                self._do_task(ctx, st, task)
+        commands = st.scout.commands
+        self._station(
+            ctx, "final_qa_recheck", lambda: run_final_qa(ctx, st.spec, commands, st.target),
+            load=lambda: None)
+
+    def _add_coverage_task(self, ctx: RunContext, st: _RunState, ids: list[str]) -> PlanTask:
+        tracked = ctx.shell.run(ctx.run_id, "orchestrator", "git ls-files", ctx.workdir).output
+        files = [f for f in tracked.splitlines() if f and is_test_file(f)][:COVERAGE_FILES]
+        top = max([t.id for t in st.plan.tasks] + list(self._task_rows(ctx)))
+        joined = ", ".join(ids)
+        task = PlanTask(id=top + 1, title=f"{COVERAGE_TITLE}{joined}", kind="test",
+                        goal=f"Add tests that verify {joined} as written in the spec",
+                        acceptance=ids, contract_items=[], files=files,
+                        tests_to_add=[f"test for {i}" for i in ids])
+        _task_row(ctx, task)
+        st.plan = st.plan.model_copy(update={"version": st.plan.version + 1,
+                                             "tasks": [*st.plan.tasks, task]})
+        ctx.write_artifact("plan.json", st.plan)
+        ctx.write_artifact(f"plan_v{st.plan.version}.json", st.plan)
+        ctx.write_artifact("plan.md", st.plan.to_markdown())
+        return task
 
     # ---------------------------------------------------------------- change requests
 

@@ -22,6 +22,7 @@ from autominds.config import AppConfig, load_config
 from autominds.db import DB
 from autominds.events import EventBus
 from autominds.gateway.core import Gateway, GatewayError
+from autominds.human import record_human_intervention
 from autominds.status_reporter import StatusReporter
 from autominds.watchdog import Watchdog
 
@@ -172,6 +173,7 @@ def resume(run_id: str, port: int = typer.Option(None, "--port")):
     except Exception as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(2) from e
+    record_human_intervention(db, fastapi_app.state.bus, run_id, "resume", "cli")
     code = _follow(fastapi_app, run_id)
     server.should_exit = True
     raise typer.Exit(code)

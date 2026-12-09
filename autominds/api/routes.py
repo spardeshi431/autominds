@@ -1,0 +1,434 @@
+"""Portal JSON API (/api) and the server-sent-events stream."""
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import re
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+
+from autominds.api import schemas as S
+from autominds.db import DB
+from autominds.human import record_human_intervention
+from autominds.intake import submit_change_request
+from autominds.metrics import compute_metrics
+from autominds.orchestrator import STATION_AGENT
+
+api_router = APIRouter(prefix="/api")
+
+TITLE_MAX = 80
+EVENT_LIMIT_MAX = 2000
+STREAM_POLL_S, METRICS_EVERY_S, HEARTBEAT_EVERY_S = 1.0, 2.0, 15.0
+FINISHED = ("done", "failed", "aborted")
+
+
+def _db(request: Request) -> DB:
+    return request.app.state.db
+
+
+def _run_row(db: DB, run_id: str) -> dict:
+    row = db.one("SELECT * FROM runs WHERE id=?", (run_id,))
+    if row is None:
+        raise HTTPException(404, f"unknown run {run_id}")
+    return row
+
+
+def _parse(ts: str | None) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(ts) if ts else None
+    except ValueError:
+        return None
+    if dt is not None and dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _json(text: str | None, default=None):
+    if not text:
+        return default
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text if default is None else default
+
+
+def _title(problem: str | None) -> str:
+    for line in (problem or "").splitlines():
+        line = line.strip().lstrip("#").strip()
+        if line:
+            return line[:TITLE_MAX]
+    return ""
+
+
+def _event(row: dict) -> S.Event:
+    payload = _json(row["payload_json"], {})
+    return S.Event(id=row["id"], ts=row["ts"], type=row["type"], actor=row["actor"],
+                   summary=row["summary"], task_id=row["task_id"],
+                   payload=payload if isinstance(payload, dict) else {"value": payload})
+
+
+def _events_after(db: DB, run_id: str, after: int, limit: int = EVENT_LIMIT_MAX) -> list[S.Event]:
+    return [_event(r) for r in db.query(
+        "SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT ?", (run_id, after, limit))]
+
+
+# ------------------------------------------------------------------ runs
+
+def _summary(db: DB, run: dict) -> S.RunSummary:
+    m = compute_metrics(db, run["id"])
+    tokens = db.one("SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM llm_calls "
+                    "WHERE run_id=?", (run["id"],))["n"]
+    created = _parse(run["created_at"])
+    end = datetime.now(timezone.utc)
+    if run["status"] in FINISHED:
+        last = db.one("SELECT ts FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", (run["id"],))
+        end = _parse(last["ts"]) if last else None
+        end = end or created
+    duration = max(0.0, (end - created).total_seconds()) if created and end else 0.0
+    return S.RunSummary(id=run["id"], created_at=run["created_at"], status=run["status"],
+                        repo_url=run["repo_url"], problem_title=_title(run["problem"]),
+                        percent_complete=m.percent_complete, cost_usd=m.cost_usd, tokens=tokens,
+                        duration_s=duration)
+
+
+@api_router.get("/runs", response_model=list[S.RunSummary])
+def list_runs(request: Request):
+    db = _db(request)
+    return [_summary(db, r) for r in db.query("SELECT * FROM runs ORDER BY created_at DESC, id DESC")]
+
+
+def _safe_name(name: str | None) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]", "_", Path((name or "").replace("\\", "/")).name).lstrip(".")
+    return base or "standards.txt"
+
+
+@api_router.post("/runs", response_model=S.RunCreated)
+async def create_run(
+    request: Request,
+    problem: Annotated[str, Form()] = "",
+    repo_url: Annotated[str | None, Form()] = None,
+    empty: Annotated[bool, Form()] = False,
+    target_branch: Annotated[str, Form()] = "main",
+    freeze_at: Annotated[str | None, Form()] = None,
+    checkpoint_at: Annotated[str | None, Form()] = None,
+    standards: Annotated[list[UploadFile] | None, File()] = None,
+):
+    repo_url = (repo_url or "").strip() or None
+    if not problem.strip():
+        raise HTTPException(422, "problem must not be empty")
+    if bool(repo_url) == empty:
+        raise HTTPException(422, "give exactly one of repo_url or empty=true")
+    orch = request.app.state.orchestrator
+    uploads = [(_safe_name(f.filename), await f.read()) for f in standards or [] if f.filename]
+
+    def create() -> str:
+        with tempfile.TemporaryDirectory(prefix="autominds-standards-") as tmp:
+            docs = []
+            for i, (name, data) in enumerate(uploads):
+                folder = Path(tmp) / str(i)  # same basename twice must not overwrite
+                folder.mkdir()
+                (folder / name).write_bytes(data)
+                docs.append(folder / name)
+            run_id = orch.create_run(problem, repo_url, target_branch, docs,
+                                     (freeze_at or None), (checkpoint_at or None))
+        orch.start(run_id)
+        return run_id
+
+    try:
+        run_id = await run_in_threadpool(create)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return S.RunCreated(run_id=run_id)
+
+
+@api_router.get("/runs/{run_id}", response_model=S.RunDetail)
+def run_detail(run_id: str, request: Request):
+    db = _db(request)
+    run = _run_row(db, run_id)
+    return S.RunDetail(
+        run=S.RunRow(**{k: run[k] for k in S.RunRow.model_fields}),
+        metrics=compute_metrics(db, run_id),
+        stations=db.query("SELECT * FROM stations WHERE run_id=? ORDER BY id", (run_id,)),
+        tasks=db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY id", (run_id,)),
+        artifacts=db.query("SELECT name, kind, updated_at FROM artifacts WHERE run_id=? ORDER BY name",
+                           (run_id,)))
+
+
+@api_router.get("/runs/{run_id}/events", response_model=list[S.Event])
+def run_events(run_id: str, request: Request, after: int = 0, type: str | None = None,
+               agent: str | None = None, task: int | None = None,
+               limit: Annotated[int, Query(ge=1, le=EVENT_LIMIT_MAX)] = 500):
+    db = _db(request)
+    _run_row(db, run_id)
+    sql, args = "SELECT * FROM events WHERE run_id=? AND id>?", [run_id, after]
+    for column, value in (("type", type), ("actor", agent), ("task_id", task)):
+        if value is not None:
+            sql += f" AND {column}=?"
+            args.append(value)
+    return [_event(r) for r in db.query(sql + " ORDER BY id LIMIT ?", (*args, limit))]
+
+
+@api_router.get("/runs/{run_id}/audit.json", response_model=list[S.Event])
+def audit(run_id: str, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    events = [e.model_dump() for e in _events_after(db, run_id, 0, -1)]
+    return JSONResponse(events, headers={
+        "Content-Disposition": f'attachment; filename="audit-{run_id}.json"'})
+
+
+# ------------------------------------------------------------------ SSE
+
+def _frame(event: str, data: str, event_id: int | None = None) -> str:
+    head = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{head}event: {event}\ndata: {data}\n\n"
+
+
+@api_router.get("/runs/{run_id}/stream")
+async def stream(run_id: str, request: Request, after: int | None = None,
+                 timeout_s: float | None = None, last_event_id: Annotated[str | None, Header()] = None):
+    db = _db(request)
+    await run_in_threadpool(_run_row, db, run_id)
+    if after is None:
+        after = int(last_event_id) if last_event_id and last_event_id.isdigit() else 0
+
+    async def gen():
+        cursor, started = after, time.monotonic()
+        last_metrics = last_beat = float("-inf")
+        while True:
+            now = time.monotonic()
+            if timeout_s is not None and now - started >= timeout_s:
+                return
+            if await request.is_disconnected():
+                return
+            for ev in await run_in_threadpool(_events_after, db, run_id, cursor):
+                cursor = ev.id
+                yield _frame("event", ev.model_dump_json(), ev.id)
+                last_beat = now
+            if now - last_metrics >= METRICS_EVERY_S:
+                last_metrics = now
+                m = await run_in_threadpool(compute_metrics, db, run_id)
+                yield _frame("metrics", m.model_dump_json())
+                last_beat = now
+            if now - last_beat >= HEARTBEAT_EVERY_S:
+                last_beat = now
+                yield ": heartbeat\n\n"
+            await asyncio.sleep(STREAM_POLL_S)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ------------------------------------------------------------------ agents, usage, calls
+
+@api_router.get("/runs/{run_id}/agents", response_model=list[S.AgentCard])
+def agents(run_id: str, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    usage = {r["agent"]: r for r in db.query(
+        "SELECT agent, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS tin, "
+        "COALESCE(SUM(completion_tokens),0) AS tout, COALESCE(SUM(cost_usd),0) AS cost, "
+        "COALESCE(AVG(latency_ms),0) AS lat FROM llm_calls WHERE run_id=? GROUP BY agent", (run_id,))}
+    spent: dict[str, float] = {}
+    for st in db.query("SELECT name, started_at, ended_at FROM stations WHERE run_id=?", (run_id,)):
+        a, b = _parse(st["started_at"]), _parse(st["ended_at"])
+        if a and b:
+            spent[st["name"]] = spent.get(st["name"], 0.0) + max(0.0, (b - a).total_seconds())
+    cards = []
+    for row in db.query("SELECT * FROM agent_state WHERE run_id=? ORDER BY agent", (run_id,)):
+        u = usage.get(row["agent"], {})
+        cards.append(S.AgentCard(
+            agent=row["agent"], status=row["status"], task_id=row["task_id"], step=row["step"],
+            model_key=row["model_key"], updated_at=row["updated_at"], calls=u.get("calls", 0),
+            tokens_in=u.get("tin", 0), tokens_out=u.get("tout", 0),
+            cost_usd=round(u.get("cost", 0.0), 6), avg_latency_ms=u.get("lat", 0.0),
+            time_spent_s=spent.get(row["agent"], 0.0)))
+    return cards
+
+
+@api_router.get("/runs/{run_id}/timeline", response_model=list[S.TimelineItem])
+def timeline(run_id: str, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    return [S.TimelineItem(name=r["name"], agent=STATION_AGENT.get(r["name"], r["name"]),
+                           task_id=r["task_id"], start=r["started_at"], end=r["ended_at"],
+                           status=r["status"])
+            for r in db.query("SELECT * FROM stations WHERE run_id=? ORDER BY id", (run_id,))]
+
+
+_GROUPS = {"agent": "agent", "model": "model_key", "task": "task_id"}
+
+
+@api_router.get("/runs/{run_id}/usage", response_model=list[S.UsageRow])
+def usage(run_id: str, request: Request, group: Literal["agent", "model", "task"] = "agent"):
+    db = _db(request)
+    _run_row(db, run_id)
+    col = _GROUPS[group]
+    rows = db.query(
+        f"SELECT {col} AS k, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS tin, "
+        "COALESCE(SUM(completion_tokens),0) AS tout, COALESCE(SUM(cost_usd),0) AS cost "
+        f"FROM llm_calls WHERE run_id=? GROUP BY {col} ORDER BY {col}", (run_id,))
+    return [S.UsageRow(key="-" if r["k"] is None else str(r["k"]), calls=r["calls"],
+                       tokens_in=r["tin"], tokens_out=r["tout"], cost_usd=round(r["cost"], 6))
+            for r in rows]
+
+
+CALL_COLUMNS = ", ".join(S.LlmCallSummary.model_fields)
+
+
+@api_router.get("/runs/{run_id}/llm-calls", response_model=list[S.LlmCallSummary])
+def llm_calls(run_id: str, request: Request, agent: str | None = None, model: str | None = None,
+              task: int | None = None):
+    db = _db(request)
+    _run_row(db, run_id)
+    sql, args = f"SELECT {CALL_COLUMNS} FROM llm_calls WHERE run_id=?", [run_id]
+    for column, value in (("agent", agent), ("model_key", model), ("task_id", task)):
+        if value is not None:
+            sql += f" AND {column}=?"
+            args.append(value)
+    return db.query(sql + " ORDER BY id", tuple(args))
+
+
+@api_router.get("/llm-calls/{call_id}", response_model=S.LlmCallDetail)
+def llm_call(call_id: int, request: Request):
+    row = _db(request).one("SELECT * FROM llm_calls WHERE id=?", (call_id,))
+    if row is None:
+        raise HTTPException(404, f"unknown llm call {call_id}")
+    row = {**row, "request": _json(row.pop("request_json")), "response": _json(row.pop("response_json"))}
+    return S.LlmCallDetail(**row)
+
+
+@api_router.get("/runs/{run_id}/artifacts/{name}", response_class=PlainTextResponse)
+def artifact(run_id: str, name: str, request: Request):
+    # only names registered in the artifacts table are served; the name is never joined to a path
+    row = _db(request).one("SELECT path FROM artifacts WHERE run_id=? AND name=?", (run_id, name))
+    if row is None:
+        raise HTTPException(404, f"unknown artifact {name}")
+    try:
+        return PlainTextResponse(Path(row["path"]).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise HTTPException(404, f"artifact {name} is not readable") from e
+
+
+@api_router.get("/runs/{run_id}/status-posts", response_model=list[S.StatusPost])
+def status_posts(run_id: str, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    return [S.StatusPost(id=r["id"], ts=r["ts"], url=r["url"], payload=_json(r["payload_json"]),
+                         http_status=r["http_status"], error=r["error"])
+            for r in db.query("SELECT * FROM status_posts WHERE run_id=? ORDER BY id", (run_id,))]
+
+
+# ------------------------------------------------------------------ human input and control
+
+@api_router.get("/runs/{run_id}/questions", response_model=list[S.Question])
+def questions(run_id: str, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    return [S.Question(**{**r, "options": _json(r["options_json"], [])})
+            for r in db.query("SELECT * FROM human_questions WHERE run_id=? ORDER BY id", (run_id,))]
+
+
+@api_router.post("/questions/{qid}/answer", status_code=204)
+def answer_question(qid: int, body: S.AnswerBody, request: Request):
+    if _db(request).one("SELECT id FROM human_questions WHERE id=?", (qid,)) is None:
+        raise HTTPException(404, f"unknown question {qid}")
+    try:
+        request.app.state.orchestrator.human.answer(qid, body.answer)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return Response(status_code=204)
+
+
+@api_router.post("/runs/{run_id}/change-requests", response_model=S.ChangeRequestCreated)
+def change_request(run_id: str, body: S.ChangeRequestBody, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    try:
+        cr_id = submit_change_request(db, request.app.state.bus, run_id, body.text, "portal")
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return S.ChangeRequestCreated(id=cr_id)
+
+
+CONTROL_FROM = {"pause": ("running",), "resume": ("failed", "paused"),
+                "abort": ("created", "running", "paused", "failed")}
+
+
+@api_router.post("/runs/{run_id}/{action}", status_code=204)
+def control(run_id: str, action: Literal["pause", "resume", "abort"], request: Request):
+    db, orch = _db(request), request.app.state.orchestrator
+    status = _run_row(db, run_id)["status"]
+    if status not in CONTROL_FROM[action]:
+        raise HTTPException(409, f"cannot {action} run {run_id} in status {status!r}")
+    try:
+        getattr(orch, action)(run_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    record_human_intervention(db, request.app.state.bus, run_id, action, "api")
+    return Response(status_code=204)
+
+
+# ------------------------------------------------------------------ models, probe, bench
+
+@api_router.get("/models", response_model=S.ModelsResponse)
+def models(request: Request):
+    cfg, gateway = request.app.state.cfg.models, request.app.state.gateway
+    allowed = set(gateway.allowed_models())
+    return S.ModelsResponse(
+        models=[S.ModelInfo(key=k, provider=m.provider, model_id=m.model_id, family=m.family,
+                            open_weight=m.open_weight, allowed=k in allowed,
+                            price_in_per_m=m.price_in_per_m, price_out_per_m=m.price_out_per_m,
+                            roles=[r for r, ladder in cfg.roles.items() if k in ladder])
+                for k, m in cfg.models.items()],
+        roles=cfg.roles)
+
+
+@api_router.post("/models/{key}/test", response_model=S.ModelTestResult)
+async def model_test(key: str, request: Request):
+    if key not in request.app.state.cfg.models.models:
+        raise HTTPException(404, f"unknown model {key}")
+    gateway = request.app.state.gateway
+    body = {"model": key, "messages": [{"role": "user", "content": "Reply with: ok"}],
+            "max_tokens": 8}
+    t0 = time.monotonic()
+    try:
+        data = await run_in_threadpool(gateway.chat, "api-test", "probe", None, body)
+    except Exception as e:  # noqa: BLE001 - any failure is reported to the portal, not raised
+        return S.ModelTestResult(ok=False, error=str(e) or type(e).__name__)
+    usage_ = (data or {}).get("usage") or {}
+    tokens = usage_.get("total_tokens") or (usage_.get("prompt_tokens", 0) + usage_.get("completion_tokens", 0))
+    return S.ModelTestResult(ok=True, latency_ms=int((time.monotonic() - t0) * 1000), tokens=tokens)
+
+
+@api_router.get("/probe/latest", response_model=list[S.ProbeResult])
+def probe_latest(request: Request):
+    return _db(request).query("SELECT * FROM probe_results WHERE ts=(SELECT MAX(ts) FROM probe_results) "
+                              "ORDER BY id")
+
+
+@api_router.post("/probe", status_code=202)
+def probe(request: Request):
+    try:
+        run_probe = importlib.import_module("autominds.probe").run_probe
+    except ModuleNotFoundError as e:
+        if e.name != "autominds.probe":
+            raise
+        return JSONResponse({"detail": "probe not available"}, status_code=501)
+    threading.Thread(target=run_probe, args=(request.app.state,), name="autominds-probe",
+                     daemon=True).start()
+    return Response(status_code=202)
+
+
+@api_router.get("/bench", response_model=list[S.BenchResult])
+def bench(request: Request):
+    return _db(request).query("SELECT * FROM bench_results ORDER BY id")

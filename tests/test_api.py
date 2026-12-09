@@ -1,0 +1,251 @@
+import json
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+from autominds.app import create_app
+from autominds.config import load_config
+from tests.conftest import REPO_ROOT
+from tests.seed import seed
+
+
+@pytest.fixture
+def tmp_cfg(tmp_path):
+    cfg = load_config(REPO_ROOT / "config")
+    cfg.factory.data_dir = tmp_path / "data"
+    cfg.factory.runs_dir = tmp_path / "runs"
+    return cfg
+
+
+@pytest.fixture
+def client_seeded(tmp_cfg):
+    app = create_app(tmp_cfg, recover=False)
+    run_id = seed(app.state.db, tmp_cfg.factory.runs_dir)
+    with TestClient(app) as c:
+        c.run_id, c.db, c.app_ = run_id, app.state.db, app
+        yield c
+
+
+class FakeOrchestrator:
+    def __init__(self, real):
+        self.real, self.started, self.paused = real, [], []
+        self.human = real.human
+
+    def create_run(self, *args, **kw):
+        return self.real.create_run(*args, **kw)
+
+    def start(self, run_id):
+        self.started.append(run_id)
+
+    def pause(self, run_id):
+        self.paused.append(run_id)
+
+
+@pytest.fixture
+def client_with_fake_orchestrator(tmp_cfg):
+    app = create_app(tmp_cfg, recover=False)
+    app.state.orchestrator = FakeOrchestrator(app.state.orchestrator)
+    with TestClient(app) as c:
+        c.app_, c.cfg = app, tmp_cfg
+        yield c
+
+
+def test_list_and_detail(client_seeded):
+    runs = client_seeded.get("/api/runs").json()
+    assert len(runs) == 1
+    r = runs[0]
+    assert r["problem_title"] == "Todo API" and r["tokens"] > 0 and r["duration_s"] > 0
+    assert r["percent_complete"] == 100.0
+    d = client_seeded.get(f"/api/runs/{client_seeded.run_id}").json()
+    assert len(d["tasks"]) == 5 and d["metrics"]["tests_total"] > 0
+    assert d["stations"] and {a["name"] for a in d["artifacts"]} == {"spec.md", "plan.json", "report.md"}
+    assert client_seeded.get("/api/runs/nope").status_code == 404
+
+
+def test_events_filters(client_seeded):
+    base = f"/api/runs/{client_seeded.run_id}/events"
+    allev = client_seeded.get(base, params={"limit": 2000}).json()
+    assert len(allev) >= 40 and [e["id"] for e in allev] == sorted(e["id"] for e in allev)
+    gates = client_seeded.get(base, params={"type": "gate.result"}).json()
+    assert gates and all(e["type"] == "gate.result" for e in gates)
+    assert isinstance(gates[0]["payload"], dict)
+    mid = allev[10]["id"]
+    after = client_seeded.get(base, params={"after": mid}).json()
+    assert after and all(e["id"] > mid for e in after)
+    assert all(e["actor"] == "reviewer" for e in client_seeded.get(base, params={"agent": "reviewer"}).json())
+    assert all(e["task_id"] == 2 for e in client_seeded.get(base, params={"task": 2}).json())
+    assert len(client_seeded.get(base, params={"limit": 3}).json()) == 3
+    assert client_seeded.get(base, params={"limit": 5000}).status_code == 422
+
+
+def test_agents_aggregate_tokens(client_seeded):
+    cards = client_seeded.get(f"/api/runs/{client_seeded.run_id}/agents").json()
+    total_in = client_seeded.db.one("SELECT SUM(prompt_tokens) AS n FROM llm_calls")["n"]
+    total_out = client_seeded.db.one("SELECT SUM(completion_tokens) AS n FROM llm_calls")["n"]
+    assert sum(c["tokens_in"] for c in cards) == total_in
+    assert sum(c["tokens_out"] for c in cards) == total_out
+    assert sum(c["calls"] for c in cards) == 20
+    scout = next(c for c in cards if c["agent"] == "scout")
+    assert scout["time_spent_s"] == 60 and scout["avg_latency_ms"] > 0
+
+
+def test_timeline_and_usage(client_seeded):
+    rid = client_seeded.run_id
+    tl = client_seeded.get(f"/api/runs/{rid}/timeline").json()
+    assert tl[0]["name"] == "scout" and tl[0]["agent"] == "scout" and tl[0]["start"] < tl[0]["end"]
+    assert {"name", "agent", "task_id", "start", "end", "status"} <= set(tl[0])
+    for group in ("agent", "task"):
+        rows = client_seeded.get(f"/api/runs/{rid}/usage", params={"group": group}).json()
+        assert sum(r["calls"] for r in rows) == 20
+    assert client_seeded.get(f"/api/runs/{rid}/usage", params={"group": "bad"}).status_code == 422
+
+
+def test_usage_group_by_model(client_seeded):
+    rows = client_seeded.get(f"/api/runs/{client_seeded.run_id}/usage", params={"group": "model"}).json()
+    assert {r["key"] for r in rows} == {"qwen3-coder", "deepseek-v3.2"}
+    for r in rows:
+        db = client_seeded.db.one("SELECT SUM(prompt_tokens) AS a, SUM(cost_usd) AS c, COUNT(*) AS n "
+                                  "FROM llm_calls WHERE model_key=?", (r["key"],))
+        assert (r["tokens_in"], r["calls"]) == (db["a"], db["n"])
+        assert r["cost_usd"] == pytest.approx(db["c"])
+
+
+def test_llm_call_detail_has_bodies(client_seeded):
+    rid = client_seeded.run_id
+    calls = client_seeded.get(f"/api/runs/{rid}/llm-calls").json()
+    assert len(calls) == 20 and "request" not in calls[0] and "request_json" not in calls[0]
+    only = client_seeded.get(f"/api/runs/{rid}/llm-calls", params={"agent": "scout"}).json()
+    assert only and all(c["agent"] == "scout" for c in only)
+    d = client_seeded.get(f"/api/llm-calls/{calls[0]['id']}").json()
+    assert d["request"]["messages"][0]["role"] == "user" and d["response"]["choices"]
+    assert client_seeded.get("/api/llm-calls/99999").status_code == 404
+
+
+def test_stream_emits_new_events(client_seeded):
+    rid = client_seeded.run_id
+    last = client_seeded.db.one("SELECT MAX(id) AS m FROM events")["m"]
+    threading.Timer(0.3, lambda: client_seeded.app_.state.bus.emit(
+        rid, "decision", "tester", "live one")).start()
+    with client_seeded.stream("GET", f"/api/runs/{rid}/stream",
+                              params={"after": last, "timeout_s": 3}) as r:
+        assert r.headers["content-type"].startswith("text/event-stream")
+        frames = r.read().decode().split("\n\n")
+    events = [f for f in frames if "event: event" in f]
+    assert len(events) == 1 and "live one" in events[0] and f"id: {last + 1}" in events[0]
+    assert any(f.startswith("event: metrics") for f in frames)
+
+
+def test_stream_resumes_from_last_event_id(client_seeded):
+    rid = client_seeded.run_id
+    ids = [e["id"] for e in client_seeded.get(f"/api/runs/{rid}/events", params={"limit": 2000}).json()]
+    with client_seeded.stream("GET", f"/api/runs/{rid}/stream", params={"timeout_s": 1.5},
+                              headers={"Last-Event-ID": str(ids[-3])}) as r:
+        body = r.read().decode()
+    assert body.count("event: event") == 2
+    assert client_seeded.get("/api/runs/nope/stream", params={"timeout_s": 1}).status_code == 404
+
+
+def test_post_change_request_and_answer_question(client_seeded):
+    rid = client_seeded.run_id
+    before = client_seeded.db.one("SELECT external_inputs AS n FROM runs WHERE id=?", (rid,))["n"]
+    r = client_seeded.post(f"/api/runs/{rid}/change-requests", json={"text": "add dark mode"})
+    assert r.status_code == 200 and r.json()["id"] > 0
+    assert client_seeded.db.one("SELECT external_inputs AS n FROM runs WHERE id=?", (rid,))["n"] == before + 1
+    assert client_seeded.db.one("SELECT source FROM change_requests WHERE id=?", (r.json()["id"],))["source"] == "portal"
+    assert client_seeded.post(f"/api/runs/{rid}/change-requests", json={"text": "  "}).status_code == 422
+
+    q = client_seeded.get(f"/api/runs/{rid}/questions").json()
+    assert len(q) == 1 and q[0]["status"] == "open" and q[0]["options"] == ["yes", "no"]
+    assert client_seeded.post(f"/api/questions/{q[0]['id']}/answer", json={"answer": "yes"}).status_code == 204
+    assert client_seeded.get(f"/api/runs/{rid}/questions").json()[0]["status"] == "answered"
+    assert client_seeded.post(f"/api/questions/{q[0]['id']}/answer", json={"answer": "no"}).status_code == 409
+    assert client_seeded.post("/api/questions/999/answer", json={"answer": "x"}).status_code == 404
+
+
+def test_artifacts_allow_list(client_seeded):
+    rid = client_seeded.run_id
+    r = client_seeded.get(f"/api/runs/{rid}/artifacts/spec.md")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain") and "AC-1" in r.text
+    assert client_seeded.get(f"/api/runs/{rid}/artifacts/events.jsonl").status_code == 404
+    assert client_seeded.get(f"/api/runs/{rid}/artifacts/..%2F..%2Fdata%2Fautominds.db").status_code == 404
+
+
+def test_status_posts_audit_models_bench_probe(client_seeded):
+    rid = client_seeded.run_id
+    posts = client_seeded.get(f"/api/runs/{rid}/status-posts").json()
+    assert len(posts) == 2 and isinstance(posts[0]["payload"], dict)
+    audit = client_seeded.get(f"/api/runs/{rid}/audit.json")
+    assert f'filename="audit-{rid}.json"' in audit.headers["content-disposition"]
+    assert len(audit.json()) == client_seeded.db.one("SELECT COUNT(*) AS n FROM events")["n"]
+    m = client_seeded.get("/api/models").json()
+    assert set(m["roles"]["developer"]) <= {x["key"] for x in m["models"]}
+    assert any(x["allowed"] and x["roles"] for x in m["models"])
+    assert client_seeded.post("/api/models/nope/test").status_code == 404
+    assert client_seeded.get("/api/bench").json() == []
+    assert client_seeded.get("/api/probe/latest").json() == []
+    client_seeded.db.insert("probe_results", model_key="qwen3-coder", check_name="json", score=1.0,
+                            latency_ms=5, tokens=3, ts="2026-12-12T00:00:01")
+    client_seeded.db.insert("probe_results", model_key="qwen3-coder", check_name="json", score=0.5,
+                            latency_ms=5, tokens=3, ts="2026-12-12T00:00:09")
+    assert [p["score"] for p in client_seeded.get("/api/probe/latest").json()] == [0.5]
+    assert client_seeded.post("/api/probe").status_code in (202, 501)
+    assert "RunSummary" in client_seeded.get("/openapi.json").json()["components"]["schemas"]
+
+
+def test_model_test_reports_errors_as_ok_false(client_seeded):
+    def boom(*a, **k):
+        raise RuntimeError("no network")
+    client_seeded.app_.state.gateway.chat = boom
+    r = client_seeded.post("/api/models/qwen3-coder/test")
+    assert r.status_code == 200 and r.json()["ok"] is False and "no network" in r.json()["error"]
+    client_seeded.app_.state.gateway.chat = lambda *a, **k: {"usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+    r = client_seeded.post("/api/models/qwen3-coder/test").json()
+    assert r["ok"] is True and r["tokens"] == 6
+
+
+def _inputs(c):
+    return {k: v for k, v in {"problem": "# Build it\n", "target_branch": "main"}.items()}
+
+
+def test_create_run_multipart_starts_run(client_with_fake_orchestrator):
+    c = client_with_fake_orchestrator
+    r = c.post("/api/runs", data={**_inputs(c), "repo_url": "https://example.com/x.git"},
+               files=[("standards", ("../../evil name.md", b"# rules", "text/markdown")),
+                      ("standards", ("evil name.md", b"# rules2", "text/markdown"))])
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    assert c.app_.state.orchestrator.started == [run_id]
+    inputs = c.cfg.factory.runs_dir / run_id / "inputs"
+    assert sorted(p.name for p in inputs.iterdir()) == ["evil_name-1.md", "evil_name.md"]
+    row = c.app_.state.db.one("SELECT repo_url, target_branch FROM runs WHERE id=?", (run_id,))
+    assert row == {"repo_url": "https://example.com/x.git", "target_branch": "main"}
+
+
+def test_create_run_validation(client_with_fake_orchestrator):
+    c = client_with_fake_orchestrator
+    assert c.post("/api/runs", data={"problem": " ", "empty": "true"}).status_code == 422
+    assert c.post("/api/runs", data={"problem": "x"}).status_code == 422
+    assert c.post("/api/runs", data={"problem": "x", "empty": "true", "repo_url": "u"}).status_code == 422
+    assert c.post("/api/runs", data={"problem": "x", "empty": "true", "freeze_at": "25:99"}).status_code == 422
+    assert c.app_.state.orchestrator.started == []
+    assert c.post("/api/runs", data={"problem": "x", "empty": "true"}).status_code == 200
+
+
+def test_control_counts_as_human_intervention(client_with_fake_orchestrator):
+    c = client_with_fake_orchestrator
+    db = c.app_.state.db
+    db.insert("runs", id="r-1", created_at="2026-12-12T00:00:00+00:00", status="running", human_inputs=0)
+    assert c.post("/api/runs/r-1/pause").status_code == 204
+    assert c.app_.state.orchestrator.paused == ["r-1"]
+    assert db.one("SELECT human_inputs AS n FROM runs WHERE id='r-1'")["n"] == 1
+    ev = db.one("SELECT summary, payload_json FROM events WHERE run_id='r-1' AND type='decision'")
+    assert ev["summary"] == "human intervention: pause"
+    assert json.loads(ev["payload_json"]) == {"action": "pause", "via": "api"}
+    # invalid status: 409 and no increment
+    db.update("runs", {"id": "r-1"}, status="done")
+    for action in ("pause", "resume", "abort"):
+        assert c.post(f"/api/runs/r-1/{action}").status_code == 409
+    assert db.one("SELECT human_inputs AS n FROM runs WHERE id='r-1'")["n"] == 1
+    assert c.post("/api/runs/nope/pause").status_code == 404
+    assert c.post("/api/runs/r-1/explode").status_code == 422

@@ -1,0 +1,225 @@
+"""Response models of the portal API; names are mirrored in portal/src/types.ts."""
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel
+
+from autominds.metrics import RunMetrics
+
+
+class RunSummary(BaseModel):
+    id: str
+    created_at: str | None = None
+    status: str | None = None
+    repo_url: str | None = None
+    problem_title: str = ""
+    percent_complete: float = 0.0
+    cost_usd: float = 0.0
+    tokens: int = 0
+    duration_s: float = 0.0
+
+
+class RunRow(BaseModel):
+    id: str
+    created_at: str | None = None
+    status: str | None = None
+    repo_url: str | None = None
+    target_branch: str | None = None
+    problem: str | None = None
+    current_station: str | None = None
+    freeze_at: str | None = None
+    checkpoint_at: str | None = None
+    human_inputs: int = 0
+    external_inputs: int = 0
+    push_failing: int = 0
+    error: str | None = None
+
+
+class Station(BaseModel):
+    id: int
+    name: str
+    task_id: int | None = None
+    status: str | None = None
+    started_at: str | None = None
+    ended_at: str | None = None
+    detail: str | None = None
+
+
+class Task(BaseModel):
+    id: int
+    title: str | None = None
+    kind: str | None = None
+    goal: str | None = None
+    status: str | None = None
+    attempts: int = 0
+    review_rounds: int = 0
+    model_key: str | None = None
+    branch: str | None = None
+    blocked_reason: str | None = None
+    merged_sha: str | None = None
+
+
+class Artifact(BaseModel):
+    name: str
+    kind: str | None = None
+    updated_at: str | None = None
+
+
+class RunDetail(BaseModel):
+    run: RunRow
+    metrics: RunMetrics
+    stations: list[Station]
+    tasks: list[Task]
+    artifacts: list[Artifact]
+
+
+class Event(BaseModel):
+    id: int
+    ts: str
+    type: str
+    actor: str | None = None
+    summary: str | None = None
+    task_id: int | None = None
+    payload: dict[str, Any] = {}
+
+
+class AgentCard(BaseModel):
+    agent: str
+    status: str | None = None
+    task_id: int | None = None
+    step: str | None = None
+    model_key: str | None = None
+    updated_at: str | None = None
+    calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    avg_latency_ms: float = 0.0
+    time_spent_s: float = 0.0
+
+
+class TimelineItem(BaseModel):
+    name: str
+    agent: str
+    task_id: int | None = None
+    start: str | None = None
+    end: str | None = None
+    status: str | None = None
+
+
+class UsageRow(BaseModel):
+    key: str
+    calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+
+
+class LlmCallSummary(BaseModel):
+    id: int
+    agent: str | None = None
+    task_id: int | None = None
+    model_key: str | None = None
+    provider: str | None = None
+    ts_start: str | None = None
+    latency_ms: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    tokens_estimated: int | None = None
+    cost_usd: float | None = None
+    provider_cost_usd: float | None = None
+    status: str | None = None
+    error: str | None = None
+    stream: int | None = None
+
+
+class LlmCallDetail(LlmCallSummary):
+    run_id: str | None = None
+    request: Any = None
+    response: Any = None
+
+
+class StatusPost(BaseModel):
+    id: int
+    ts: str | None = None
+    url: str | None = None
+    payload: Any = None
+    http_status: int | None = None
+    error: str | None = None
+
+
+class Question(BaseModel):
+    id: int
+    asked_by: str | None = None
+    question: str
+    options: list[str] = []
+    default_answer: str | None = None
+    status: str
+    answer: str | None = None
+    asked_at: str | None = None
+    deadline: str | None = None
+    answered_at: str | None = None
+
+
+class AnswerBody(BaseModel):
+    answer: str
+
+
+class ChangeRequestBody(BaseModel):
+    text: str
+
+
+class RunCreated(BaseModel):
+    run_id: str
+
+
+class ChangeRequestCreated(BaseModel):
+    id: int
+
+
+class ModelInfo(BaseModel):
+    key: str
+    provider: str
+    model_id: str
+    family: str
+    open_weight: bool
+    allowed: bool
+    price_in_per_m: float
+    price_out_per_m: float
+    roles: list[str]
+
+
+class ModelsResponse(BaseModel):
+    models: list[ModelInfo]
+    roles: dict[str, list[str]]
+
+
+class ModelTestResult(BaseModel):
+    ok: bool
+    latency_ms: int = 0
+    tokens: int = 0
+    error: str | None = None
+
+
+class ProbeResult(BaseModel):
+    id: int
+    model_key: str | None = None
+    check_name: str | None = None
+    score: float | None = None
+    latency_ms: int | None = None
+    tokens: int | None = None
+    ts: str | None = None
+
+
+class BenchResult(BaseModel):
+    id: int
+    problem: str | None = None
+    profile: str | None = None
+    run_id: str | None = None
+    hidden_passed: int | None = None
+    hidden_total: int | None = None
+    tokens: int | None = None
+    cost_usd: float | None = None
+    duration_s: float | None = None
+    ts: str | None = None

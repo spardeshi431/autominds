@@ -108,3 +108,12 @@ def test_blocking_ambiguity_times_out_to_default_in_analyst(ctx_factory):
     assert "Which DB? → sqlite" in spec.assumptions and "Page size? → 20" in spec.assumptions
     rows = ctx.db.query("SELECT question, status FROM human_questions")
     assert [(r["question"], r["status"]) for r in rows] == [("Which DB?", "timed_out")]
+
+
+def test_record_human_intervention_counts_and_logs(db, bus):
+    from autominds.human import record_human_intervention
+    db.insert("runs", id="r-x", created_at="t", status="running", human_inputs=0)
+    record_human_intervention(db, bus, "r-x", "resume", "cli")
+    assert db.one("SELECT human_inputs AS n FROM runs WHERE id='r-x'")["n"] == 1
+    ev = db.one("SELECT summary, payload_json FROM events WHERE run_id='r-x'")
+    assert ev["summary"] == "human intervention: resume" and '"via": "cli"' in ev["payload_json"]

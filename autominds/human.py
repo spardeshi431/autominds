@@ -59,3 +59,10 @@ class HumanBroker:
                                  status="answered", answer=answer, answered_at=now_iso())
         if not changed:
             raise ValueError(f"question {question_id} is not open")
+
+
+def record_human_intervention(db: DB, bus: EventBus, run_id: str, action: str, via: str) -> None:
+    """A human stepping in by hand (pause/resume/abort) counts against autonomy."""
+    db.execute("UPDATE runs SET human_inputs=COALESCE(human_inputs, 0)+1 WHERE id=?", (run_id,))
+    bus.emit(run_id, EventType.DECISION, "human", f"human intervention: {action}",
+             action=action, via=via)

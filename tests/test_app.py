@@ -160,3 +160,20 @@ def test_follow_treats_paused_as_terminal(tmp_cfg):
     app = create_app(tmp_cfg, recover=False)
     app.state.db.insert("runs", id="r-p", created_at="2026-12-12T00:00:00", status="paused")
     assert _follow(app, "r-p") == 4
+
+
+def test_cli_resume_counts_as_human_intervention(cli_env, monkeypatch):
+    from typer.testing import CliRunner
+
+    from autominds import cli
+    from autominds.db import DB
+    db = DB(cli_env / "autominds.db")
+    db.migrate()
+    db.insert("runs", id="r-c", created_at="2026-12-12T00:00:00", status="failed", human_inputs=0)
+    monkeypatch.setattr(Orchestrator, "resume", lambda self, rid: None)
+    monkeypatch.setattr(cli, "_follow", lambda app_, rid: 0)
+    res = CliRunner().invoke(cli.app, ["resume", "r-c", "--port", "18765"])
+    assert res.exit_code == 0, res.output
+    assert db.one("SELECT human_inputs AS n FROM runs WHERE id='r-c'")["n"] == 1
+    ev = db.one("SELECT payload_json FROM events WHERE run_id='r-c' AND type='decision'")
+    assert json.loads(ev["payload_json"]) == {"action": "resume", "via": "cli"}

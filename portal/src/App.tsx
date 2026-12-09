@@ -2,6 +2,7 @@ import { Route, Routes } from "react-router-dom";
 import { Nav } from "./components/Nav";
 import NewRun from "./pages/NewRun";
 import FactoryFloor from "./pages/FactoryFloor";
+import Observability from "./pages/Observability";
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -26,7 +27,7 @@ export default function App() {
             <Route path="/" element={<Placeholder title="Runs" />} />
             <Route path="/new" element={<NewRun />} />
             <Route path="/runs/:id" element={<FactoryFloor />} />
-            <Route path="/runs/:id/observability" element={<Placeholder title="Observability" />} />
+            <Route path="/runs/:id/observability" element={<Observability />} />
             <Route path="/models" element={<Placeholder title="Models" />} />
             <Route path="/bench" element={<Placeholder title="Bench" />} />
             <Route path="*" element={<Placeholder title="Not found" />} />

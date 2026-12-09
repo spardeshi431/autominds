@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { getLlmCall, getLlmCalls } from "../api";
+import { clock, dash, money, num, prettyJson } from "../format";
+import { Badge } from "./Badge";
+import type { LlmCallQuery, LlmCallSummary } from "../types";
+
+const uniq = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort();
+const isOk = (s: string | null) => s === "ok" || s === "success";
+
+function asText(v: unknown): string {
+  return typeof v === "string" ? v : prettyJson(v);
+}
+
+function requestMessages(req: unknown): { role: string; content: string }[] | null {
+  const msgs = (req as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(msgs)) return null;
+  return msgs.map((m) => ({ role: String((m as { role?: unknown }).role ?? "?"), content: asText((m as { content?: unknown }).content ?? "") }));
+}
+
+function responseText(res: unknown): string {
+  const r = res as { choices?: { message?: { content?: unknown } }[]; content?: unknown } | null;
+  const c = r?.choices?.[0]?.message?.content ?? r?.content;
+  return c === undefined ? prettyJson(res) : asText(c);
+}
+
+function CallDrawer({ callId, onClose }: { callId: number; onClose: () => void }) {
+  const q = useQuery({ queryKey: ["llm-call", callId], queryFn: () => getLlmCall(callId) });
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    ref.current?.querySelector<HTMLElement>("button")?.focus();
+    return () => opener?.focus?.();
+  }, []);
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { e.stopPropagation(); onClose(); return; }
+    if (e.key !== "Tab") return;
+    const f = [...(ref.current?.querySelectorAll<HTMLElement>("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])") ?? [])];
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  const d = q.data;
+  const msgs = d ? requestMessages(d.request) : null;
+  return (
+    <div className="drawer-backdrop" onClick={onClose}>
+      <div ref={ref} className="drawer" role="dialog" aria-modal="true" aria-label={`LLM call ${callId}`} onKeyDown={onKey} onClick={(e) => e.stopPropagation()}>
+        <div className="drawer-head">
+          <h3>LLM call {callId}</h3>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
+        </div>
+        {q.isError ? <p role="alert" className="form-error">{(q.error as Error).message}</p> : null}
+        {q.isLoading ? <p className="muted">Loading…</p> : null}
+        {d ? (
+          <div className="drawer-body">
+            <p className="muted">{d.agent ?? dash} · {d.model_key ?? dash} · {d.status ?? dash}{d.error ? ` · ${d.error}` : ""}</p>
+            <h4>Request</h4>
+            {msgs ? msgs.map((m, i) => (
+              <div className="msg" key={i}><span className="msg-role">{m.role}</span><pre className="msg-body">{m.content}</pre></div>
+            )) : <pre className="msg-body">{prettyJson(d.request)}</pre>}
+            <h4>Response</h4>
+            <pre className="msg-body" aria-label="Response text">{responseText(d.response)}</pre>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function LlmCallExplorer({ runId }: { runId: string }) {
+  const [agent, setAgent] = useState("");
+  const [model, setModel] = useState("");
+  const [task, setTask] = useState("");
+  const [status, setStatus] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+
+  const query: LlmCallQuery = { ...(agent && { agent }), ...(model && { model }), ...(task && { task: Number(task) }) };
+  const all = useQuery({ queryKey: ["llm-calls", runId, {}], queryFn: () => getLlmCalls(runId, {}) });
+  const filtered = useQuery({ queryKey: ["llm-calls", runId, query], queryFn: () => getLlmCalls(runId, query) });
+  const calls: LlmCallSummary[] = (filtered.data ?? []).filter((c) => !status || (status === "ok" ? isOk(c.status) : !isOk(c.status)));
+  const base = all.data ?? [];
+
+  const select = (lbl: string, value: string, set: (v: string) => void, options: string[]) => (
+    <label className="field">{lbl}
+      <select className="input" value={value} onChange={(e) => set(e.target.value)}>
+        <option value="">All</option>
+        {options.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    </label>
+  );
+
+  return (
+    <div>
+      <div className="row filters">
+        {select("Agent", agent, setAgent, uniq(base.map((c) => c.agent)))}
+        {select("Model", model, setModel, uniq(base.map((c) => c.model_key)))}
+        {select("Task", task, setTask, uniq(base.map((c) => (c.task_id == null ? null : String(c.task_id)))))}
+        {select("Status", status, setStatus, ["ok", "error"])}
+        <span className="muted">{calls.length} calls</span>
+      </div>
+      {filtered.isError ? <p role="alert" className="form-error">{(filtered.error as Error).message}</p> : null}
+      <div className="table-scroll">
+        <table className="data-table">
+          <thead><tr><th>Time</th><th>Agent</th><th>Task</th><th>Model</th><th>Tokens in / out</th><th>Cost</th><th>Latency</th><th>Status</th></tr></thead>
+          <tbody>
+            {calls.map((c) => (
+              <tr key={c.id} className="click-row">
+                <td><button type="button" className="link-btn" aria-label={`Open call ${c.id}`} onClick={() => setOpen(c.id)}>{clock(c.ts_start)}</button></td>
+                <td>{c.agent ?? dash}</td>
+                <td>{c.task_id ?? dash}</td>
+                <td>{c.model_key ?? dash}</td>
+                <td>{num(c.prompt_tokens)} / {num(c.completion_tokens)}</td>
+                <td>{money(c.cost_usd)}</td>
+                <td>{c.latency_ms == null ? dash : `${(c.latency_ms / 1000).toFixed(1)}s`}</td>
+                <td><Badge tone={isOk(c.status) ? "ok" : "error"}>{c.status ?? "unknown"}</Badge></td>
+              </tr>
+            ))}
+            {calls.length === 0 ? <tr><td colSpan={8} className="muted">No calls match.</td></tr> : null}
+          </tbody>
+        </table>
+      </div>
+      {open !== null ? <CallDrawer callId={open} onClose={() => setOpen(null)} /> : null}
+    </div>
+  );
+}

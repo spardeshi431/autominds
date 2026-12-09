@@ -1,0 +1,93 @@
+"""Pydantic models for the spec (analyst) and plan (planner) artifacts."""
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class AcceptanceCriterion(BaseModel):
+    id: str = Field(pattern=r"^AC-\d+$")
+    text: str
+    status: Literal["active", "added", "changed", "removed"] = "active"
+
+
+class ContractItem(BaseModel):
+    id: str = Field(pattern=r"^C-\d+$")
+    kind: Literal["route", "symbol", "file", "cli_flag", "field", "response_shape", "other"]
+    value: str  # copied verbatim from the problem
+    detail: str = ""
+    ac: list[str] = Field(default_factory=list)
+
+
+class Ambiguity(BaseModel):
+    question: str
+    blocking: bool
+    default: str
+    options: list[str] = Field(default_factory=list)
+
+
+class Spec(BaseModel):
+    version: int = 1
+    summary: str
+    acceptance: list[AcceptanceCriterion]
+    contract: list[ContractItem]
+    assumptions: list[str] = Field(default_factory=list)
+    ambiguities: list[Ambiguity] = Field(default_factory=list)
+    out_of_scope: list[str] = Field(default_factory=list)
+
+    def active_acs(self) -> list[AcceptanceCriterion]:
+        return [a for a in self.acceptance if a.status != "removed"]
+
+    def to_markdown(self) -> str:
+        out = [f"# Spec v{self.version}", "", self.summary, "", "## Acceptance criteria"]
+        for a in self.acceptance:
+            tag = "" if a.status == "active" else f" [{a.status}]"
+            out.append(f"- **{a.id}**{tag}: {a.text}")
+        out += ["", "## Contract"]
+        for c in self.contract:
+            acs = f" ({', '.join(c.ac)})" if c.ac else ""
+            detail = f" - {c.detail}" if c.detail else ""
+            out.append(f"- **{c.id}** [{c.kind}] `{c.value}`{detail}{acs}")
+        if self.assumptions:
+            out += ["", "## Assumptions", *[f"- {a}" for a in self.assumptions]]
+        if self.out_of_scope:
+            out += ["", "## Out of scope", *[f"- {a}" for a in self.out_of_scope]]
+        return "\n".join(out) + "\n"
+
+
+class PlanTask(BaseModel):
+    id: int
+    title: str
+    kind: Literal["scaffold", "feature", "test", "deploy", "fix"]
+    goal: str
+    acceptance: list[str]
+    contract_items: list[str]
+    files: list[str]
+    new_files: list[str] = Field(default_factory=list)
+    tests_to_add: list[str]
+    depends_on: list[int] = Field(default_factory=list)
+
+
+class Plan(BaseModel):
+    version: int = 1
+    tasks: list[PlanTask]
+
+    def to_markdown(self) -> str:
+        out = [f"# Plan v{self.version}", ""]
+        for t in self.tasks:
+            deps = f" (after {', '.join(map(str, t.depends_on))})" if t.depends_on else ""
+            out.append(f"## {t.id}. {t.title} [{t.kind}]{deps}")
+            out.append(t.goal)
+            if t.acceptance:
+                out.append(f"- ACs: {', '.join(t.acceptance)}")
+            if t.contract_items:
+                out.append(f"- Contract: {', '.join(t.contract_items)}")
+            if t.files:
+                out.append(f"- Files: {', '.join(t.files)}")
+            if t.new_files:
+                out.append(f"- New files: {', '.join(t.new_files)}")
+            if t.tests_to_add:
+                out.append(f"- Tests: {'; '.join(t.tests_to_add)}")
+            out.append("")
+        return "\n".join(out)

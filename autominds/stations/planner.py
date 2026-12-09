@@ -1,0 +1,200 @@
+"""Planner: spec -> validated, ordered task list; replan on change requests."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from autominds.artifacts import Plan, PlanTask, Spec
+from autominds.config import Limits
+from autominds.events import EventType
+from autominds.prompts import render
+from autominds.stations.base import RunContext
+from autominds.workspace.repomap import RepoMap
+
+AGENT = "planner"
+MAX_REASKS = 2
+
+
+class PlanInvalid(Exception):
+    def __init__(self, errors: list[str]):
+        super().__init__("invalid plan: " + "; ".join(errors))
+        self.errors = errors
+
+
+def _norm(p: str) -> str:
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield: bool,
+                  done_ids: set[int] = frozenset()) -> list[str]:
+    errors: list[str] = []
+    tasks = plan.tasks
+    n = len(tasks)
+    if not limits.plan_min_tasks <= n <= limits.plan_max_tasks:
+        errors.append(f"plan has {n} tasks; must be between {limits.plan_min_tasks} "
+                      f"and {limits.plan_max_tasks}")
+    prev = None
+    seen: set[int] = set()
+    for t in tasks:
+        if t.id in seen:
+            errors.append(f"task id {t.id} is not unique")
+        elif prev is not None and t.id <= prev:
+            errors.append(f"task ids must be strictly increasing; {t.id} follows {prev}")
+        seen.add(t.id)
+        prev = t.id
+        for d in t.depends_on:
+            if d >= t.id:
+                errors.append(f"task {t.id} depends on {d}, which is not an earlier task id")
+        new_files = {_norm(f) for f in t.new_files}
+        if not greenfield:
+            for f in t.files:
+                f = _norm(f)
+                if f not in new_files and not (repo / f).exists():
+                    errors.append(f"task {t.id}: file {f} does not exist; "
+                                  "use an existing path or list it in new_files")
+    covered_ac = {a for t in tasks for a in t.acceptance}
+    covered_c = {c for t in tasks for c in t.contract_items}
+    for ac in spec.active_acs():
+        if ac.id not in covered_ac:
+            errors.append(f"acceptance criterion {ac.id} is not covered by any task")
+    for c in spec.contract:
+        if c.id not in covered_c:
+            errors.append(f"contract item {c.id} ({c.value}) is not assigned to any task")
+    if greenfield and tasks and tasks[0].kind != "scaffold":
+        errors.append("greenfield: task 1 must have kind scaffold")
+    return errors
+
+
+def _ask_validated(ctx: RunContext, agent_messages: list[dict], spec: Spec, greenfield: bool,
+                   done_ids: set[int], fixup=None) -> Plan:
+    limits = ctx.cfg.factory.limits
+    messages = list(agent_messages)
+    errors: list[str] = []
+    for attempt in range(MAX_REASKS + 1):
+        plan = ctx.llm.json(agent=AGENT, messages=messages, schema=Plan)
+        if fixup:
+            plan = fixup(plan)
+        errors = validate_plan(plan, spec, ctx.workdir, limits, greenfield, done_ids)
+        if not errors:
+            return plan
+        if attempt < MAX_REASKS:
+            messages = [*agent_messages,
+                        {"role": "assistant", "content": plan.model_dump_json()},
+                        {"role": "user", "content":
+                         "The plan is invalid. Fix these errors and return the full plan as JSON:\n"
+                         + "\n".join(errors)}]
+    raise PlanInvalid(errors)
+
+
+def _task_row(ctx: RunContext, t: PlanTask) -> None:
+    ctx.db.insert("tasks", run_id=ctx.run_id, id=t.id, title=t.title, kind=t.kind, goal=t.goal,
+                  spec_json=t.model_dump_json(), status="pending")
+
+
+def run_planner(ctx: RunContext, spec: Spec, context_md: str, repo_map: RepoMap,
+                greenfield: bool) -> Plan:
+    ctx.agent(AGENT, "working", "planning")
+    limits = ctx.cfg.factory.limits
+    prompt = render("planner", spec_json=spec.model_dump_json(), context_md=context_md,
+                    repo_map=repo_map.render(8000), greenfield=greenfield,
+                    min_tasks=limits.plan_min_tasks, max_tasks=limits.plan_max_tasks,
+                    schema=json.dumps(Plan.model_json_schema()))
+    plan = _ask_validated(ctx, [{"role": "user", "content": prompt}], spec, greenfield, set())
+    for t in plan.tasks:
+        _task_row(ctx, t)
+    ctx.write_artifact("plan.json", plan)
+    ctx.write_artifact("plan.md", plan.to_markdown())
+    ctx.agent(AGENT, "idle")
+    return plan
+
+
+def _spec_diff(old: Spec, new: Spec) -> str:
+    old_ac = {a.id: a for a in old.acceptance}
+    lines = []
+    for a in new.acceptance:
+        o = old_ac.get(a.id)
+        if o is None:
+            lines.append(f"+ {a.id}: {a.text}")
+        elif o.text != a.text or o.status != a.status:
+            lines.append(f"~ {a.id} [{a.status}]: {a.text}")
+    old_c = {c.id: c for c in old.contract}
+    for c in new.contract:
+        o = old_c.get(c.id)
+        if o is None:
+            lines.append(f"+ {c.id}: {c.value}")
+        elif o.value != c.value or o.ac != c.ac:
+            lines.append(f"~ {c.id}: {c.value}")
+    for cid in old_c.keys() - {c.id for c in new.contract}:
+        lines.append(f"- {cid}: {old_c[cid].value}")
+    return "\n".join(lines) or "(no change)"
+
+
+def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int],
+           greenfield: bool = False, repo_map: RepoMap | None = None) -> Plan:
+    ctx.agent(AGENT, "working", "replanning")
+    limits = ctx.cfg.factory.limits
+    old_by_id = {t.id: t for t in plan.tasks}
+    old_max = max(old_by_id, default=0)
+    old_pending = {i for i in old_by_id if i not in done_ids}
+    prompt = render("replan", spec_json=new.model_dump_json(), spec_diff=_spec_diff(old, new),
+                    old_plan_json=plan.model_dump_json(), done_ids=sorted(done_ids),
+                    repo_map=repo_map.render(8000) if repo_map else "",
+                    min_tasks=limits.plan_min_tasks, max_tasks=limits.plan_max_tasks,
+                    schema=json.dumps(Plan.model_json_schema()))
+
+    def fixup(p: Plan) -> Plan:
+        remap: dict[int, int] = {}
+        nxt = old_max
+        kept: list[PlanTask] = []
+        for t in p.tasks:
+            if t.id in done_ids:
+                continue
+            if t.id <= old_max and t.id not in old_pending:
+                nxt += 1
+                remap[t.id] = nxt
+                t = t.model_copy(update={"id": nxt})
+            elif t.id > old_max:
+                nxt = max(nxt, t.id)
+            kept.append(t)
+        kept = [t.model_copy(update={"depends_on": [remap.get(d, d) for d in t.depends_on]})
+                for t in kept]
+        merged = [old_by_id[i] for i in sorted(done_ids) if i in old_by_id] + kept
+        return Plan(version=plan.version + 1, tasks=sorted(merged, key=lambda t: t.id))
+
+    new_plan = _ask_validated(ctx, [{"role": "user", "content": prompt}], new,
+                              greenfield, done_ids, fixup)
+    new_plan.version = plan.version + 1
+
+    present = {t.id for t in new_plan.tasks}
+    for i in old_pending - present:
+        ctx.db.execute("UPDATE tasks SET status='skipped', blocked_reason='dropped by replan' "
+                       "WHERE run_id=? AND id=?", (ctx.run_id, i))
+    for t in new_plan.tasks:
+        if t.id in done_ids:
+            continue
+        if t.id in old_pending:
+            ctx.db.execute("UPDATE tasks SET title=?, kind=?, goal=?, spec_json=? "
+                           "WHERE run_id=? AND id=?",
+                           (t.title, t.kind, t.goal, t.model_dump_json(), ctx.run_id, t.id))
+        else:
+            _task_row(ctx, t)
+
+    before = [t.title for t in plan.tasks]
+    after = [t.title for t in new_plan.tasks]
+    old_titles = {t.id: t.title for t in plan.tasks}
+    added = [t.title for t in new_plan.tasks if t.id not in old_by_id]
+    removed = [old_titles[i] for i in sorted(old_pending - present)]
+    changed = [t.title for t in new_plan.tasks
+               if t.id in old_pending and t != old_by_id[t.id]]
+    diff = ["# Plan diff", ""]
+    for head, items in (("Added", added), ("Removed", removed), ("Changed", changed)):
+        diff += [f"## {head}", *([f"- {x}" for x in items] or ["- (none)"]), ""]
+    ctx.write_artifact("plan.json", new_plan)
+    ctx.write_artifact(f"plan_v{new_plan.version}.json", new_plan)
+    ctx.write_artifact("plan_diff.md", "\n".join(diff))
+    ctx.bus.emit(ctx.run_id, EventType.REPLAN, AGENT, f"plan updated to v{new_plan.version}",
+                 before=before, after=after)
+    ctx.agent(AGENT, "idle")
+    return new_plan

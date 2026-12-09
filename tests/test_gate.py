@@ -160,8 +160,9 @@ def test_diff_size_ignores_lock_files_and_caps(gate_env):
 
 def test_build_failure_fails_but_lint_failure_does_not(gate_env):
     _add_mul(gate_env)
-    r = gate_env.gate(commands=_commands(lint="false"))
+    r = gate_env.gate(commands=_commands(lint="echo lint-complaint; false"))
     assert r.passed and r.lint_ok is False
+    assert "lint-complaint" in r.lint_output
     r = gate_env.gate(commands=_commands(build="false"))
     assert not r.passed and "the build failed" in r.reasons and r.build_ok is False
 

@@ -1,0 +1,78 @@
+"""Reviewer: cross-model review of a gated change, with the test-modification rule enforced in code."""
+from __future__ import annotations
+
+from autominds.artifacts import PlanTask, Review, ReviewItem, Spec
+from autominds.config import ModelsConfig
+from autominds.events import EventType
+from autominds.llm import LLMOutputError
+from autominds.prompts import render
+from autominds.stations.base import RunContext
+from autominds.stations.gate import GateResult
+
+AGENT = "reviewer"
+DIFF_LIMIT = 30_000
+
+
+def pick_reviewer_model(models: ModelsConfig, developer_model_key: str) -> str:
+    ladder = models.ladder("reviewer")
+    dev = models.models.get(developer_model_key)
+    dev_family = dev.family if dev else None
+    for key in ladder:
+        if dev_family is None or models.models[key].family != dev_family:
+            return key
+    for key in ladder:
+        if key != developer_model_key:
+            return key
+    return ladder[0]
+
+
+def _apply_rules(review: Review, spec: Spec, modified: list[str]) -> Review:
+    active = {a.id for a in spec.active_acs()}
+    approved = {m.file for m in review.test_modifications if m.approved and m.ac in active}
+    items = list(review.items)
+    for path in modified:
+        if path not in approved:
+            items.append(ReviewItem(severity="must", file=path,
+                                    text=f"test file {path} was modified without an approved AC citation"))
+    has_must = any(i.severity == "must" for i in items)
+    return review.model_copy(update={
+        "items": items, "verdict": "changes_requested" if has_must else "approve"})
+
+
+def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: GateResult,
+                 checklist: str, developer_model_key: str, round_no: int) -> Review:
+    model_key = pick_reviewer_model(ctx.cfg.models, developer_model_key)
+    ctx.agent(AGENT, "working", f"reviewing round {round_no}", task.id, model_key)
+    try:
+        acs_by_id = {a.id: a for a in spec.acceptance}
+        contract_by_id = {c.id: c for c in spec.contract}
+        if len(diff) > DIFF_LIMIT:
+            diff = diff[:DIFF_LIMIT] + "\n…[diff truncated]"
+        modified = list(gate.test_changes.modified_existing)
+        prompt = render(
+            "reviewer", task=task, checklist=checklist, diff=diff, modified_existing=modified,
+            acs=[f"{i}: {acs_by_id[i].text}" for i in task.acceptance if i in acs_by_id],
+            contract=[f"{i} [{contract_by_id[i].kind}] {contract_by_id[i].value}"
+                      for i in task.contract_items if i in contract_by_id],
+            lint="not run" if gate.lint_ok is None else
+            f"{'ok' if gate.lint_ok else 'failed'}\n{gate.lint_output}".rstrip())
+        error: str | None = None
+        try:
+            review = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],
+                                  schema=Review, task_id=task.id, model_key=model_key)
+        except LLMOutputError as e:
+            error = (e.errors[0] if e.errors else str(e))
+            review = Review(verdict="approve", items=[], test_modifications=[],
+                            summary=f"reviewer unavailable: {error}")
+        review = _apply_rules(review, spec, modified)
+        ctx.write_artifact(f"review_{task.id}_{round_no}.json", review)
+        if error is not None:
+            ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT, f"reviewer unavailable: {error}",
+                         task_id=task.id)
+        ctx.bus.emit(ctx.run_id, EventType.REVIEW_VERDICT, AGENT,
+                     f"review {review.verdict}: task {task.id} round {round_no}", task_id=task.id,
+                     verdict=review.verdict, round=round_no, model=model_key,
+                     items=[i.model_dump() for i in review.items])
+        return review
+    finally:
+        ctx.agent(AGENT, "idle", "", task.id)

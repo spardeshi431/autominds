@@ -30,6 +30,7 @@ SECRET_PATTERNS = {
 }
 OUTPUT_TAIL = 6000
 FAILING_SHOWN = 20
+LINT_OUTPUT_TAIL = 3000
 
 
 class GateResult(BaseModel):
@@ -45,6 +46,7 @@ class GateResult(BaseModel):
     lint_ok: bool | None
     build_ok: bool | None
     failure_text: str = Field(default="")
+    lint_output: str = ""
 
 
 def _scan_diff(diff: str) -> tuple[int, list[str]]:
@@ -176,7 +178,8 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         passed=not reasons, reasons=reasons, tests=tests, new_failures=new_failures,
         tests_added=tests_added, test_changes=changes, contract_missing=contract_missing,
         diff_lines=diff_lines, secrets=secrets, lint_ok=lint_ok, build_ok=build_ok,
-        failure_text=failure_text)
+        failure_text=failure_text,
+        lint_output=lint_res.output[-LINT_OUTPUT_TAIL:] if lint_res else "")
     if tests is not None:
         ctx.db.insert("test_runs", run_id=ctx.run_id, task_id=task.id, phase="gate",
                       passed=tests.passed, failed=tests.failed, errors=tests.errors,

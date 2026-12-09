@@ -91,3 +91,24 @@ class Plan(BaseModel):
                 out.append(f"- Tests: {'; '.join(t.tests_to_add)}")
             out.append("")
         return "\n".join(out)
+
+
+class ReviewItem(BaseModel):
+    severity: Literal["must", "should"]
+    file: str | None = None
+    text: str
+
+
+class TestModApproval(BaseModel):
+    __test__ = False  # not a pytest class
+    file: str
+    approved: bool
+    ac: str | None = None
+    reason: str = ""
+
+
+class Review(BaseModel):
+    verdict: Literal["approve", "changes_requested"]
+    items: list[ReviewItem] = Field(default_factory=list)
+    test_modifications: list[TestModApproval] = Field(default_factory=list)
+    summary: str = ""

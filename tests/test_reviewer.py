@@ -1,0 +1,114 @@
+import pytest
+
+from autominds.artifacts import AcceptanceCriterion, ContractItem, PlanTask, Review, ReviewItem, Spec, TestModApproval
+from autominds.llm import LLMOutputError
+from autominds.stations.gate import GateResult
+from autominds.stations.reviewer import pick_reviewer_model, run_reviewer
+from autominds.workspace.testdiff import TestChanges
+
+
+def _spec():
+    return Spec(summary="s", acceptance=[AcceptanceCriterion(id="AC-1", text="adds"),
+                                         AcceptanceCriterion(id="AC-2", text="gone", status="removed")],
+                contract=[ContractItem(id="C-1", kind="symbol", value="divide")])
+
+
+def _task():
+    return PlanTask(id=1, title="t", kind="feature", goal="g", acceptance=["AC-1"],
+                    contract_items=["C-1"], files=[], tests_to_add=[])
+
+
+def _gate(modified=(), lint_ok=True):
+    return GateResult(passed=True, reasons=[], tests=None, new_failures=[], tests_added=1,
+                      test_changes=TestChanges(deleted=[], removed_defs={}, skipped_added=[],
+                                               modified_existing=list(modified)),
+                      contract_missing=[], diff_lines=1, secrets=[], lint_ok=lint_ok, build_ok=None,
+                      lint_output="E501 too long")
+
+
+def _run(ctx, review, modified=(), diff="+x\n", **kw):
+    ctx.llm.script["reviewer"] = [review]
+    return run_reviewer(ctx, _task(), _spec(), diff, _gate(modified, **kw), "check naming",
+                        "qwen3-coder", 1)
+
+
+def test_reviewer_forces_changes_on_uncited_test_mod(ctx_factory):
+    ctx = ctx_factory()
+    r = _run(ctx, Review(verdict="approve", summary="ok"), ["tests/test_calc.py"])
+    assert r.verdict == "changes_requested"
+    assert any(i.severity == "must" and i.file == "tests/test_calc.py"
+               and i.text == "test file tests/test_calc.py was modified without an approved AC citation"
+               for i in r.items)
+    assert (ctx.art_dir / "review_1_1.json").exists()
+
+
+def test_reviewer_rejects_inactive_ac_citation(ctx_factory):
+    ctx = ctx_factory()
+    rev = Review(verdict="approve", summary="ok", test_modifications=[
+        TestModApproval(file="tests/test_calc.py", approved=True, ac="AC-2")])
+    assert _run(ctx, rev, ["tests/test_calc.py"]).verdict == "changes_requested"
+
+
+def test_reviewer_accepts_cited_test_mod_and_prompt_contents(ctx_factory):
+    ctx = ctx_factory()
+    rev = Review(verdict="approve", summary="ok", test_modifications=[
+        TestModApproval(file="tests/test_calc.py", approved=True, ac="AC-1")])
+    r = _run(ctx, rev, ["tests/test_calc.py"], diff="d" * 40000)
+    assert r.verdict == "approve" and len(r.items) == 0
+    call = ctx.llm.calls[0]
+    prompt = call["messages"][0]["content"]
+    assert call["agent"] == "reviewer" and call["task_id"] == 1 and call["model_key"] == "glm-4.7"
+    assert "AC-1: adds" in prompt and "AC-2" not in prompt
+    assert "C-1 [symbol] divide" in prompt and "check naming" in prompt
+    assert "E501 too long" in prompt and "tests/test_calc.py" in prompt
+    assert "…[diff truncated]" in prompt and "d" * 30001 not in prompt
+
+
+def test_reviewer_lint_not_run(ctx_factory):
+    ctx = ctx_factory()
+    _run(ctx, Review(verdict="approve", summary=""), lint_ok=None)
+    assert "lint: not run" in ctx.llm.calls[0]["messages"][0]["content"]
+
+
+def test_reviewer_should_only_becomes_approve(ctx_factory):
+    ctx = ctx_factory()
+    r = _run(ctx, Review(verdict="changes_requested", summary="meh",
+                         items=[ReviewItem(severity="should", text="rename")]))
+    assert r.verdict == "approve" and len(r.items) == 1
+
+
+def test_reviewer_must_item_forces_changes(ctx_factory):
+    ctx = ctx_factory()
+    r = _run(ctx, Review(verdict="approve", summary="",
+                         items=[ReviewItem(severity="must", text="bug")]))
+    assert r.verdict == "changes_requested"
+
+
+def test_reviewer_llm_failure_does_not_crash(ctx_factory):
+    ctx = ctx_factory()
+
+    def boom(*a, **k):
+        raise LLMOutputError("bad", errors=["not json"])
+    ctx.llm.json = boom
+    r = run_reviewer(ctx, _task(), _spec(), "+x", _gate(["tests/test_calc.py"]), "", "qwen3-coder", 1)
+    assert r.verdict == "changes_requested" and r.summary == "reviewer unavailable: not json"
+    ctx.llm.json = boom
+    r = run_reviewer(ctx, _task(), _spec(), "+x", _gate(), "", "qwen3-coder", 2)
+    assert r.verdict == "approve" and r.summary == "reviewer unavailable: not json"
+    types = [e["type"] for e in ctx.db.query("SELECT type FROM events")]
+    assert "error" in types and "review.verdict" in types
+
+
+def test_pick_reviewer_model_prefers_other_family(ctx_factory):
+    models = ctx_factory().cfg.models
+    assert pick_reviewer_model(models, "qwen3-coder") == "glm-4.7"
+    assert pick_reviewer_model(models, "glm-4.7") == "deepseek-v3.2"
+
+
+def test_pick_reviewer_model_fallback_same_family(ctx_factory):
+    models = ctx_factory().cfg.models.model_copy(deep=True)
+    for m in models.models.values():
+        m.family = "qwen"
+    assert pick_reviewer_model(models, "glm-4.7") == "deepseek-v3.2"
+    assert pick_reviewer_model(models, "deepseek-v3.2") == "glm-4.7"
+    assert pick_reviewer_model(models, "unknown-key") == "glm-4.7"

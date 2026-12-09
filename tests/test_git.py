@@ -122,3 +122,11 @@ def test_diff_and_changed_files_against_index(git):
     assert {(c.path, c.status) for c in git.changed_files(base, None)} == {("keep.txt", "M"), ("new.txt", "A")}
     assert "+two" in git.diff(base, None)
     assert git.diff(base) == ""  # HEAD default still compares committed state
+
+
+def test_commits_ahead(git):
+    git.checkout_new("autominds/task-1", "main")
+    assert git.commits_ahead("main", "autominds/task-1") == 0
+    _write(git, "a.txt")
+    git.commit_all("feat: a")
+    assert git.commits_ahead("main", "autominds/task-1") == 1

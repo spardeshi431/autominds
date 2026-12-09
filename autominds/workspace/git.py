@@ -92,6 +92,9 @@ class Git:
             raise GitError(f"git merge --no-ff {branch}", r.output)
         return self.head_sha()
 
+    def commits_ahead(self, base: str, branch: str) -> int:
+        return int(self._must(f"rev-list --count {shlex.quote(base)}..{shlex.quote(branch)}").strip())
+
     def has_remote(self) -> bool:
         return bool(self._remotes())
 

@@ -3,7 +3,7 @@
   --coditas-violet: #9900e6;
   --coditas-turquoise: #11cae6;
   --coditas-red: #ff174f;
-  --coditas-purple: #5b0fff;
+  --coditas-purple: #5B0FFE;
   --coditas-text: #171717;
   --coditas-grey-1: #736a85;
   --coditas-grey-2: #ebe9ef;
@@ -11,7 +11,7 @@
   --coditas-white: #ffffff;
   --coditas-gradient: linear-gradient(135deg, #9900e6, #11cae6);
   --coditas-gradient-alt: linear-gradient(135deg, #9900e6, #ff174f);
-  --coditas-gradient-accent: linear-gradient(135deg, #11cae6, #5b0fff);
+  --coditas-gradient-accent: linear-gradient(135deg, #11cae6, #5B0FFE);
 
   --coditas-font-heading: "Urbanist", sans-serif;
   --coditas-font-body: "Inter", sans-serif;

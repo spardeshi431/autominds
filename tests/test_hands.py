@@ -1,0 +1,149 @@
+import json
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from autominds.config import load_config
+from autominds.hands import MiniSweHands, OpenCodeHands, make_hands
+from autominds.hands.brief import TaskBrief
+from autominds.stations.standards import SkillDoc
+
+REPO = Path(__file__).resolve().parent.parent
+FAKE = REPO / "tests" / "fixtures" / "fake_opencode.py"
+
+
+@pytest.fixture
+def cfg():
+    return load_config(REPO / "config")
+
+
+def _brief(skills=None):
+    return TaskBrief(run_id="run-1", task_id=2, title="T", goal="g", acceptance=["AC-1: a"],
+                     contract=[], files={}, repo_map_excerpt="", standards_rules=[],
+                     skills=skills or [], test_cmd="pytest", failure=None, review_items=[])
+
+
+def _oc(tmp_path, bus, cfg):
+    return OpenCodeHands(bus, tmp_path / "runs", cfg.models, tmp_path / "data",
+                         command=[sys.executable, str(FAKE)])
+
+
+def _run(tmp_path, bus, cfg, monkeypatch, timeout=30, sleep=None, brief=None):
+    monkeypatch.setenv("FAKE_OPENCODE_DUMP", str(tmp_path / "dump.json"))
+    if sleep:
+        monkeypatch.setenv("FAKE_OPENCODE_SLEEP", str(sleep))
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    res = _oc(tmp_path, bus, cfg).run(brief or _brief(), work, "qwen3-coder",
+                                      "http://127.0.0.1:8100", timeout, 1)
+    return res, work
+
+
+def test_opencode_config_outside_repo_and_isolated_env(tmp_path, bus, cfg, monkeypatch):
+    _, work = _run(tmp_path, bus, cfg, monkeypatch)
+    hands = tmp_path / "runs" / "run-1" / "hands"
+    conf = json.loads((hands / "opencode.json").read_text())
+    prov = conf["provider"]["autominds"]
+    assert prov["npm"] == "@ai-sdk/openai-compatible"
+    assert prov["options"] == {"baseURL": "http://127.0.0.1:8100/g/run-1/developer/2/v1",
+                               "apiKey": "local"}
+    assert "qwen3-coder" in prov["models"]
+    assert conf["autoupdate"] is False and conf["share"] == "disabled"
+    dump = json.loads((tmp_path / "dump.json").read_text())
+    env = dump["env"]
+    assert env["OPENCODE_CONFIG"] == str(hands / "opencode.json")
+    assert env["HOME"] == str(hands / "home") != str(Path.home())
+    assert env["XDG_CONFIG_HOME"].startswith(str(hands / "home"))
+    assert env["XDG_DATA_HOME"].startswith(str(hands / "home"))
+    assert env["XDG_CACHE_HOME"] == str(tmp_path / "data" / "opencode-cache")
+    assert not (work / "opencode.json").exists()
+    argv = dump["argv"]
+    assert argv[:7] == ["run", "--pure", "--auto", "-m", "autominds/qwen3-coder",
+                        "--format", "json"]
+    assert argv[7:11] == ["--title", "task-2", "--dir", str(work)]
+    assert argv[-1] == _brief().render()
+
+
+def test_opencode_events_and_transcript(tmp_path, bus, cfg, monkeypatch):
+    res, work = _run(tmp_path, bus, cfg, monkeypatch)
+    assert res.ok and res.error is None
+    assert (work / "hello.txt").exists()
+    assert res.steps == 3 and res.summary == "Hello from fake"
+    lines = res.transcript_path.read_text().splitlines()
+    assert res.transcript_path.name == "task-2-1.jsonl"
+    assert len(lines) == 5  # 4 events + the non-json line
+    rows = bus.db.query("SELECT summary FROM events WHERE type='hands.step' ORDER BY id")
+    assert [r["summary"] for r in rows] == [
+        'write: {"path":"hello.txt"}', "Hello from fake", "step done (14 tokens)"]
+    state = bus.db.query("SELECT * FROM agent_state WHERE agent='developer'")[0]
+    assert state["status"] == "working" and state["task_id"] == 2
+    assert state["model_key"] == "qwen3-coder" and state["step"] == "step done (14 tokens)"
+    cmds = bus.db.query("SELECT * FROM tool_commands")
+    assert len(cmds) == 1 and cmds[0]["agent"] == "developer" and cmds[0]["exit_code"] == 0
+    assert "<brief>" in cmds[0]["cmd"] and "Task 2" not in cmds[0]["cmd"]
+
+
+def test_opencode_timeout_returns_not_ok(tmp_path, bus, cfg, monkeypatch):
+    res, _ = _run(tmp_path, bus, cfg, monkeypatch, timeout=1, sleep=10)
+    assert not res.ok and "timeout" in res.error
+    cmd = bus.db.query("SELECT * FROM tool_commands")[0]
+    assert cmd["exit_code"] == 124 and cmd["timed_out"] == 1
+
+
+def test_opencode_permissions_deny_git_commit(tmp_path, bus, cfg, monkeypatch):
+    _run(tmp_path, bus, cfg, monkeypatch)
+    perm = json.loads((tmp_path / "runs/run-1/hands/opencode.json").read_text())["permission"]
+    assert perm["bash"]["*"] == "allow" and perm["edit"] == "allow"
+    for pat in ("git push*", "git commit*", "git checkout*", "git reset*", "sudo *"):
+        assert perm["bash"][pat] == "deny"
+
+
+def test_opencode_installs_skills_and_skips_unreadable(tmp_path, bus, cfg, monkeypatch):
+    doc = tmp_path / "ui.md"
+    doc.write_text("# UI rules\nbe nice")
+    skills = [SkillDoc(topic="ui", title="UI guide", path=str(doc)),
+              SkillDoc(topic="db", title="DB", path=str(tmp_path / "missing.md"))]
+    res, _ = _run(tmp_path, bus, cfg, monkeypatch, brief=_brief(skills))
+    assert res.ok
+    md = (tmp_path / "runs/run-1/hands/home/.claude/skills/ui-1/SKILL.md").read_text()
+    assert md.startswith("---\nname: ui-1\ndescription:") and "be nice" in md
+    assert not (tmp_path / "runs/run-1/hands/home/.claude/skills/db-2").exists()
+    assert bus.db.query("SELECT * FROM events WHERE type='error'")
+
+
+def test_miniswe_hands_runs_runner_with_isolated_home(tmp_path, bus, cfg, monkeypatch):
+    fake = REPO / "tests" / "fixtures" / "fake_miniswe.py"
+    py = tmp_path / "fakepy"
+    py.write_text(f"#!{sys.executable}\nimport runpy, sys\n"
+                  f"sys.argv = [{str(fake)!r}] + sys.argv[1:]\n"
+                  f"runpy.run_path({str(fake)!r}, run_name='__main__')\n")
+    py.chmod(py.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("FAKE_MINISWE_DUMP", str(tmp_path / "dump.json"))
+    work = tmp_path / "work"
+    work.mkdir()
+    hands = MiniSweHands(bus, tmp_path / "runs", cfg.models, python=str(py))
+    res = hands.run(_brief(), work, "qwen3-coder", "http://gw", 30, 2)
+    d = tmp_path / "runs/run-1/hands"
+    dump = json.loads((tmp_path / "dump.json").read_text())
+    assert dump["argv"] == ["-m", "autominds.hands.miniswe_runner",
+                            str(d / "task-2-2.brief.json"), str(d / "task-2-2.traj.json")]
+    assert dump["env"]["HOME"] == str(d / "home") != str(Path.home())
+    payload = json.loads((d / "task-2-2.brief.json").read_text())
+    assert payload["api_base"] == "http://gw/g/run-1/developer/2/v1"
+    assert payload["model_key"] == "qwen3-coder" and payload["text"] == _brief().render()
+    assert res.ok and res.steps == 1 and res.summary == "done"
+    assert len(bus.db.query("SELECT * FROM tool_commands")) == 1
+
+
+def test_miniswe_runner_loads_default_templates():
+    from autominds.hands import miniswe_runner
+    t = miniswe_runner.load_templates()
+    assert "mswea_bash_command" in t["system_template"]
+    assert "{{task}}" in t["instance_template"]
+
+
+def test_make_hands(bus, cfg):
+    assert make_hands("opencode", bus, cfg).name == "opencode"
+    assert make_hands("miniswe", bus, cfg).name == "miniswe"

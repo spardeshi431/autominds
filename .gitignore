@@ -9,3 +9,6 @@ __pycache__/
 autominds/static/
 portal/node_modules/
 .env
+node_modules/
+target/
+.autominds/

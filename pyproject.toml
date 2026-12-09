@@ -31,5 +31,5 @@ packages = ["autominds"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-norecursedirs = ["tests/fixtures", ".git", ".venv", "node_modules"]
+norecursedirs = ["tests/fixtures", "bench", ".git", ".venv", "node_modules"]
 addopts = "--ignore=tests/fixtures"

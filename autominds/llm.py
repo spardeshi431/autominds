@@ -92,7 +92,11 @@ class LLM:
         return resp["choices"][0]["message"].get("content") or ""
 
     def _default_key(self, agent: str) -> str:
-        return self.models.ladder(AGENT_ROLE[agent])[0]
+        ladder = self.models.ladder(AGENT_ROLE[agent])
+        if not ladder:
+            msg = f"no model available for role {AGENT_ROLE[agent]}"
+            raise LLMOutputError(msg, raw="", errors=[msg])
+        return ladder[0]
 
     def text(self, agent: str, messages: list[dict], task_id: int | None = None,
              model_key: str | None = None, max_tokens: int = 4096,
@@ -106,7 +110,7 @@ class LLM:
         msgs = list(messages)
         raw = errors = ""
         for n in range(2):
-            raw = self._call(agent, msgs, task_id, key, max_tokens, None, json_mode=True)
+            raw = self._call(agent, msgs, task_id, key, max_tokens, 0.2, json_mode=True)
             try:
                 return schema.model_validate(extract_json(raw)), raw, ""
             except ValidationError as e:
@@ -125,7 +129,7 @@ class LLM:
     def json(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None = None,
              model_key: str | None = None, max_tokens: int = 8192) -> T:
         ladder = self.models.ladder(AGENT_ROLE[agent])
-        first = model_key or ladder[0]
+        first = model_key or self._default_key(agent)
         result, raw, errors = self._attempt(agent, messages, schema, task_id, first, max_tokens)
         if result is not None:
             return result

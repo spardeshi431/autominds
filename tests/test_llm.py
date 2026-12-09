@@ -65,6 +65,7 @@ def test_json_retries_once_with_validation_error(fake_gateway):
     assert msgs[-2] == {"role": "assistant", "content": BAD}
     assert "count" in msgs[-1]["content"]
     assert gw.requests[0]["response_format"] == {"type": "json_object"}
+    assert gw.requests[0]["temperature"] == 0.2
 
 
 def test_json_escalates_to_next_model_then_raises(fake_gateway, db, bus):
@@ -110,3 +111,13 @@ def test_fake_llm_script_and_calls():
     assert f.calls[2]["task_id"] == 3
     with pytest.raises(AssertionError, match="analyst"):
         f.text("analyst", [])
+
+
+def test_empty_ladder_raises_clear_error(fake_gateway):
+    models = _models()
+    models.roles["analyst"] = []
+    llm = LLM(fake_gateway(), "r1", models)
+    for call in (lambda: llm.text("analyst", []), lambda: llm.json("analyst", [], Out)):
+        with pytest.raises(LLMOutputError, match="no model available for role analyst") as ei:
+            call()
+        assert ei.value.raw == "" and ei.value.errors == ["no model available for role analyst"]

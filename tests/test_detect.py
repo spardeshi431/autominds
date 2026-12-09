@@ -114,3 +114,71 @@ def test_is_greenfield(tmp_path):
 def test_ruff_subtable_detected(tmp_path):
     (tmp_path / "pyproject.toml").write_text("[tool.ruff.lint]\nselect=['E']\n")
     assert detect_commands(tmp_path).lint == ".venv/bin/python -m ruff check ."
+
+
+# ---------------------------------------------------------------- python install robustness (A1-I4)
+
+import os  # noqa: E402
+import subprocess  # noqa: E402
+
+SHIM = """#!/bin/bash
+echo "$(basename "$0") $*" >> "$SHIM_LOG"
+case "$(basename "$0") $*" in
+  "python3 -m venv .venv") mkdir -p .venv/bin
+     for t in pip python; do cp "$0" .venv/bin/$t; done; exit 0 ;;
+  "uv venv .venv") mkdir -p .venv/bin; cp "$0" .venv/bin/python; exit 0 ;;
+esac
+for bad in $SHIM_FAIL; do [[ "$(basename "$0") $*" == *"$bad"* ]] && exit 1; done
+exit 0
+"""
+
+
+def _run_install(tmp_path, cmd, fail=""):
+    shims = tmp_path / "shims"
+    shims.mkdir(exist_ok=True)
+    for name in ("python3", "uv", "poetry"):
+        (shims / name).write_text(SHIM)
+        (shims / name).chmod(0o755)
+    log = tmp_path / "log.txt"
+    env = {"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "SHIM_FAIL": fail,
+           "HOME": str(tmp_path)}
+    code = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, env=env, check=False).returncode
+    return code, log.read_text().splitlines() if log.exists() else []
+
+
+def test_python_install_always_installs_pytest_when_requirements_fail(tmp_path):
+    (tmp_path / "requirements.txt").write_text("broken==0\n")
+    cmd = detect_commands(tmp_path).install
+    code, calls = _run_install(tmp_path, cmd, fail="requirements.txt")
+    assert code == 0 and "pip install -q pytest" in calls, calls
+
+
+def test_python_install_editable_fallbacks_then_pytest(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    cmd = detect_commands(tmp_path).install
+    code, calls = _run_install(tmp_path, cmd, fail="-e")
+    assert code == 0 and calls[-1] == "pip install -q pytest", calls
+
+
+def test_python_uv_lock_uses_uv_sync(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    (tmp_path / "uv.lock").write_text("")
+    cmd = detect_commands(tmp_path).install
+    assert "uv sync --all-groups" in cmd
+    code, calls = _run_install(tmp_path, cmd, fail="sync")
+    assert code == 0 and calls[-1] == "uv pip install --python .venv/bin/python -q pytest", calls
+
+
+def test_python_dependency_groups_use_uv(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n[dependency-groups]\ndev=['pytest']\n")
+    assert "uv sync --all-groups" in detect_commands(tmp_path).install
+
+
+def test_python_poetry_lock_uses_poetry_in_project_venv(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.poetry]\nname='x'\n")
+    (tmp_path / "poetry.lock").write_text("")
+    cmd = detect_commands(tmp_path).install
+    assert "POETRY_VIRTUALENVS_IN_PROJECT=true poetry install --with dev" in cmd
+    code, calls = _run_install(tmp_path, cmd, fail="poetry")  # poetry missing or failing
+    assert code == 0 and calls[-1] == "python -m pip install -q pytest", calls
+    assert os.path.isdir(tmp_path / ".venv")

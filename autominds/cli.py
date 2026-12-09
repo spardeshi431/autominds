@@ -196,6 +196,9 @@ def bench(problems: str = typer.Option("bench/problems/*", "--problems", help="G
     cfg = _load(port)
     if models is not None:
         cfg.models = ModelsConfig(**(yaml.safe_load(models.read_text()) or {}))
+    # a rehearsal never posts to the organizers' status URL nor takes their change requests
+    cfg.status.enabled = False
+    cfg.factory.intake_adapters = []
     lock = _lock_or_exit(cfg)
     fastapi_app, server = _start_server(cfg, lock)
     typer.echo(f"{'problem':<24} {'hidden':>8} {'tokens':>10} {'cost':>9} {'minutes':>8}")
@@ -214,14 +217,18 @@ def models_test(key: str):
     cfg = _load()
     db, bus = _open_db(cfg)
     gw = Gateway(cfg.models, db, bus)
-    try:
+    try:  # this model only, one attempt: a fallback's answer would hide a down model
         gw.chat("cli-test", "probe", None, {"model": key, "max_tokens": 8,
-                                            "messages": [{"role": "user", "content": "Reply with: ok"}]})
+                                            "messages": [{"role": "user", "content": "Reply with: ok"}]},
+                fallback=False, retry=False)
     except GatewayError as e:
         typer.echo(f"model={key} error: {e}", err=True)
         raise typer.Exit(1) from e
-    row = db.one("SELECT latency_ms, prompt_tokens, completion_tokens FROM llm_calls "
-                 "WHERE run_id='cli-test' ORDER BY id DESC LIMIT 1")
+    row = db.one("SELECT model_key, latency_ms, prompt_tokens, completion_tokens FROM llm_calls "
+                 "WHERE run_id='cli-test' AND status='ok' ORDER BY id DESC LIMIT 1")
+    if row is None or row["model_key"] != key:
+        typer.echo(f"model={key} error: fell back to {row and row['model_key']}", err=True)
+        raise typer.Exit(1)
     typer.echo(f"model={key} latency_ms={row['latency_ms']} "
                f"tokens={row['prompt_tokens']}/{row['completion_tokens']}")
 

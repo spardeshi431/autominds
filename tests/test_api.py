@@ -359,3 +359,16 @@ def test_change_request_on_aborted_run_is_409(client_seeded):
     r = client_seeded.post(f"/api/runs/{rid}/change-requests", json={"text": "add dark mode"})
     assert r.status_code == 409 and "aborted" in r.json()["detail"]
     assert client_seeded.db.query("SELECT 1 FROM change_requests WHERE text='add dark mode'") == []
+
+
+def test_model_test_never_reports_a_fallback_as_ok(client_seeded):
+    """B6: the probe ladder must not answer for a down model."""
+    seen = {}
+
+    def chat(run_id, agent, task_id, body, **kw):
+        seen.update(kw, model=body["model"])
+        return {"usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+    client_seeded.app_.state.gateway.chat = chat
+    assert client_seeded.post("/api/models/qwen3-coder/test").json()["ok"] is True
+    assert seen == {"model": "qwen3-coder", "fallback": False, "retry": False}

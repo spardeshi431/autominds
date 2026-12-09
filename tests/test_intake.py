@@ -8,9 +8,12 @@ import pytest
 import respx
 
 from autominds.intake import (
+    MAX_ADAPTER_CRS,
+    MAX_CR_CHARS,
     IntakeRunner,
     PollUrlAdapter,
     WatchFileAdapter,
+    build_adapters,
     pending_change_requests,
     submit_change_request,
 )
@@ -58,12 +61,64 @@ def test_poll_url_adapter_dedupes():
 
 
 @respx.mock
-def test_poll_url_adapter_ignores_non_200_and_empty():
+def test_poll_url_adapter_surfaces_non_200_and_ignores_empty():
+    # A1-I5 changed this: a non-200 is an adapter error (the runner reports it, rate-limited)
     route = respx.get("http://cr.test/x").mock(return_value=httpx.Response(404, text="nope"))
     adapter = PollUrlAdapter("http://cr.test/x", httpx.Client())
-    assert adapter.poll() == []
+    with pytest.raises(RuntimeError, match="HTTP 404"):
+        adapter.poll()
     route.mock(return_value=httpx.Response(200, text="  "))
     assert adapter.poll() == []
+    route.mock(return_value=httpx.Response(204))
+    assert adapter.poll() == []
+
+
+@respx.mock
+def test_poll_url_adapter_skips_html_and_caps_length():
+    route = respx.get("http://cr.test/x").mock(return_value=httpx.Response(
+        200, text="<!DOCTYPE html><html><body>login</body></html>",
+        headers={"content-type": "text/html; charset=utf-8"}))
+    adapter = PollUrlAdapter("http://cr.test/x", httpx.Client())
+    with pytest.raises(RuntimeError, match="HTML"):
+        adapter.poll()
+    route.mock(return_value=httpx.Response(200, text="x" * 50_000))
+    [text] = adapter.poll()
+    assert len(text) <= MAX_CR_CHARS + 40 and "truncated" in text
+
+
+@respx.mock
+def test_poll_url_adapter_extracts_json_key_or_regex():
+    route = respx.get("http://cr.test/x").mock(return_value=httpx.Response(
+        200, json={"status": "ok", "data": {"change_request": "Add tags", "ts": 1}}))
+    adapter = PollUrlAdapter("http://cr.test/x", httpx.Client(), extract="json:data.change_request")
+    assert adapter.poll() == ["Add tags"]
+    route.mock(return_value=httpx.Response(200, json={"status": "ok", "data": {}}))
+    assert adapter.poll() == []  # the key is not there yet: nothing announced
+    route.mock(return_value=httpx.Response(200, text="== CR ==\nUse lower-case tags\n== END =="))
+    rx = PollUrlAdapter("http://cr.test/x", httpx.Client(), extract=r"regex:== CR ==\n(.*?)\n== END")
+    assert rx.poll() == ["Use lower-case tags"]
+    with pytest.raises(ValueError):
+        build_adapters([{"type": "poll_url", "url": "http://cr.test/x", "extract": "xpath:/a"}])
+
+
+def test_adapter_change_requests_are_capped_per_run(db, bus):
+    rid = _run(db)
+
+    class Flood:
+        n = 0
+
+        def poll(self):
+            Flood.n += 1
+            return [f"change {Flood.n}"]
+
+    runner = IntakeRunner([Flood()], db, bus, rid)
+    for _ in range(6):
+        runner.poll_once()
+    assert len(pending_change_requests(db, rid)) == MAX_ADAPTER_CRS
+    suppressed = db.query("SELECT summary FROM events WHERE type='decision'")
+    assert len(suppressed) == 3 and all("suppressed" in e["summary"] for e in suppressed)
+    submit_change_request(db, bus, rid, "typed by a teammate", "portal")  # the cap is adapters only
+    assert len(pending_change_requests(db, rid)) == MAX_ADAPTER_CRS + 1
 
 
 def test_watch_file_adapter(tmp_path):

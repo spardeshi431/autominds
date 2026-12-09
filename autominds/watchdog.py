@@ -9,6 +9,17 @@ import threading
 import time
 from collections.abc import Callable
 
+# exits a restart cannot fix: 3 is the CLI's EXIT_LOCKED and uvicorn's STARTUP_FAILURE
+NO_RESTART = frozenset({3})
+
+
+def _say(message: str) -> None:
+    """stderr may be gone (the terminal closed): never let a status line kill the watchdog."""
+    try:
+        print(message, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
 
 class Watchdog:
     def __init__(self, cmd: list[str], max_restarts: int = 20, backoff_s: float = 2.0,
@@ -34,6 +45,8 @@ class Watchdog:
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, signal.SIGTERM):
                 old[sig] = signal.signal(sig, self._on_signal)
+            # a closed terminal must not end the run: the server has its own session (below)
+            old[signal.SIGHUP] = signal.signal(signal.SIGHUP, signal.SIG_IGN)
         try:
             return self._loop()
         finally:
@@ -48,7 +61,8 @@ class Watchdog:
         with self._lock:  # a stop requested before the child exists must prevent the launch
             if self._stopping.is_set():
                 return None
-            self._child = subprocess.Popen(self.cmd, env=env)
+            # own session: SIGHUP from the terminal never reaches it; SIGINT/SIGTERM are forwarded
+            self._child = subprocess.Popen(self.cmd, env=env, start_new_session=True)
             return self._child
 
     def _wait(self, child: subprocess.Popen) -> int:
@@ -82,16 +96,19 @@ class Watchdog:
             code = self._wait(child)
             if self._stopping.is_set() or code == 0:
                 return code
+            if code in NO_RESTART:
+                _say(f"watchdog: server exited with {code} (exit 3: another instance holds the "
+                     "lock or the server could not start); not restarting")
+                return code
             if self.clock() - started >= self.stable_s:
                 consecutive = 0  # it ran long enough: this is a fresh crash, not a crash loop
             if consecutive >= self.max_restarts:
-                print(f"watchdog: giving up after {consecutive} consecutive restarts (exit {code})",
-                      file=sys.stderr)
+                _say(f"watchdog: giving up after {consecutive} consecutive restarts (exit {code})")
                 return code
             consecutive += 1
             total += 1
-            print(f"watchdog: server exited with {code}; restart {total} "
-                  f"({consecutive}/{self.max_restarts} consecutive)", file=sys.stderr, flush=True)
+            _say(f"watchdog: server exited with {code}; restart {total} "
+                 f"({consecutive}/{self.max_restarts} consecutive)")
             self._backoff()
             if self._stopping.is_set():
                 return code

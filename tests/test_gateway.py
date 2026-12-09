@@ -110,11 +110,12 @@ def test_retry_then_fallback_on_500(gw, db, bus, sleeps):
     respx.post(URL).mock(side_effect=side)
     gw.chat("r1", "developer", None, dict(BODY))
     rows = db.query("SELECT * FROM llm_calls ORDER BY id")
-    assert [r["status"] for r in rows] == ["error", "error", "error", "ok"]
-    assert rows[3]["model_key"] == "deepseek-v3.2"
+    # A1-I1: a longer retry budget per model (~52 s of backoff) before the fallback
+    assert [r["status"] for r in rows] == ["error"] * 5 + ["ok"]
+    assert rows[5]["model_key"] == "deepseek-v3.2"
     types = [e["type"] for e in db.query("SELECT type FROM events")]
-    assert "fallback" in types and types.count("retry") == 2
-    assert sleeps == [1, 3]
+    assert "fallback" in types and types.count("retry") == 4
+    assert sleeps == [2, 5, 15, 30]
 
 
 @respx.mock
@@ -123,15 +124,17 @@ def test_all_models_exhausted_raises_502(gw, db):
     with pytest.raises(GatewayError) as ei:
         gw.chat("r1", "developer", None, dict(BODY))
     assert ei.value.status == 502
-    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 6
+    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 10  # 2 models x 5 attempts
 
 
 @respx.mock
 def test_upstream_400_not_retried(gw_client, db, sleeps):
+    # A1-I1: a 400 is not retried on the same model but falls back; the last error is returned
     respx.post(URL).mock(return_value=httpx.Response(400, json={"error": {"message": "bad"}}))
     r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json=BODY)
     assert r.status_code == 400 and r.json()["error"]["message"] == "bad"
-    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 1 and sleeps == []
+    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 2 and sleeps == []
+    assert "fallback" in [e["type"] for e in db.query("SELECT type FROM events")]
 
 
 @respx.mock
@@ -241,3 +244,97 @@ def test_stream_preserves_u2028_framing(gw_client, db):
     r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
     assert r.content == raw
     assert json.loads(db.one("SELECT response_json FROM llm_calls")["response_json"])["content"] == "a\u2028b"
+
+
+# ---------------------------------------------------------------- resilience (A1-I1, B6, B8)
+
+def _by_model(responses: dict):
+    def side(request):
+        queue = responses[json.loads(request.content)["model"]]
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+    return side
+
+
+@respx.mock
+def test_retry_after_is_honoured_and_capped(gw, db, sleeps):
+    respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [httpx.Response(429, headers={"Retry-After": "7"}), ok()]}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert sleeps == [7]
+    sleeps.clear()
+    respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [httpx.Response(429, headers={"Retry-After": "900"})],
+        "deepseek/deepseek-v3.2": [ok()]}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert sleeps == [120]  # the per-model wait budget, then the fallback
+
+
+@pytest.mark.parametrize("status", [408, 409, 425])
+@respx.mock
+def test_transient_4xx_are_retried(gw, db, sleeps, status):
+    respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [httpx.Response(status, text="later"), ok()]}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert sleeps == [2]
+    assert db.one("SELECT model_key FROM llm_calls WHERE status='ok'")["model_key"] == "qwen3-coder"
+
+
+@pytest.mark.parametrize("bad", [
+    httpx.Response(200, json={"error": {"message": "overloaded", "code": 502}}),
+    httpx.Response(200, text="<html>gateway hiccup</html>")])
+@respx.mock
+def test_200_without_choices_is_a_failed_attempt(gw, db, sleeps, bad):
+    respx.post(URL).mock(side_effect=_by_model({"qwen/qwen3-coder": [bad, ok()]}))
+    data = gw.chat("r1", "developer", None, dict(BODY))
+    assert data["choices"][0]["message"]["content"] == "hello"
+    assert [r["status"] for r in db.query("SELECT status FROM llm_calls ORDER BY id")] == ["error", "ok"]
+    assert sleeps == [2]
+
+
+@pytest.mark.parametrize("status", [404, 413, 422])
+@respx.mock
+def test_model_specific_errors_fall_back_without_retry(gw, db, sleeps, status):
+    respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [httpx.Response(status, json={"error": {"message": "no"}})],
+        "deepseek/deepseek-v3.2": [ok()]}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert sleeps == []
+    assert [r["model_key"] for r in db.query("SELECT model_key FROM llm_calls ORDER BY id")] == [
+        "qwen3-coder", "deepseek-v3.2"]
+
+
+@respx.mock
+def test_stream_whose_first_data_line_is_an_error_is_retried(gw_client, db, sleeps):
+    err = json.dumps({"error": {"message": "rate limited", "code": 429}})
+    respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [sse(err), sse(chunk("ok"), "[DONE]")]}))
+    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
+    assert r.status_code == 200 and "rate limited" not in r.text and '"ok"' in r.text
+    assert [x["status"] for x in db.query("SELECT status FROM llm_calls ORDER BY id")] == ["error", "ok"]
+    assert sleeps == [2]
+
+
+@respx.mock
+def test_streamed_tool_calls_are_stored(gw_client, db):
+    def tc(index, id=None, name=None, args=None):
+        fn = {k: v for k, v in (("name", name), ("arguments", args)) if v is not None}
+        call = {"index": index, "function": fn, **({"id": id, "type": "function"} if id else {})}
+        return json.dumps({"choices": [{"delta": {"tool_calls": [call]}}]})
+    chunks = [chunk("let me look"), tc(0, "c1", "bash", '{"comm'), tc(0, args='and": "ls"}'),
+              tc(1, "c2", "edit", "{}"), "[DONE]"]
+    respx.post(URL).mock(return_value=sse(*chunks))
+    gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
+    stored = json.loads(db.one("SELECT response_json FROM llm_calls")["response_json"])
+    assert stored["content"] == "let me look"
+    assert stored["tool_calls"] == [
+        {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}},
+        {"id": "c2", "type": "function", "function": {"name": "edit", "arguments": "{}"}}]
+
+
+@respx.mock
+def test_single_model_call_never_falls_back(gw, db, bus, sleeps):
+    respx.post(URL).mock(return_value=httpx.Response(503))
+    with pytest.raises(GatewayError):
+        gw.chat("r1", "developer", None, dict(BODY), fallback=False, retry=False)
+    assert [r["model_key"] for r in db.query("SELECT model_key FROM llm_calls")] == ["qwen3-coder"]
+    assert sleeps == [] and "fallback" not in [e["type"] for e in db.query("SELECT type FROM events")]

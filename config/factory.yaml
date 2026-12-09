@@ -15,6 +15,11 @@ deny_patterns:
   - ':\(\)\s*\{'
   - 'curl[^|]*\|\s*(ba)?sh'
 
+# change-request adapters, e.g.
+#   - {type: poll_url, url: "https://...", extract: "json:data.change_request"}
+#   - {type: watch_file, path: /path/to/cr.txt}
+# extract is optional: json:<dotted.key> or regex:<pattern> (group 1). At most 3 adapter
+# change requests are taken per run; HTML pages and non-200 replies are reported as errors.
 intake_adapters: []
 
 limits:

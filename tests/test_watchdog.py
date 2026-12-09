@@ -88,3 +88,33 @@ def test_signal_handler_never_blocks_on_the_lock(tmp_path):
         assert done.wait(2), "handler blocked on the lock"
     t.join(10)
     assert not t.is_alive() and result == [-signal.SIGTERM]
+
+
+def test_watchdog_does_not_restart_on_exit_3(tmp_path, capsys):
+    """Exit 3 is terminal (CLI EXIT_LOCKED, uvicorn STARTUP_FAILURE): a restart cannot help."""
+    log = tmp_path / "log.txt"
+    script = tmp_path / "locked.py"
+    script.write_text(f"open({str(log)!r}, 'a').write('x\\n')\nraise SystemExit(3)\n")
+    sleeps = []
+    assert Watchdog([sys.executable, str(script)], sleep=sleeps.append).run() == 3
+    assert log.read_text().split() == ["x"] and sleeps == []
+    assert "exit 3" in capsys.readouterr().err
+
+
+def test_child_runs_in_its_own_session_and_sighup_is_ignored(tmp_path, monkeypatch):
+    """Closing the terminal (SIGHUP) must not kill the watchdog or the server."""
+    import os
+    out = tmp_path / "sid.txt"
+    script = tmp_path / "sid.py"
+    script.write_text(f"import os\nopen({str(out)!r}, 'w').write(str(os.getsid(0)))\n")
+    seen = {}
+    real_signal = signal.signal
+
+    def spy(sig, handler):
+        seen.setdefault(sig, handler)  # the handler installed for the run, not the restore
+        return real_signal(sig, handler)
+
+    monkeypatch.setattr(signal, "signal", spy)
+    assert Watchdog([sys.executable, str(script)], sleep=lambda s: None).run() == 0
+    assert int(out.read_text()) != os.getsid(0)
+    assert seen.get(signal.SIGHUP) is signal.SIG_IGN

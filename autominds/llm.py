@@ -89,7 +89,10 @@ class LLM:
         if json_mode and self.models.resolve(model_key)[0].json_mode:
             body["response_format"] = {"type": "json_object"}
         resp = self.gateway.chat(self.run_id, agent, task_id, body)
-        return resp["choices"][0]["message"].get("content") or ""
+        try:
+            return resp["choices"][0]["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError):
+            return ""  # an empty reply: JSON callers re-ask with the parse error
 
     def _default_key(self, agent: str) -> str:
         ladder = self.models.ladder(AGENT_ROLE[agent])

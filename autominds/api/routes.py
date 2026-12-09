@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -403,7 +404,9 @@ async def model_test(key: str, request: Request):
             "max_tokens": 8}
     t0 = time.monotonic()
     try:
-        data = await run_in_threadpool(gateway.chat, "api-test", "probe", None, body)
+        # this model only, one attempt: a fallback's answer would hide a down model
+        data = await run_in_threadpool(partial(gateway.chat, "api-test", "probe", None, body,
+                                               fallback=False, retry=False))
     except Exception as e:  # noqa: BLE001 - any failure is reported to the portal, not raised
         return S.ModelTestResult(ok=False, error=str(e) or type(e).__name__)
     usage_ = (data or {}).get("usage") or {}

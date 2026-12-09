@@ -132,3 +132,17 @@ def test_json_without_second_model_raises_after_two_calls(fake_gateway):
         LLM(gw, "r1", models).json("analyst", [], Out)
     assert len(gw.requests) == 2
     assert ei.value.errors == ["count: Field required"]
+
+
+def test_reply_without_message_content_is_an_invalid_reply_not_a_crash(bus):
+    class Odd(StubGateway):
+        def chat(self, run_id, agent, task_id, body):
+            self.requests.append(body)
+            reply = self.replies.pop(0)
+            return reply if isinstance(reply, dict) else {
+                "choices": [{"message": {"content": reply}}]}
+
+    gw = Odd(bus, [{"choices": [{"message": None}]}, {"choices": []}, '{"name": "a", "count": 1}'])
+    llm = LLM(gw, "r1", _models())
+    assert llm.text("analyst", [{"role": "user", "content": "x"}]) == ""
+    assert llm.json("analyst", [{"role": "user", "content": "x"}], Out) == Out(name="a", count=1)

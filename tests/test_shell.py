@@ -58,3 +58,41 @@ def test_env_non_interactive(shell, tmp_path):
     r = shell.run("r1", "t", "echo $GIT_TERMINAL_PROMPT $GCM_INTERACTIVE", tmp_path,
                   env={"X": "1"})
     assert r.output == "0 never\n"
+
+
+def test_background_child_holding_stdout_does_not_stall(shell, tmp_path):
+    """A1-I2: the command's own exit ends the wait, not pipe EOF; the real exit code is kept."""
+    t = time.monotonic()
+    r = shell.run("r1", "t", "sleep 30 & echo started; exit 7", tmp_path, timeout_s=20)
+    assert time.monotonic() - t < 8
+    assert (r.exit_code, r.timed_out) == (7, False) and "started" in r.output
+
+
+def test_untrusted_env_is_allow_listed_and_trusted_is_full(shell, tmp_path, monkeypatch):
+    """A1-I3: repo commands never see the factory's secrets; git (trusted) keeps its env."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
+    monkeypatch.setenv("GIT_PUSH_TOKEN", "tok")
+    monkeypatch.setenv("MAVEN_OPTS", "-Xmx1g")
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://registry.example")
+    monkeypatch.setenv("NODE_AUTH_TOKEN", "npm-secret")
+    show = "env | sort"
+    untrusted = dict(line.split("=", 1) for line in shell.run("r1", "t", show, tmp_path).output.splitlines()
+                     if "=" in line)
+    assert "OPENROUTER_API_KEY" not in untrusted and "GIT_PUSH_TOKEN" not in untrusted
+    assert "NODE_AUTH_TOKEN" not in untrusted
+    assert untrusted["MAVEN_OPTS"] == "-Xmx1g" and untrusted["NPM_CONFIG_REGISTRY"].endswith("example")
+    assert untrusted["HOME"] and untrusted["PATH"]
+    assert untrusted["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes"  # A1-M10
+    trusted = shell.run("r1", "t", show, tmp_path, trusted=True).output
+    assert "GIT_PUSH_TOKEN=tok" in trusted
+
+
+def test_untrusted_env_drops_the_factory_venv(shell, tmp_path, monkeypatch):
+    """A1-I3: under `uv run`, a repo's `python`/`pytest` must not be the factory's."""
+    venv = tmp_path / "factory-venv"
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("PATH", f"{venv / 'bin'}:/usr/local/bin:/usr/bin:/bin")
+    out = shell.run("r1", "t", 'echo "$PATH|${VIRTUAL_ENV:-none}"', tmp_path).output.strip()
+    path, virtual_env = out.split("|")
+    assert str(venv) not in path and "/usr/bin" in path.split(":")
+    assert virtual_env == "none"

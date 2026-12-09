@@ -37,3 +37,24 @@ def delta_text(chunk: dict) -> str:
     if not choices:
         return ""
     return ((choices[0].get("delta") or {}).get("content")) or ""
+
+
+def merge_tool_call_deltas(acc: dict[int, dict], chunk: dict) -> None:
+    """Fold a streamed chunk's `delta.tool_calls` into `acc` (index -> OpenAI tool call)."""
+    for choice in chunk.get("choices") or []:
+        for tc in (choice.get("delta") or {}).get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            idx = tc.get("index", len(acc))
+            cur = acc.setdefault(idx, {"id": None, "type": "function",
+                                       "function": {"name": "", "arguments": ""}})
+            if tc.get("id"):
+                cur["id"] = tc["id"]
+            if tc.get("type"):
+                cur["type"] = tc["type"]
+            fn = tc.get("function") or {}
+            name, args = fn.get("name"), fn.get("arguments")
+            if name and name != cur["function"]["name"]:
+                cur["function"]["name"] += name
+            if isinstance(args, str):
+                cur["function"]["arguments"] += args

@@ -136,11 +136,25 @@ def test_miniswe_hands_runs_runner_with_isolated_home(tmp_path, bus, cfg, monkey
     assert len(bus.db.query("SELECT * FROM tool_commands")) == 1
 
 
-def test_miniswe_runner_loads_default_templates():
+def test_miniswe_runner_uses_the_tool_call_config(tmp_path):
+    """A1-I6 (changes the earlier default.yaml expectation): LitellmModel speaks tool calls, so
+    the agent templates, the model's observation/format-error templates and the environment
+    come from mini.yaml, and commands get a realistic timeout."""
     from autominds.hands import miniswe_runner
     t = miniswe_runner.load_templates()
-    assert "mswea_bash_command" in t["system_template"]
-    assert "{{task}}" in t["instance_template"]
+    assert "mswea_bash_command" not in t["system_template"]
+    assert "{{task}}" in t["instance_template"] and "tool call" in t["instance_template"]
+    agent = miniswe_runner.build({"model_key": "qwen3-coder", "api_base": "http://gw/v1",
+                                  "workdir": str(tmp_path), "timeout_s": 600},
+                                 tmp_path / "out.traj.json")
+    assert "Tool call error" in agent.model.config.format_error_template
+    assert '"returncode"' in agent.model.config.observation_template
+    kwargs = agent.model.config.model_kwargs
+    assert kwargs["api_base"] == "http://gw/v1" and kwargs["drop_params"] is True
+    assert agent.env.config.timeout == miniswe_runner.COMMAND_TIMEOUT_S == 300
+    assert agent.env.config.env["PAGER"] == "cat" and agent.env.config.cwd == str(tmp_path)
+    assert agent.config.step_limit == miniswe_runner.STEP_LIMIT
+    assert agent.config.wall_time_limit_seconds == 600
 
 
 def test_make_hands(bus, cfg):
@@ -261,3 +275,13 @@ def test_miniswe_env_shares_build_caches(tmp_path, bus, cfg, monkeypatch):
     assert env["PIP_CACHE_DIR"] == str(real / ".cache" / "pip")
     assert env["HOME"] == str(tmp_path / "runs/run-1/hands/home")
     assert "OPENROUTER_API_KEY" not in env
+
+
+def test_child_env_drops_the_factory_venv_from_path(tmp_path, monkeypatch):
+    """A1-I3: the agent's `python`/`pytest` resolve to the repo's, never the factory's."""
+    from autominds.hands.base import child_env
+    venv = tmp_path / "factory-venv"
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("PATH", f"{venv / 'bin'}:/usr/bin:/bin")
+    env = child_env({"X": "1"})
+    assert env["PATH"] == "/usr/bin:/bin" and "VIRTUAL_ENV" not in env and env["X"] == "1"

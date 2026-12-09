@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from autominds.db import now_iso
 from autominds.events import EventBus, EventType
+from autominds.workspace.shell import clean_path
 
 if TYPE_CHECKING:
     from autominds.hands.brief import TaskBrief
@@ -45,8 +46,12 @@ ENV_ALLOWLIST = ("PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "N
 
 
 def child_env(extra: dict[str, str]) -> dict[str, str]:
-    """Allow-listed parent env plus `extra`; no API keys ever reach the agent."""
-    return {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ} | extra
+    """Allow-listed parent env plus `extra`; no API keys ever reach the agent, and the factory's
+    own virtualenv is not on PATH (the agent's `python`/`pytest` must be the repo's)."""
+    env = {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ}
+    if "PATH" in env:
+        env["PATH"] = clean_path(env["PATH"])
+    return env | extra
 
 
 def build_cache_env(real_home: Path | None = None) -> dict[str, str]:

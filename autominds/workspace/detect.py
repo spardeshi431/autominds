@@ -49,23 +49,42 @@ def _detect_port(repo: Path, default: int) -> int:
     return default
 
 
-def _python(repo: Path) -> Commands:
+MAKE_VENV = "( [ -x .venv/bin/python ] || python3 -m venv .venv )"
+UV_PIP = "uv pip install --python .venv/bin/python -q"
+POETRY = "POETRY_VIRTUALENVS_IN_PROJECT=true poetry install"
+
+
+def _python_install(repo: Path, pyproject: str, tools: list[str]) -> str:
+    """The project's dependencies, best effort (`|| true`: one bad pin must not cost the test
+    runner), then always the test tools into the project's own `.venv`."""
+    editable = f"{VENV_PIP} -e '.[dev]' || {VENV_PIP} -e ."
+    if (repo / "uv.lock").exists() or "[dependency-groups]" in pyproject:
+        deps, pip = "( uv sync --all-groups || uv sync || true )", UV_PIP
+        venv = "( [ -x .venv/bin/python ] || uv venv .venv )"
+        return " && ".join([deps, venv, *(f"{pip} {t}" for t in tools)])
+    if (repo / "poetry.lock").exists() or "[tool.poetry" in pyproject:
+        deps = (f"( {POETRY} --with dev || {POETRY} || ( {MAKE_VENV} && ( {editable} ) ) "
+                "|| true )")
+        pip = ".venv/bin/python -m pip install -q"
+        return " && ".join([deps, MAKE_VENV, *(f"{pip} {t}" for t in tools)])
     reqs = sorted(repo.glob("requirements*.txt"))
     if reqs:
         req = repo / "requirements.txt" if (repo / "requirements.txt").exists() else reqs[0]
-        install = f"python3 -m venv .venv && {VENV_PIP} -r {req.name}"
+        deps = f"( {VENV_PIP} -r {req.name} || true )"
     else:
-        install = (f"python3 -m venv .venv && {VENV_PIP} -e '.[dev]' || {VENV_PIP} -e .")
-    install += f" && {VENV_PIP} pytest"
+        deps = f"( {editable} || true )"
+    return " && ".join([MAKE_VENV, deps, *(f"{VENV_PIP} {t}" for t in tools)])
+
+
+def _python(repo: Path) -> Commands:
+    pyproject = _read(repo / "pyproject.toml")
     ruff = (
-        "[tool.ruff" in _read(repo / "pyproject.toml")
+        "[tool.ruff" in pyproject
         or (repo / "ruff.toml").exists()
         or (repo / ".ruff.toml").exists()
     )
-    lint = None
-    if ruff:
-        install += f" && {VENV_PIP} ruff"
-        lint = ".venv/bin/python -m ruff check ."
+    install = _python_install(repo, pyproject, ["pytest", "ruff"] if ruff else ["pytest"])
+    lint = ".venv/bin/python -m ruff check ." if ruff else None
     port = _detect_port(repo, 8000)
     run = None
     if (repo / "manage.py").exists():

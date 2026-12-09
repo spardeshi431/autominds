@@ -1,9 +1,12 @@
 """Model gateway: the single place every model call passes through."""
 from __future__ import annotations
 
+import itertools
 import json
 import time
 from contextlib import ExitStack
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Callable, Iterator
 
 import httpx
@@ -14,7 +17,9 @@ from autominds.events import EventBus, EventType
 from autominds.gateway import usage as U
 
 UPSTREAM_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
-RETRY_DELAYS = (1, 3)
+RETRY_DELAYS = (2, 5, 15, 30)  # backoff on one model before falling back to the next
+MAX_WAIT_PER_MODEL_S = 120  # Retry-After included
+RETRY_STATUSES = frozenset({408, 409, 425, 429})  # plus every 5xx
 
 AGENT_ROLE = {r: r for r in (
     "scout", "standards", "analyst", "planner", "developer", "reviewer", "qa", "reporter", "probe",
@@ -33,20 +38,57 @@ class GatewayError(Exception):
 
 
 class _AttemptFailed(Exception):
-    def __init__(self, message: str, retryable: bool, status: int | None = None, payload=None):
+    """`retryable`: transient, try the same model again; otherwise fall back at once."""
+
+    def __init__(self, message: str, retryable: bool, status: int | None = None, payload=None,
+                 retry_after: float | None = None):
         super().__init__(message)
         self.retryable = retryable
         self.status = status
         self.payload = payload
+        self.retry_after = retry_after
 
 
-def _status_failure(status: int, text: str) -> _AttemptFailed:
+def _retry_after(headers) -> float | None:
+    value = (headers or {}).get("retry-after")
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+
+
+def _status_failure(status: int, text: str, headers=None) -> _AttemptFailed:
     try:
         payload = json.loads(text)
     except ValueError:
         payload = {"error": {"message": text, "type": "upstream_error"}}
     return _AttemptFailed(f"upstream HTTP {status}: {text[:300]}",
-                          status == 429 or status >= 500, status, payload)
+                          status in RETRY_STATUSES or status >= 500, status, payload,
+                          _retry_after(headers))
+
+
+def _error_chunk(line: bytes) -> str | None:
+    """The error message when an SSE data line carries an error instead of a completion."""
+    text = line.strip()
+    if not text.startswith(b"data:"):
+        return None
+    try:
+        obj = json.loads(text[5:])
+    except ValueError:
+        return None
+    if isinstance(obj, dict) and obj.get("error") and not obj.get("choices"):
+        err = obj["error"]
+        return str(err.get("message") if isinstance(err, dict) else err)[:300]
+    return None
 
 
 def _raw_lines(chunks: Iterator[bytes]) -> Iterator[bytes]:
@@ -79,7 +121,10 @@ class Gateway:
 
     # ---- public API -------------------------------------------------------------------------
 
-    def chat(self, run_id: str, agent: str, task_id: int | None, body: dict) -> dict:
+    def chat(self, run_id: str, agent: str, task_id: int | None, body: dict,
+             fallback: bool = True, retry: bool = True) -> dict:
+        """One completion. `fallback=False` serves only the requested model and `retry=False`
+        makes a single attempt (a model test must not report another model's answer)."""
         def attempt(model, provider, payload):
             try:
                 resp = self.http.post(self._url(provider), json=payload,
@@ -87,10 +132,18 @@ class Gateway:
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 raise _AttemptFailed(f"{type(e).__name__}: {e}", True) from e
             if resp.status_code != 200:
-                raise _status_failure(resp.status_code, resp.text)
-            return resp.json()
+                raise _status_failure(resp.status_code, resp.text, resp.headers)
+            try:
+                data = resp.json()
+            except ValueError as e:
+                raise _AttemptFailed(f"upstream 200 with a non-JSON body: {resp.text[:300]}",
+                                     True) from e
+            if not isinstance(data, dict) or not data.get("choices"):
+                raise _AttemptFailed(f"upstream 200 without choices: {str(data)[:300]}", True)
+            return data
 
-        key, model, provider, t0, data = self._drive(run_id, agent, task_id, body, False, attempt)
+        key, model, provider, t0, data = self._drive(run_id, agent, task_id, body, False, attempt,
+                                                     fallback=fallback, retry=retry)
         got = U.extract_usage(data)
         estimated = got is None
         p, c, provider_cost = got or (U.estimate_tokens(U.prompt_text(body)),
@@ -108,9 +161,16 @@ class Gateway:
                     "POST", self._url(provider), json=payload, headers=self._headers(provider)))
                 if resp.status_code != 200:
                     resp.read()
-                    raise _status_failure(resp.status_code, resp.text)
+                    raise _status_failure(resp.status_code, resp.text, resp.headers)
                 lines = _raw_lines(resp.iter_bytes())
-                return lines, next(lines, None)
+                head: list[bytes] = []  # up to the first data line, which may be an error
+                for line in lines:
+                    head.append(line)
+                    if line.strip().startswith(b"data:"):
+                        if (err := _error_chunk(line)) is not None:
+                            raise _AttemptFailed(f"upstream stream error: {err}", True)
+                        break
+                return lines, head
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 stack.close()
                 raise _AttemptFailed(f"{type(e).__name__}: {e}", True) from e
@@ -119,12 +179,12 @@ class Gateway:
                 raise
 
         with stack:
-            key, model, provider, t0, (lines, first) = self._drive(
+            key, model, provider, t0, (lines, head) = self._drive(
                 run_id, agent, task_id, body, True, attempt)
             usage, parts, error, status = None, [], None, "ok"
+            tool_calls: dict[int, dict] = {}
             try:
-                line = first
-                while line is not None:
+                for line in itertools.chain(head, lines):
                     text_line = line.rstrip(b"\r\n").decode("utf-8", "replace")
                     if text_line.startswith("data:") and "[DONE]" not in text_line:
                         try:
@@ -133,8 +193,8 @@ class Gateway:
                             chunk = {}
                         usage = U.extract_usage(chunk) or usage
                         parts.append(U.delta_text(chunk))
+                        U.merge_tool_call_deltas(tool_calls, chunk)
                     yield line
-                    line = next(lines, None)
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 status, error = "error", f"{type(e).__name__}: {e}"
                 self.bus.emit(run_id, EventType.ERROR, agent,
@@ -146,26 +206,35 @@ class Gateway:
                 raise
             finally:
                 text = "".join(parts)
-                p, c, provider_cost = usage or (U.estimate_tokens(U.prompt_text(body)),
-                                                U.estimate_tokens(text), None)
+                calls = [tool_calls[i] for i in sorted(tool_calls)]
+                stored = {"content": text, **({"tool_calls": calls} if calls else {})}
+                p, c, provider_cost = usage or (
+                    U.estimate_tokens(U.prompt_text(body)),
+                    U.estimate_tokens(text + "".join(t["function"]["arguments"] for t in calls)),
+                    None)
                 self._record(run_id, agent, task_id, key, model, provider, t0, p, c, usage is None,
-                             provider_cost, status, error, True, body, {"content": text})
+                             provider_cost, status, error, True, body, stored)
 
     # ---- shared retry / fallback driver -----------------------------------------------------
 
-    def _order(self, agent: str, body: dict) -> list[str]:
+    def _order(self, agent: str, body: dict, fallback: bool = True) -> list[str]:
         ladder = self.cfg.ladder(AGENT_ROLE.get(agent, agent))
         requested = body.get("model")
         if not requested or requested == "auto":
-            return ladder
+            return ladder if fallback else ladder[:1]
+        if not fallback:
+            return [requested]
         return [requested] + [k for k in ladder if k != requested]
 
-    def _drive(self, run_id, agent, task_id, body, stream, attempt):
-        """Try each model in order with retries. Returns (key, model, provider, t0, result)."""
-        order = self._order(agent, body)
+    def _drive(self, run_id, agent, task_id, body, stream, attempt, fallback=True, retry=True):
+        """Try each model in order: transient failures are retried on the same model (backoff,
+        Retry-After, at most MAX_WAIT_PER_MODEL_S of waiting), any other failure falls back to
+        the next model at once. Returns (key, model, provider, t0, result)."""
+        order = self._order(agent, body, fallback)
         if not order:
             raise GatewayError(f"no models available for agent {agent!r}")
-        last = "no attempt made"
+        last, final = "no attempt made", None
+        delays = RETRY_DELAYS if retry else ()
         for i, key in enumerate(order):
             try:
                 model, provider = self.cfg.resolve(key)
@@ -178,25 +247,31 @@ class Gateway:
             payload = dict(body, model=model.model_id)
             if provider.usage_accounting:
                 payload["usage"] = {"include": True}
-            for n in range(len(RETRY_DELAYS) + 1):
+            waited = 0.0
+            for n in range(len(delays) + 1):
                 t0 = time.monotonic()
                 try:
                     return key, model, provider, t0, attempt(model, provider, payload)
                 except _AttemptFailed as e:
-                    last = str(e)
+                    last, final = str(e), e
                     self._record(run_id, agent, task_id, key, model, provider, t0, 0, 0, False,
                                  None, "error", last, stream, body, None)
-                    if not e.retryable:
-                        raise GatewayError(last, e.status or 502, e.payload) from e
-                    if n < len(RETRY_DELAYS):
-                        self.bus.emit(run_id, EventType.RETRY, agent, f"{key} retry {n + 1}: {last}",
-                                      task_id, model_key=key, attempt=n + 1)
-                        self.sleep(RETRY_DELAYS[n])
+                    if not e.retryable or n >= len(delays):
+                        break
+                    delay = min(max(delays[n], e.retry_after or 0), MAX_WAIT_PER_MODEL_S - waited)
+                    if delay <= 0:
+                        break
+                    self.bus.emit(run_id, EventType.RETRY, agent, f"{key} retry {n + 1}: {last}",
+                                  task_id, model_key=key, attempt=n + 1, delay_s=delay)
+                    self.sleep(delay)
+                    waited += delay
             if i + 1 < len(order):
                 self.bus.emit(run_id, EventType.FALLBACK, agent, f"{key} -> {order[i + 1]}", task_id,
                               from_model=key, to_model=order[i + 1], reason=last)
         msg = f"all models failed for agent {agent!r}; last error: {last}"
         self.bus.emit(run_id, EventType.ERROR, agent, msg, task_id)
+        if final is not None and not final.retryable and final.status:
+            raise GatewayError(last, final.status, final.payload)  # the upstream's own answer
         raise GatewayError(msg)
 
     # ---- helpers ----------------------------------------------------------------------------

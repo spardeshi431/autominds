@@ -219,3 +219,60 @@ def test_bench_cr_timer_logs_when_the_run_has_ended(orch_env):
     notes = [e["summary"] for e in env.db.query(
         "SELECT summary FROM events WHERE run_id=? AND type='decision'", (rid,))]
     assert any("change request not injected" in n and "done" in n for n in notes), notes
+
+
+def _fake_bench_result(problem, profile):
+    from autominds import bench as bench_mod
+    return bench_mod.BenchResult(problem=problem.name, profile=profile, run_id="r", status="done",
+                                 hidden_passed=1, hidden_total=1, tokens=1, cost_usd=0.0,
+                                 duration_s=1)
+
+
+def test_cli_bench_never_posts_status_or_polls_intake(tmp_path, monkeypatch):
+    """B7: a rehearsal must not post to the organizers' status URL nor take their CRs."""
+    from typer.testing import CliRunner
+
+    from autominds import bench as bench_mod
+    from autominds import cli
+    _cli_env(tmp_path, monkeypatch)
+    _problem_dir(tmp_path)
+    real_load = cli._load
+
+    def load(port=None):
+        cfg = real_load(port)
+        cfg.status.enabled = True
+        cfg.factory.intake_adapters = [{"type": "watch_file", "path": str(tmp_path / "cr.txt")}]
+        return cfg
+
+    seen = {}
+
+    def fake_run(state, problem, profile):
+        seen.update(status=state.cfg.status.enabled, intake=state.cfg.factory.intake_adapters)
+        return _fake_bench_result(problem, profile)
+
+    monkeypatch.setattr(cli, "_load", load)
+    monkeypatch.setattr(bench_mod, "run_problem", fake_run)
+    res = CliRunner().invoke(cli.app, ["bench", "--problems", "prob", "--port", "18767"])
+    assert res.exit_code == 0, res.output
+    assert seen == {"status": False, "intake": []}
+
+
+def test_cli_models_test_uses_only_the_named_model(tmp_path, monkeypatch):
+    """B6: `autominds models test KEY` never reports a fallback model's answer as KEY's."""
+    from typer.testing import CliRunner
+
+    from autominds import cli
+    from autominds.gateway.core import Gateway
+    _cli_env(tmp_path, monkeypatch)
+    seen = {}
+
+    def chat(self, run_id, agent, task_id, body, **kw):
+        seen.update(kw)
+        self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key=body["model"],
+                       latency_ms=12, prompt_tokens=3, completion_tokens=1, status="ok")
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    monkeypatch.setattr(Gateway, "chat", chat)
+    res = CliRunner().invoke(cli.app, ["models", "test", "qwen3-coder"])
+    assert res.exit_code == 0, res.output
+    assert seen == {"fallback": False, "retry": False} and "model=qwen3-coder" in res.output

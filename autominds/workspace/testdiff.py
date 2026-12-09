@@ -68,10 +68,104 @@ def analyze_test_changes(git: Git, base_ref: str) -> TestChanges:
     return out
 
 
+_HTTP_VERB = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$", re.IGNORECASE)
+_PARAM_CHARS = set("{}<>:[]*")
+_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+_FLAG = re.compile(r"(?<![\w-])-{1,2}([A-Za-z][\w-]*)")
+_ERE_SPECIAL = set(".[]{}()*+?^$|\\")
+_BEFORE_SEG, _AFTER_SEG = "(^|[/\"'`^])", "($|[/\"'`?#$)])"
+# words that precede the name in a signature or a description, never the name itself
+_NOT_NAMES = {"def", "async", "class", "function", "func", "fn", "public", "private", "protected",
+              "static", "final", "abstract", "export", "exported", "default", "const", "let", "var",
+              "interface", "type", "struct", "enum", "record", "void", "new", "module", "method"}
+DOC_SUFFIXES = (".md", ".rst", ".adoc")
+
+
+def _ere(text: str) -> str:
+    return "".join("\\" + ch if ch in _ERE_SPECIAL else ch for ch in text)
+
+
+def route_pattern(value: str) -> str | None:
+    """An ERE matching the route's most specific static path segment in code, or None when the
+    route has no static segment (e.g. `GET /{code}`) and cannot be checked statically.
+
+    Accepts the analyst's phrasings: `POST /shorten`, `GET /stats/{code}`, `/items?x=<int>`,
+    full URLs, and every path-parameter syntax (`{x}`, `:x`, `<x>`, `<int:x>`, `[x]`, `*`). The
+    segment alone is matched so that routers mounted under a prefix (Express `app.use`, Spring
+    class-level `@RequestMapping`, Flask/FastAPI prefixes) still count.
+    """
+    tokens = [t.strip("`'\",;()") for t in value.split()]
+    tokens = [re.sub(r"^[A-Za-z][\w+.-]*://[^/]*", "", t) for t in tokens if t]
+    tokens = [t for t in tokens if t and not _HTTP_VERB.match(t)]
+    path = next((t for t in tokens if t.startswith("/")), None)
+    if path is None:
+        path = next((t for t in tokens if "/" in t), None)
+    if path is None:
+        return None
+    path = re.split(r"[?#]", path, maxsplit=1)[0]
+    static = [s for s in path.split("/") if s and not (_PARAM_CHARS & set(s)) and s != "."]
+    if not static:
+        return None
+    seg = max(static, key=len)
+    return _BEFORE_SEG + _ere(seg) + _AFTER_SEG
+
+
+def symbol_name(value: str) -> str | None:
+    """The bare identifier of a symbol or field: `def shorten(url: str) -> str` -> `shorten`,
+    `TodoStore.add_todo` -> `add_todo`, `app.main:app` -> `app`, `hits: int` -> `hits`."""
+    v = value.strip()
+    ticked = re.findall(r"`([^`]+)`", v)
+    if ticked:
+        v = ticked[0]
+    if "(" in v:
+        v = v.split("(", 1)[0]
+    else:
+        v = re.split(r":\s", v, maxsplit=1)[0]  # `name: type`, but not `module:attr`
+    names = [n for n in _IDENT.findall(v) if n not in _NOT_NAMES]
+    return names[-1] if names else None
+
+
+def _flag_name(value: str) -> str | None:
+    flags = _FLAG.findall(value)
+    return max(flags, key=len) if flags else None
+
+
+def _grep_args(item: ContractItem) -> str | None:
+    """git grep arguments that find the item in code; None when it cannot be checked statically
+    (left to the reviewer and final QA)."""
+    if item.kind == "route":
+        pat = route_pattern(item.value)
+        return None if pat is None else f"-E -e {shlex.quote(pat)}"
+    if item.kind == "response_shape":
+        return None
+    if item.kind in ("symbol", "field"):
+        name = symbol_name(item.value)
+        return None if name is None else f"-w -F -e {shlex.quote(name)}"
+    if item.kind == "cli_flag":
+        name = _flag_name(item.value) or symbol_name(item.value)
+        return None if name is None else f"-w -F -e {shlex.quote(name)}"
+    value = item.value.strip().strip("`")
+    if not value or len(value.split()) > 1:  # a sentence, not a name
+        return None
+    return f"-F -e {shlex.quote(value)}"
+
+
+def _file_found(repo: Path, value: str) -> bool:
+    rel = value.strip().strip("`")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    rel = rel.lstrip("/")
+    if any(ch in rel for ch in "*?["):
+        return any(True for _ in repo.glob(rel))
+    return (repo / rel).exists()
+
+
 def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = None,
                    run_id: str | None = None, task_id: int | None = None,
                    errors: list[str] | None = None) -> list[str]:
-    """Ids of contract items not found: files must exist, everything else must appear in a non-test file.
+    """Ids of contract items not found: files must exist; routes, symbols, fields, flags and
+    single-token items must appear in a non-test, non-doc file, normalised by kind (see
+    `_grep_args`). Response shapes and prose are not grepped.
 
     With `shell`, git grep is audited (agent "gate"). A grep error (exit > 1) counts the item as
     missing and, if `errors` is given, its id is appended there.
@@ -79,9 +173,11 @@ def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = 
     missing = []
     for item in items:
         if item.kind == "file":
-            found = (repo / item.value).exists()
+            found = _file_found(repo, item.value)
+        elif (args := _grep_args(item)) is None:
+            found = True
         else:
-            cmd = f"git grep -l -F -e {shlex.quote(item.value)}"
+            cmd = f"git grep -l {args}"
             if shell is not None:
                 r = shell.run(run_id or "", "gate", cmd, repo, task_id=task_id, trusted=True)
                 code, out = r.exit_code, r.output
@@ -94,7 +190,8 @@ def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = 
                     errors.append(item.id)
                 found = False
             else:
-                found = any(not is_test_file(f) for f in out.splitlines())
+                found = any(not is_test_file(f) and not f.lower().endswith(DOC_SUFFIXES)
+                            for f in out.splitlines())
         if not found:
             missing.append(item.id)
     return missing

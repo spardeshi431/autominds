@@ -229,3 +229,71 @@ def test_validate_removed_ac_reference_ok(tmp_path):
     spec.acceptance[1].status = "removed"
     p = plan_of(task(1, acceptance=["AC-1", "AC-2"], contract_items=["C-1"]))
     assert validate_plan(p, spec, tmp_path, Limits(), False) == []
+
+
+# ---------------------------------------------------------------- replan validation (A2-C4, A2-C3)
+
+def _seed_done(ctx, n, status="merged"):
+    old = plan_of(*[task(i, acceptance=["AC-1"] if i == 1 else ["AC-2"],
+                         contract_items=["C-1"] if i == 1 else []) for i in range(1, n + 1)])
+    for t in old.tasks:
+        ctx.db.insert("tasks", run_id="run-test", id=t.id, title=t.title, kind=t.kind,
+                      goal=t.goal, spec_json=t.model_dump_json(), status=status)
+    return old
+
+
+def test_replan_counts_only_remaining_tasks_against_the_cap(ctx_factory):
+    ctx, rmap = _planner_ctx(ctx_factory, [])
+    old = _seed_done(ctx, 8)  # a plan at the cap, all of it done
+    new = SPEC.model_copy(deep=True)
+    new.version = 2
+    new.acceptance.append(SPEC.acceptance[0].model_copy(update={"id": "AC-3", "text": "c",
+                                                                 "status": "added"}))
+    ctx.llm.script["planner"] = [plan_of(*[t.model_dump() for t in old.tasks],
+                                         task(9, acceptance=["AC-3"]))]
+    out = replan(ctx, SPEC, new, old, set(range(1, 9)), repo_map=rmap)
+    assert [t.id for t in out.tasks] == list(range(1, 10))
+    assert len(ctx.llm.calls) == 1  # valid at once: 1 remaining task, not 9
+
+
+def test_replan_change_to_done_task_needs_a_follow_up(ctx_factory):
+    ctx, rmap = _planner_ctx(ctx_factory, [])
+    old = _seed_done(ctx, 2)
+    new = SPEC.model_copy(deep=True)
+    new.version = 2
+    new.acceptance[0] = new.acceptance[0].model_copy(update={"text": "a, case-insensitive",
+                                                             "status": "changed"})
+    new.contract[0] = new.contract[0].model_copy(update={"value": "calc.ops.add_ci"})
+    same = plan_of(*[t.model_dump() for t in old.tasks])  # no follow-up: invalid
+    follow = plan_of(*[t.model_dump() for t in old.tasks],
+                     task(3, title="follow-up", acceptance=["AC-1"], contract_items=["C-1"]))
+    ctx.llm.script["planner"] = [same, follow]
+    out = replan(ctx, SPEC, new, old, {1, 2}, repo_map=rmap)
+    assert [t.title for t in out.tasks][-1] == "follow-up"
+    reask = ctx.llm.calls[1]["messages"][-1]["content"]
+    assert "AC-1" in reask and "C-1" in reask and "follow-up" in reask
+
+
+def test_replan_without_changes_may_add_nothing(ctx_factory):
+    ctx, rmap = _planner_ctx(ctx_factory, [])
+    old = _seed_done(ctx, 2)
+    ctx.llm.script["planner"] = [plan_of(*[t.model_dump() for t in old.tasks])]
+    out = replan(ctx, SPEC, SPEC.model_copy(deep=True), old, {1, 2}, repo_map=rmap)
+    assert [t.id for t in out.tasks] == [1, 2]
+
+
+def test_replan_keeping_a_skipped_task_makes_it_pending(ctx_factory):
+    ctx, rmap, old = _seed(ctx_factory, [], ids=(1, 2, 3))
+    ctx.db.execute("UPDATE tasks SET status='merged' WHERE id IN (1, 2)")
+    ctx.db.execute("UPDATE tasks SET status='skipped', blocked_reason='freeze' WHERE id=3")
+    ctx.llm.script["planner"] = [plan_of(*_base(), task(3, title="pending3 again", depends_on=[2]))]
+    replan(ctx, SPEC, SPEC.model_copy(deep=True), old, {1, 2}, repo_map=rmap)
+    row = ctx.db.one("SELECT status, blocked_reason FROM tasks WHERE run_id='run-test' AND id=3")
+    assert (row["status"], row["blocked_reason"]) == ("pending", None)
+
+
+def test_analyst_writes_spec_v1(ctx_factory):
+    from autominds.stations.analyst import _write
+    ctx = ctx_factory()
+    _write(ctx, SPEC)
+    assert Spec.model_validate_json(ctx.read_artifact("spec_v1.json")) == SPEC

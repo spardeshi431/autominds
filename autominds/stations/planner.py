@@ -27,14 +27,31 @@ def _norm(p: str) -> str:
     return p
 
 
+def changed_items(old: Spec, new: Spec) -> tuple[list[str], list[str]]:
+    """(AC ids, contract ids) that a change request added or changed: new ids, or a different
+    text (AC) / kind or value (contract). Removed ACs are not listed."""
+    old_ac = {a.id: a for a in old.acceptance}
+    acs = [a.id for a in new.active_acs()
+           if a.id not in old_ac or old_ac[a.id].text != a.text
+           or old_ac[a.id].status == "removed"]
+    old_c = {c.id: c for c in old.contract}
+    contract = [c.id for c in new.contract
+                if c.id not in old_c or (old_c[c.id].kind, old_c[c.id].value) != (c.kind, c.value)]
+    return acs, contract
+
+
 def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield: bool,
-                  done_ids: set[int] = frozenset()) -> list[str]:
+                  done_ids: set[int] = frozenset(), old_spec: Spec | None = None) -> list[str]:
+    """With `done_ids` (a replan) only the remaining tasks count against the task limits, and
+    with `old_spec` every added or changed AC and contract item needs a remaining task."""
     errors: list[str] = []
     tasks = plan.tasks
-    n = len(tasks)
-    if not limits.plan_min_tasks <= n <= limits.plan_max_tasks:
-        errors.append(f"plan has {n} tasks; must be between {limits.plan_min_tasks} "
-                      f"and {limits.plan_max_tasks}")
+    remaining = [t for t in tasks if t.id not in done_ids]
+    n = len(remaining)
+    low = 0 if done_ids else limits.plan_min_tasks
+    if not low <= n <= limits.plan_max_tasks:
+        what = "remaining (not done) tasks" if done_ids else "tasks"
+        errors.append(f"plan has {n} {what}; must be between {low} and {limits.plan_max_tasks}")
     prev = None
     seen: set[int] = set()
     all_ids = {t.id for t in tasks}
@@ -73,13 +90,27 @@ def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield
     for c in spec.contract:
         if c.id not in covered_c:
             errors.append(f"contract item {c.id} ({c.value}) is not assigned to any task")
+    if old_spec is not None:
+        acs, contract = changed_items(old_spec, spec)
+        open_ac = {a for t in remaining for a in t.acceptance}
+        open_c = {c for t in remaining for c in t.contract_items}
+        for ac in acs:
+            if ac not in open_ac:
+                errors.append(f"{ac} was added or changed by the change request: a task that is "
+                              "not done must cover it (add a follow-up task when a done task "
+                              "covered it)")
+        for c in contract:
+            if c not in open_c:
+                errors.append(f"contract item {c} was added or changed by the change request: a "
+                              "task that is not done must cover it (add a follow-up task when a "
+                              "done task covered it)")
     if greenfield and tasks and tasks[0].kind != "scaffold":
         errors.append("greenfield: task 1 must have kind scaffold")
     return errors
 
 
 def _ask_validated(ctx: RunContext, agent_messages: list[dict], spec: Spec, greenfield: bool,
-                   done_ids: set[int], fixup=None) -> Plan:
+                   done_ids: set[int], fixup=None, old_spec: Spec | None = None) -> Plan:
     limits = ctx.cfg.factory.limits
     messages = list(agent_messages)
     errors: list[str] = []
@@ -87,7 +118,7 @@ def _ask_validated(ctx: RunContext, agent_messages: list[dict], spec: Spec, gree
         plan = ctx.llm.json(agent=AGENT, messages=messages, schema=Plan)
         if fixup:
             plan = fixup(plan)
-        errors = validate_plan(plan, spec, ctx.workdir, limits, greenfield, done_ids)
+        errors = validate_plan(plan, spec, ctx.workdir, limits, greenfield, done_ids, old_spec)
         if not errors:
             return plan
         if attempt < MAX_REASKS:
@@ -192,7 +223,7 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
         return Plan(version=plan.version + 1, tasks=sorted(merged, key=lambda t: t.id))
 
     new_plan = _ask_validated(ctx, [{"role": "user", "content": prompt}], new,
-                              greenfield, done_ids, fixup)
+                              greenfield, done_ids, fixup, old_spec=old)
     new_plan.version = plan.version + 1
 
     present = {t.id for t in new_plan.tasks}
@@ -206,6 +237,9 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
             ctx.db.execute("UPDATE tasks SET title=?, kind=?, goal=?, spec_json=? "
                            "WHERE run_id=? AND id=?",
                            (t.title, t.kind, t.goal, t.model_dump_json(), ctx.run_id, t.id))
+            # a task the new plan keeps runs again (a freeze or a missing dependency skipped it)
+            ctx.db.execute("UPDATE tasks SET status='pending', blocked_reason=NULL "
+                           "WHERE run_id=? AND id=? AND status='skipped'", (ctx.run_id, t.id))
         else:
             _task_row(ctx, t)
 

@@ -351,3 +351,11 @@ def test_probe_suggested_404_then_ladders_from_latest_batch(client_seeded):
     assert body["run_id"] == "probe-9"
     assert body["roles"]["developer"] == ["qwen3-coder", "glm-4.7"]
     assert body["roles"]["reviewer"] == ["glm-4.7", "qwen3-coder"]
+
+
+def test_change_request_on_aborted_run_is_409(client_seeded):
+    rid = client_seeded.run_id
+    client_seeded.db.update("runs", {"id": rid}, status="aborted")
+    r = client_seeded.post(f"/api/runs/{rid}/change-requests", json={"text": "add dark mode"})
+    assert r.status_code == 409 and "aborted" in r.json()["detail"]
+    assert client_seeded.db.query("SELECT 1 FROM change_requests WHERE text='add dark mode'") == []

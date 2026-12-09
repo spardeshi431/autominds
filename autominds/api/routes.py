@@ -352,7 +352,8 @@ def answer_question(qid: int, body: S.AnswerBody, request: Request):
 @api_router.post("/runs/{run_id}/change-requests", response_model=S.ChangeRequestCreated)
 def change_request(run_id: str, body: S.ChangeRequestBody, request: Request):
     db = _db(request)
-    _run_row(db, run_id)
+    if _run_row(db, run_id)["status"] == "aborted":
+        raise HTTPException(409, f"run {run_id} was aborted; a change request would never apply")
     try:
         cr_id = submit_change_request(db, request.app.state.bus, run_id, body.text, "portal")
     except ValueError as e:

@@ -70,6 +70,9 @@ def orch_env(tmp_path, monkeypatch):
     cfg = load_config(REPO_ROOT / "config")
     cfg.factory.runs_dir = tmp_path / "runs"
     cfg.factory.data_dir = tmp_path / "data"
+    # the fixture's clock is the event day: finish after the report instead of waiting for
+    # late change requests until the wind-down (tests of that wait turn it back on)
+    cfg.factory.await_change_requests = False
     db = DB(tmp_path / "orch.db")
     db.migrate()
     bus = EventBus(db, cfg.factory.runs_dir)

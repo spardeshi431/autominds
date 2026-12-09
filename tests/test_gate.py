@@ -115,6 +115,8 @@ def test_gate_fails_on_missing_contract(gate_env):
     _add_mul(gate_env)
     r = gate_env.gate(_task(contract_items=["C-1"]))
     assert not r.passed and r.contract_missing == ["C-1"]
+    # the developer sees what is missing, not only its id
+    assert "contract items missing: C-1 [symbol] divide" in r.reasons
     # a contract item not assigned to this task is ignored
     assert gate_env.gate(_task(contract_items=[])).contract_missing == []
 

@@ -3,6 +3,9 @@ runs_dir: runs
 port: 8100
 hands: opencode
 push: true
+# after the report, a run with an active clock (event day or per-run times) waits for late
+# change requests until the wind-down, then finishes; false: finish right after the report
+await_change_requests: true
 
 deny_patterns:
   - '\bsudo\b'

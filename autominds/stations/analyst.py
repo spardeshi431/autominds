@@ -20,6 +20,8 @@ def _write(ctx: RunContext, spec: Spec) -> None:
     ctx.write_artifact("spec.json", spec)
     ctx.write_artifact("contract.json",
                        json.dumps([c.model_dump() for c in spec.contract], indent=2))
+    if spec.version == 1:  # the diff base of a later change request, also after a crash
+        ctx.write_artifact("spec_v1.json", spec)
 
 
 def run_analyst(ctx: RunContext, problem: str, context_md: str) -> Spec:

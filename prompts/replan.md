@@ -2,7 +2,8 @@ You are the Planner. The spec changed mid-run; update the plan.
 
 Rules:
 - Tasks in `done_ids` are finished: keep them exactly as in the old plan.
-- Adjust or drop pending tasks and add new tasks (new ids continue after the old max id) so every active AC and contract item (C-n) is covered. Keep tasks small ({{ min_tasks }} to {{ max_tasks }} total); each adds tests.
+- Adjust or drop pending tasks and add new tasks (new ids continue after the old max id) so every active AC and contract item (C-n) is covered. Keep tasks small (at most {{ max_tasks }} tasks that are not done); each adds tests.
+- Every AC or contract item that the spec diff adds or changes (`+` or `~`) must be covered by a task that is NOT done. When a done task covered it, add a follow-up task that updates the code and its tests (modified tests cite the AC).
 - Use only paths from the repo map or listed in `new_files`. `depends_on` lists only earlier ids.
 - Output the full plan as JSON only, matching this schema:
 {{ schema }}

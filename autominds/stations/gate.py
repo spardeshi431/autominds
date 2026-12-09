@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 from pydantic import BaseModel, Field
 
-from autominds.artifacts import PlanTask, Spec
+from autominds.artifacts import ContractItem, PlanTask, Spec
 from autominds.db import now_iso
 from autominds.events import EventType
 from autominds.workspace.shell import CmdResult, CommandDenied
@@ -68,6 +68,10 @@ def _scan_diff(diff: str) -> tuple[int, list[str]]:
                         seen.add((path, name))
                         secrets.append(f"{path}: {name}")
     return lines, secrets
+
+
+def _describe(item: ContractItem) -> str:
+    return f"{item.id} [{item.kind}] {item.value}"
 
 
 def run_gate(ctx: RunContext, task: PlanTask, spec: Spec, commands: Commands, base_ref: str,
@@ -157,9 +161,11 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
     contract_missing = check_contract(ctx.workdir, [c for c in spec.contract if c.id in wanted],
                                       shell=ctx.shell, run_id=ctx.run_id, task_id=task.id,
                                       errors=contract_errors)
+    by_id = {c.id: c for c in spec.contract}
     reasons += [f"contract check error: {i}" for i in contract_errors]
     if contract_missing:
-        reasons.append(f"contract items missing: {', '.join(contract_missing)}")
+        reasons.append("contract items missing: " + "; ".join(
+            _describe(by_id[i]) for i in contract_missing))
 
     if tests is not None and tests_added <= 0 and task.kind in TESTS_REQUIRED_KINDS:
         reasons.append("no new tests were added")

@@ -137,6 +137,10 @@ def _inject_change_request(app_state, run_id: str, text: str) -> None:
     row = app_state.db.one("SELECT status FROM runs WHERE id=?", (run_id,))
     if row and row["status"] == "running":
         submit_change_request(app_state.db, app_state.bus, run_id, text, "adapter")
+    else:
+        status = row["status"] if row else "missing"
+        _note(app_state, run_id, f"change request not injected: the run is {status}",
+              status=status)
 
 
 def _evaluate_hidden(app_state, problem: Problem, run_id: str, remote: Path, branch: str,
@@ -207,6 +211,10 @@ def run_problem(app_state, problem: Problem, profile: str = "default") -> BenchR
                                 (app_state, run_id, text))
         timer.daemon = True
     start = datetime.now()
+    factory = app_state.cfg.factory
+    awaiting = factory.await_change_requests
+    if timer is None:  # no late change request will come: finish right after the report
+        factory.await_change_requests = False
     orch.start(run_id)
     if timer:
         timer.start()
@@ -216,6 +224,7 @@ def run_problem(app_state, problem: Problem, profile: str = "default") -> BenchR
             orch.abort(run_id)
             status = orch.wait(run_id, ABORT_WAIT_S)
     finally:
+        factory.await_change_requests = awaiting
         if timer:
             timer.cancel()
     duration = (datetime.now() - start).total_seconds()

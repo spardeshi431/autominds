@@ -40,7 +40,7 @@ from autominds.stations.planner import _task_row, replan, run_planner
 from autominds.stations.qa import Acceptance, run_final_qa
 from autominds.stations.reporter import run_report
 from autominds.stations.reviewer import run_reviewer
-from autominds.stations.scout import ScoutResult, run_scout
+from autominds.stations.scout import ScoutResult, redetect_commands, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
 from autominds.status_reporter import StatusReporter
 from autominds.workspace.detect import Commands
@@ -67,6 +67,10 @@ COVERAGE_FILES = 8
 FREEZE = "freeze"
 MIN_HANDS_S = 60
 CHECKPOINT_RETRY = timedelta(seconds=60)
+FINAL_STATIONS = ("final_qa", "final_qa_recheck", "deploy", "report")
+AWAITING = "awaiting_change_requests"
+AWAITING_DECISION = "awaiting change requests until the wind-down"
+CR_POLL_S = 5.0
 
 
 class _Stop(Exception):
@@ -79,6 +83,10 @@ class _Stop(Exception):
 
 class _Freeze(Exception):
     """Raised inside a task attempt when the final or frozen phase begins."""
+
+
+class _LateChange(Exception):
+    """Raised before a final station when a change request is waiting: back to the task loop."""
 
 
 @dataclass
@@ -133,6 +141,8 @@ class Orchestrator:
         self._flags: dict[str, str] = {}
         self._phases: dict[str, str | None] = {}
         self._checkpoint_failed: dict[str, datetime] = {}  # run -> time of the failed push
+        self._wake: dict[str, threading.Event] = {}  # interrupts an idle wait on pause/abort
+        self.cr_poll_s = CR_POLL_S
 
     # ---------------------------------------------------------------- public API
 
@@ -172,14 +182,27 @@ class Orchestrator:
             self._run_row(run_id)
             if run_id in self._active and self._flags.get(run_id) != "abort":
                 self._flags[run_id] = "pause"
+                self._wake_up(run_id)
 
     def abort(self, run_id: str) -> None:
         with self._lock:
             row = self._run_row(run_id)
             if run_id in self._active:
                 self._flags[run_id] = "abort"
+                self._wake_up(run_id)
             elif row["status"] in ("created", "paused", "failed"):
                 self._finish(run_id, "aborted")
+
+    def _wake_up(self, run_id: str) -> None:
+        event = self._wake.get(run_id)
+        if event is not None:
+            event.set()
+
+    def _idle(self, ctx: RunContext, seconds: float) -> None:
+        """Sleep between polls; a pause or abort ends the sleep at once."""
+        event = self._wake.setdefault(ctx.run_id, threading.Event())
+        event.wait(seconds)
+        event.clear()
 
     def wait(self, run_id: str, timeout_s: float | None = None) -> str:
         thread = self._threads.get(run_id)
@@ -318,19 +341,126 @@ class Orchestrator:
         st = _RunState(target=target, scout=scout, standards=standards, spec=spec, plan=plan,
                        context_md=context_md, before=self._before(ctx, target, scout.baseline))
         self._task_loop(ctx, st)
+        while True:
+            if self._run_row(ctx.run_id).get("push_failing"):
+                self._final_push(ctx, target)  # retry a failed push before the long final stations
+            late = False
+            try:
+                late = self._final_stations(ctx, st)
+            finally:
+                if not late:
+                    self._final_push(ctx, target)
+            if not late and not self._await_change_requests(ctx):
+                return
+            # a change request arrived after the task loop: apply it, then rerun the final stations
+            self._boundary(ctx)
+            if self._apply_change_requests(ctx, st):
+                self._supersede_final(ctx)
+            self._task_loop(ctx, st)
 
-        commands = st.scout.commands
+    def _final_stations(self, ctx: RunContext, st: _RunState) -> bool:
+        """Final QA (+ coverage), deploy and report. True when a pending change request sent the
+        run back to the task loop before one of them. An error in final QA or deploy is recorded
+        and never skips the report."""
+        target = st.target
         try:
             if self._phase(ctx) != "frozen":  # frozen: no final QA and no deploy, only the report
-                acceptance = self._station(
-                    ctx, "final_qa", lambda: run_final_qa(ctx, st.spec, commands, target),
-                    load=lambda: Acceptance.model_validate_json(ctx.read_artifact("acceptance.json")))
-                self._coverage(ctx, st, acceptance)
+                self._late_change_check(ctx)
+                try:
+                    acceptance = self._station(
+                        ctx, "final_qa",
+                        lambda: run_final_qa(ctx, st.spec, st.scout.commands, target),
+                        load=lambda: Acceptance.model_validate_json(
+                            ctx.read_artifact("acceptance.json")))
+                    self._coverage(ctx, st, acceptance)
+                except (_Stop, _LateChange):
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the report must still be written
+                    self._final_error(ctx, "final QA", exc)
             if self._phase(ctx) != "frozen":
-                self._station(ctx, "deploy", lambda: self._deploy(ctx, commands, target))
+                self._late_change_check(ctx)
+                try:
+                    self._station(ctx, "deploy",
+                                  lambda: self._deploy(ctx, st.scout.commands, target))
+                except (_Stop, _LateChange):
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the report must still be written
+                    self._final_error(ctx, "deploy", exc)
+            self._late_change_check(ctx)
             self._station(ctx, "report", lambda: run_report(ctx))
+        except _LateChange:
+            return True
+        return False
+
+    def _final_error(self, ctx: RunContext, what: str, exc: Exception) -> None:
+        self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                      f"{what} failed: {type(exc).__name__}: {exc}; continuing to the report",
+                      error=f"{type(exc).__name__}: {exc}",
+                      traceback=traceback.format_exc()[-ERROR_TB_CHARS:])
+
+    def _late_change_check(self, ctx: RunContext) -> None:
+        """Before a final station: a change request waiting in the normal phase sends the run
+        back to the task loop; in a later phase it is deferred."""
+        if not self._crs(ctx, "pending", "applying"):
+            return
+        if self._phase(ctx) == "normal":
+            raise _LateChange()
+        self._defer_change_requests(ctx)
+
+    def _supersede_final(self, ctx: RunContext) -> None:
+        """A change request was applied after the final stations: they run again."""
+        marks = ",".join("?" for _ in FINAL_STATIONS)
+        where = f"run_id=? AND task_id IS NULL AND status='done' AND name IN ({marks})"
+        names = [r["name"] for r in ctx.db.query(f"SELECT name FROM stations WHERE {where} "
+                                                 "ORDER BY id", (ctx.run_id, *FINAL_STATIONS))]
+        if not names:
+            return
+        ctx.db.execute(f"UPDATE stations SET status='superseded' WHERE {where}",
+                       (ctx.run_id, *FINAL_STATIONS))
+        self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                      "final stations superseded by a change request; they run again",
+                      stations=names)
+
+    def _await_change_requests(self, ctx: RunContext) -> bool:
+        """After the report, with an active clock: stay `running` and wait for a change request
+        until the wind-down. True when one arrived; False to finish (no active clock, waiting
+        disabled, or the wind-down began). Pause, abort, the clock and checkpoint still apply."""
+        if (not self.cfg.factory.await_change_requests or ctx.clock is None
+                or ctx.clock.minutes_left() is None):
+            return False
+        announced = False
+        try:
+            while True:
+                self._boundary(ctx)
+                if self._phase(ctx) != "normal":
+                    self._defer_change_requests(ctx)
+                    if announced:
+                        self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                                      "wind-down: no longer waiting for change requests")
+                    return False
+                if self._crs(ctx, "pending", "applying"):
+                    return True
+                if not announced:
+                    announced = True
+                    ctx.db.update("runs", {"id": ctx.run_id}, current_station=AWAITING)
+                    left = ctx.clock.minutes_left() or 0
+                    self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                                  f"{AWAITING_DECISION} ({left - ctx.clock.cfg.wind_down_min:.0f} "
+                                  "min)", minutes_to_freeze=round(left, 1))
+                    ctx.agent(ACTOR, "waiting", "awaiting change requests")
+                self._idle(ctx, self.cr_poll_s)
         finally:
-            self._final_push(ctx, target)
+            if announced:
+                ctx.agent(ACTOR, "idle")
+
+    def _defer_change_requests(self, ctx: RunContext) -> None:
+        """Past the normal phase no change request is applied: say so instead of leaving it
+        silently pending."""
+        for c in self._crs(ctx, "pending"):
+            ctx.db.update("change_requests", {"id": c["id"]}, status="deferred")
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          f"change request {c['id']} deferred: the {self._phase(ctx)} phase "
+                          "starts no new work", cr_id=c["id"], phase=self._phase(ctx))
 
     def _final_push(self, ctx: RunContext, target: str) -> None:
         """Always push the target at the end, whatever the phase and even when a station raised:
@@ -396,10 +526,10 @@ class Orchestrator:
                     self._skip_freeze(ctx, [task.id])
         if self._phase(ctx) == "frozen":
             return
-        commands = st.scout.commands
+        self._late_change_check(ctx)
         self._station(
-            ctx, "final_qa_recheck", lambda: run_final_qa(ctx, st.spec, commands, st.target),
-            load=lambda: None)
+            ctx, "final_qa_recheck",
+            lambda: run_final_qa(ctx, st.spec, st.scout.commands, st.target), load=lambda: None)
 
     def _append_to_plan(self, ctx: RunContext, st: _RunState, task: PlanTask) -> None:
         st.plan = st.plan.model_copy(update={"version": st.plan.version + 1,
@@ -503,6 +633,19 @@ class Orchestrator:
         st.spec, st.plan = new_spec, plan
         self._finish_applying(ctx, plan_version=plan.version, above=0)
         return True
+
+    def _redetect(self, ctx: RunContext, st: _RunState, task_id: int | None) -> None:
+        """No test command yet: detect again on the working tree. Never raises; without a test
+        command the gate fails and says so."""
+        try:
+            commands = redetect_commands(ctx, task_id)
+        except Exception as exc:  # noqa: BLE001 - the gate reports the missing test command
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                          f"command re-detection failed: {type(exc).__name__}: {exc}",
+                          task_id=task_id)
+            return
+        if commands is not None:
+            st.scout.commands = commands
 
     def _scout(self, ctx: RunContext, repo_url: str | None, target: str) -> ScoutResult:
         if ctx.workdir.exists():  # a scout interrupted earlier left a partial clone
@@ -722,6 +865,7 @@ class Orchestrator:
         while True:
             self._boundary(ctx)
             if self._phase(ctx) != "normal":  # nothing new starts once the wind-down begins
+                self._defer_change_requests(ctx)
                 rows = self._task_rows(ctx)
                 self._skip_freeze(ctx, [t.id for t in st.plan.tasks
                                         if rows.get(t.id, {}).get("status") in RUNNABLE])
@@ -928,6 +1072,8 @@ class Orchestrator:
 
         self._freeze_check(ctx)
         self._status(ctx, tr, "gating")
+        if not st.scout.commands.test:  # greenfield: the scaffold now names the stack
+            self._redetect(ctx, st, task.id)
         gate = self._station(
             ctx, "gate",
             partial(run_gate, ctx, task, st.spec, st.scout.commands, tr.base_ref, st.before,
@@ -965,4 +1111,6 @@ class Orchestrator:
                           task_id=task.id, items=open_items)
         if gate.tests is not None:
             st.before = gate.tests
+        if not st.scout.commands.test:  # greenfield: keep trying until the stack is known
+            self._redetect(ctx, st, task.id)
         return "merged"

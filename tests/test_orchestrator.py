@@ -1,4 +1,5 @@
 import json
+import shutil
 import re
 import subprocess
 import sys
@@ -642,3 +643,34 @@ def test_coverage_resume_task_missing_from_plan(orch_env, monkeypatch):
                   goal=extra["goal"], spec_json=json.dumps(extra), status="pending")
     _finish_once(env, rid)
     assert [t["id"] for t in json.loads((art / "plan.json").read_text())["tasks"]] == [1, 2]
+
+
+GO_SCAFFOLD = {
+    "go.mod": "module example.com/calc\n\ngo 1.21\n",
+    "calc.go": "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
+    "calc_test.go": ('package calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n'
+                     '\tif Add(1, 2) != 3 {\n\t\tt.Fatal("bad")\n\t}\n}\n'),
+    "README.md": "# calc\n\nTest: `go test ./...`\n",
+}
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs the go toolchain (offline)")
+def test_greenfield_redetects_commands_after_scaffold(orch_env, monkeypatch):
+    """A1-C2: the empty clone has no test command; the real detection re-runs once the scaffold
+    exists, so the scaffold task gates, merges and later stations use the new commands."""
+    from autominds.workspace.detect import detect_commands
+    monkeypatch.setattr(scout, "detect_commands", detect_commands)  # undo the fixture's stub
+    env = orch_env
+    empty = env.tmp / "empty.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(empty)], check=True)
+    plan = _plan(_task(1, kind="scaffold", files=[], new_files=list(GO_SCAFFOLD)))
+    rid, status = env.run(plan, {(1, 0): GO_SCAFFOLD}, repo_url=empty)
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    art = env.cfg.factory.runs_dir / rid / "artifacts"
+    commands = json.loads((art / "commands.json").read_text())
+    assert commands["stack"] == "go" and commands["test"].startswith("go test")
+    decisions = [e["summary"] for e in _events(env, rid, "decision")]
+    assert any(s.startswith("commands re-detected") for s in decisions), decisions
+    acceptance = json.loads((art / "acceptance.json").read_text())
+    assert acceptance["full_suite"]["passed"] == 1  # final QA ran the re-detected test command

@@ -82,3 +82,124 @@ def test_check_contract_grep_error_is_reported(ctx_factory, tmp_path):
     # not a git repo: git grep exits 128
     assert check_contract(tmp_path, items, shell=ctx.shell, run_id=ctx.run_id, errors=errs) == ["C-1"]
     assert errs == ["C-1"]
+
+
+# ---------------------------------------------------------------- contract normalisation (A1-C1)
+
+FASTAPI = '''from fastapi import FastAPI
+app = FastAPI()
+
+@app.post("/shorten", status_code=201)
+def shorten(req: dict) -> dict:
+    return {"code": "abc"}
+
+@app.get("/stats/{short_code}")
+def stats(short_code: str):
+    return {"hits": 0}
+
+@app.get("/{code}")
+def follow(code: str): ...
+
+@app.get("/todos")
+def list_todos(tag: str | None = None): ...
+
+@app.get("/tags")
+def tags(): ...
+
+class TodoStore:
+    def add_todo(self, title, tags=None): ...
+'''
+FLASK = '''from flask import Blueprint
+bp = Blueprint("links", __name__, url_prefix="/links")
+
+@bp.route("/visits/<string:slug>")
+def visits(slug): ...
+'''
+EXPRESS = '''import express from "express";
+const statsRouter = express.Router();
+statsRouter.get('/:code', (req, res) => res.json({ hits: 0 }));
+export function createApp() {
+  const app = express();
+  app.use('/metrics', statsRouter);
+  app.get('/notes', (req, res) => res.json({ items: [], total: 0 }));
+  return app;
+}
+'''
+SPRING = '''@RestController
+@RequestMapping("/items")
+public class ItemController {
+    @GetMapping("/low-stock")
+    public List<Item> findLowStock(@RequestParam(defaultValue = "5") int threshold) { return null; }
+}
+'''
+CLI = 'parser.add_argument("--port", type=int)\n'
+
+
+@pytest.fixture
+def contract_repo(tmp_path):
+    repo = tmp_path / "contract-repo"
+    files = {"app/main.py": FASTAPI, "web/links.py": FLASK, "src/app.js": EXPRESS,
+             "src/main/java/ItemController.java": SPRING, "cli.py": CLI,
+             "README.md": "curl -X DELETE localhost:8000/archive/{id}\nuse `purge_all()`\n",
+             "tests/test_routes.py": '@app.get("/only-in-tests")\ndef helper_only_in_tests(): ...\n'}
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    import subprocess
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    return repo
+
+
+@pytest.mark.parametrize("kind,value", [
+    # routes as the bench problems phrase them: method prefixes, path params, query strings
+    ("route", "POST /shorten"),
+    ("route", "`POST /shorten`"),
+    ("route", "GET /stats/{code}"),          # FastAPI param named differently in code
+    ("route", "GET /{code}"),                # only a parameter: cannot be checked statically
+    ("route", "GET /items/low-stock?threshold=<int>"),  # Spring class + method mappings
+    ("route", "/items/low-stock"),
+    ("route", "GET /notes?page=<int>&size=<int>"),
+    ("route", "GET /todos?tag=x"),
+    ("route", "GET /tags"),
+    ("route", "GET /metrics/:code"),         # Express router mounted under a prefix
+    ("route", "GET /links/visits/<slug>"),   # Flask blueprint url_prefix
+    ("route", "http://localhost:8000/shorten"),
+    ("route", "GET, POST /shorten"),
+    # response shapes are left to the reviewer and final QA
+    ("response_shape", '{"code": "<code>"}'),
+    ("response_shape", '{"items": [...], "total": <int>, "page": <int>, "size": <int>}'),
+    # signatures and qualified names reduce to the symbol name
+    ("symbol", "def shorten(url: str) -> str"),
+    ("symbol", "createApp()"),
+    ("symbol", "app.main:app"),
+    ("symbol", "TodoStore.add_todo"),
+    ("symbol", "class TodoStore"),
+    ("symbol", "List<Item> findLowStock(int threshold)"),
+    ("symbol", "`createApp` exported from `src/app.js`"),
+    ("field", "tags"),
+    ("field", '"tags": ["<str>"]'),
+    ("field", "hits: int"),
+    ("cli_flag", "--port <n>"),
+    ("other", "The service listens on the port given by the PORT environment variable"),
+    ("file", "./app/main.py"),
+    ("file", "src/main/java/*.java"),
+])
+def test_check_contract_found_with_bench_phrasing(contract_repo, kind, value):
+    assert check_contract(contract_repo, [ContractItem(id="C-1", kind=kind, value=value)]) == []
+
+
+@pytest.mark.parametrize("kind,value", [
+    ("route", "GET /nope"),
+    ("route", "DELETE /archive/{id}"),        # only in README.md
+    ("route", "GET /only-in-tests"),          # only in a test file
+    ("route", "POST /shortener"),             # a longer name than the real route
+    ("symbol", "def purge_all()"),            # only in README.md
+    ("symbol", "helper_only_in_tests()"),
+    ("symbol", "def missing_fn(x: int) -> int"),
+    ("field", "nonexistent_field"),
+    ("cli_flag", "--verbose"),
+    ("file", "app/nope.py"),
+])
+def test_check_contract_missing_with_bench_phrasing(contract_repo, kind, value):
+    assert check_contract(contract_repo, [ContractItem(id="C-1", kind=kind, value=value)]) == ["C-1"]

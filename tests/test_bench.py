@@ -109,6 +109,7 @@ def test_bench_copy_ignores_build_dirs_only_at_the_root(tmp_path):
 
 def test_bench_problem_without_change_request(orch_env):
     env = orch_env
+    env.cfg.factory.await_change_requests = True  # nothing late will come: no wait after the report
     plan = _plan(_task(1))
     env.llm.script.update({"scout": ["ctx"], "analyst": [_spec(plan)], "planner": [plan],
                            "reviewer": [APPROVE]})
@@ -119,6 +120,7 @@ def test_bench_problem_without_change_request(orch_env):
     assert (result.status, result.hidden_passed, result.hidden_total) == ("done", 1, 1)
     assert result.profile == "default"
     assert env.db.query("SELECT 1 FROM change_requests") == []
+    assert env.cfg.factory.await_change_requests is True  # restored for the next problem
 
 
 def test_bench_needs_deploy_without_healthy_deploy_scores_zero(orch_env):
@@ -205,3 +207,15 @@ def test_cli_bench_prints_row_and_profile(tmp_path, monkeypatch):
     assert seen["profile"] == "cheap"
     assert "tiny-calc" in res.output and "1/2" in res.output and "1234" in res.output
     assert "1.5" in res.output
+
+
+def test_bench_cr_timer_logs_when_the_run_has_ended(orch_env):
+    from autominds.bench import _inject_change_request
+    env = orch_env
+    rid = env.orch.create_run("p", None)
+    env.db.update("runs", {"id": rid}, status="done")
+    _inject_change_request(_state(env), rid, "too late")
+    assert env.db.query("SELECT 1 FROM change_requests") == []
+    notes = [e["summary"] for e in env.db.query(
+        "SELECT summary FROM events WHERE run_id=? AND type='decision'", (rid,))]
+    assert any("change request not injected" in n and "done" in n for n in notes), notes

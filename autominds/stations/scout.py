@@ -88,6 +88,41 @@ def _ask_commands(ctx: RunContext, detected: Commands, readme: str, tree: str) -
     return commands
 
 
+def _install(ctx: RunContext, commands: Commands, task_id: int | None = None) -> None:
+    if not commands.install:
+        return
+    ctx.agent(AGENT, "working", "installing dependencies", task_id)
+    r = ctx.shell.run(ctx.run_id, AGENT, commands.install, ctx.workdir, task_id=task_id,
+                      timeout_s=ctx.cfg.factory.limits.command_timeout_s)
+    if r.exit_code != 0:
+        ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
+                     f"install failed (exit {r.exit_code}); continuing",
+                     task_id=task_id, command=commands.install, output=r.output[-2000:])
+
+
+def redetect_commands(ctx: RunContext, task_id: int | None = None) -> Commands | None:
+    """Detect the commands again on the current working tree (a greenfield scaffold, or a repo
+    whose first detection found no test command): detection, then the model fallback. When a
+    test command is found, run the install, rewrite commands.json and return the commands;
+    otherwise None."""
+    ctx.agent(AGENT, "working", "re-detecting commands", task_id)
+    try:
+        commands = detect_commands(ctx.workdir)
+        if commands.test is None and not is_greenfield(ctx.workdir):
+            commands = _ask_commands(ctx, commands, _readme(ctx.workdir), _tree(ctx.workdir))
+        if not commands.test:
+            return None
+        _install(ctx, commands, task_id)
+        ctx.write_artifact("commands.json", commands)
+        ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT,
+                     f"commands re-detected: {commands.stack}", task_id=task_id,
+                     stack=commands.stack, test=commands.test, install=commands.install,
+                     run=commands.run)
+        return commands
+    finally:
+        ctx.agent(AGENT, "idle", "", task_id)
+
+
 def run_scout(ctx: RunContext, repo_url: str | None) -> ScoutResult:
     cfg = ctx.cfg
     ctx.agent(AGENT, "working", "cloning repository")
@@ -103,14 +138,7 @@ def run_scout(ctx: RunContext, repo_url: str | None) -> ScoutResult:
 
     baseline: TestResult | None = None
     if not greenfield:
-        if commands.install:
-            ctx.agent(AGENT, "working", "installing dependencies")
-            r = ctx.shell.run(ctx.run_id, AGENT, commands.install, ctx.workdir,
-                              timeout_s=cfg.factory.limits.command_timeout_s)
-            if r.exit_code != 0:
-                ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
-                             f"install failed (exit {r.exit_code}); continuing",
-                             command=commands.install, output=r.output[-2000:])
+        _install(ctx, commands)
         if commands.test:
             ctx.agent(AGENT, "working", "running baseline tests")
             clear_reports(ctx.workdir, commands.test_report)

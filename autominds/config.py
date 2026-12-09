@@ -134,6 +134,9 @@ class FactoryConfig(BaseModel):
     port: int = 8100
     hands: Literal["opencode", "miniswe"] = "opencode"
     push: bool = True
+    # after the report, keep a run with an active freeze clock waiting for late change requests
+    # until the wind-down; runs without an active clock finish at once
+    await_change_requests: bool = True
     deny_patterns: list[str]
     intake_adapters: list[dict] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)

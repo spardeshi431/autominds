@@ -349,3 +349,93 @@ def test_blocking_ambiguity_times_out_in_real_run(orch_env):
     assert q["status"] == "timed_out" and q["answer"] == "sqlite"
     assert env.db.one("SELECT human_inputs FROM runs WHERE id=?", (rid,))["human_inputs"] == 0
     assert _events(env, rid, "human.timeout")
+
+
+# ----------------------------------------------------------------------- late change requests (A2-C3)
+
+from datetime import datetime  # noqa: E402
+
+from tests.orch_helpers import KOLKATA  # noqa: E402
+
+
+def _stations(env, rid):
+    return [(s["name"], s["status"]) for s in env.db.query(
+        "SELECT name, status FROM stations WHERE run_id=? AND task_id IS NULL ORDER BY id", (rid,))]
+
+
+def _script_v2(env):
+    env.llm.script["analyst"] += [_spec(_plan_v2())]
+    env.llm.script["planner"] += [_plan_v2()]
+    env.llm.script["reviewer"] += [APPROVE]
+    env.hands.script.update({(1, 0): MUL, (2, 0): NEG, (3, 0): SUB})
+
+
+def test_cr_after_task_loop_before_final_qa_goes_back_to_tasks(orch_env):
+    env = orch_env
+    rid = env.create(_plan(_task(1), _task(2, deps=[1])))
+    _script_v2(env)
+    real_loop, calls = env.orch._task_loop, []
+
+    def loop(ctx, st):  # the request lands after the loop drained, before the final stations
+        real_loop(ctx, st)
+        if not calls:
+            calls.append(1)
+            submit_change_request(env.db, env.bus, rid, "also add sub", "api")
+
+    env.orch._task_loop = loop
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "done"
+    tasks = _tasks(env, rid)
+    assert len(tasks) == 3 and {t["status"] for t in tasks.values()} == {"merged"}
+    assert env.db.one("SELECT status FROM change_requests")["status"] == "applied"
+    assert [n for n, _ in _stations(env, rid)].count("final_qa") == 1
+
+
+def _event_day(env, hh, mm=0):
+    env.t = {"now": datetime(2026, 12, 12, hh, mm, tzinfo=KOLKATA)}
+    env.orch.now = lambda: env.t["now"]
+
+
+def test_cr_after_report_on_event_day_reruns_final_stations(orch_env, monkeypatch):
+    env = orch_env
+    env.cfg.factory.await_change_requests = True
+    env.orch.cr_poll_s = 0.01
+    _event_day(env, 11)
+    rid = env.create(_plan(_task(1), _task(2, deps=[1])))
+    _script_v2(env)
+    original, waits = env.bus.emit, []
+
+    def emit(run_id, type, actor, summary, task_id=None, **payload):
+        eid = original(run_id, type, actor, summary, task_id=task_id, **payload)
+        if str(type) == "decision" and summary.startswith("awaiting change requests"):
+            waits.append(eid)
+            if len(waits) == 1:  # the run is finished and waiting: the organizers' CR lands
+                submit_change_request(env.db, env.bus, rid, "also add sub", "portal")
+            else:  # waiting again after the rerun: the wind-down ends the wait
+                env.t["now"] = datetime(2026, 12, 12, 15, 5, tzinfo=KOLKATA)
+        return eid
+
+    monkeypatch.setattr(env.bus, "emit", emit)
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "done", env.db.one(
+        "SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    tasks = _tasks(env, rid)
+    assert len(tasks) == 3 and {t["status"] for t in tasks.values()} == {"merged"}
+    assert env.db.one("SELECT status FROM change_requests")["status"] == "applied"
+    finals = [s for s in _stations(env, rid) if s[0] in ("final_qa", "deploy", "report")]
+    assert finals == [("final_qa", "superseded"), ("deploy", "superseded"), ("report", "superseded"),
+                      ("final_qa", "done"), ("deploy", "done"), ("report", "done")]
+    assert len(waits) == 2
+    merged3 = next(e["id"] for e in _events(env, rid, "task.status")
+                   if e["task_id"] == 3 and e["payload"]["status"] == "merged")
+    assert merged3 > waits[0]
+
+
+def test_no_active_clock_finishes_after_report(orch_env):
+    env = orch_env
+    env.cfg.factory.await_change_requests = True
+    env.orch.now = lambda: datetime(2026, 12, 10, 10, 0, tzinfo=KOLKATA)  # not the event day
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done"
+    assert not [e for e in _events(env, rid, "decision")
+                if e["summary"].startswith("awaiting change requests")]

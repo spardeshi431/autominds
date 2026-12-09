@@ -22,6 +22,8 @@ const STATION_LABEL: Record<string, string> = {
 };
 const REFRESH = /^(task\.status|git\.merge|station\.|artifact\.written|change_request\.|run\.|human\.)/;
 const LOG_LINES = 200;
+// Time portion of the ISO string, in its own offset (no browser timezone conversion).
+const freezeClock = (iso: string) => /[T ](\d{2}:\d{2})/.exec(iso)?.[1] ?? iso;
 
 function LiveLog({ events }: { events: Event[] }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -71,6 +73,9 @@ export default function FactoryFloor() {
       void client.invalidateQueries({ queryKey: ["run", id] });
       void client.invalidateQueries({ queryKey: ["questions", id] });
     }
+    if (fresh.some((e) => e.type === "artifact.written")) {
+      void client.invalidateQueries({ queryKey: ["artifact", id] });
+    }
   }, [stream.events, client, id]);
 
   const detail = run.data;
@@ -87,7 +92,7 @@ export default function FactoryFloor() {
       </div>
       {run.isError ? <p role="alert" className="form-error">{(run.error as Error).message}</p> : null}
 
-      <StationStrip current={m ? (STATION_LABEL[m.station] ?? "") : ""} stations={STATIONS} />
+      <StationStrip current={m ? (STATION_LABEL[m.station] ?? "") : ""} stations={STATIONS} allDone={status === "done"} />
       {m?.stuck_on ? <p role="status" className="form-error">Stuck on: {m.stuck_on}</p> : null}
 
       <QuestionBanner runId={id} />
@@ -102,7 +107,7 @@ export default function FactoryFloor() {
         <Tile label="Elapsed" value={m ? hms(m.elapsed_s) : dash} />
         <Tile label="Human inputs" value={m ? m.human_inputs : dash} />
         <Tile label="Clock" value={m ? (m.phase || dash) : dash}
-          hint={detail?.run.freeze_at ? `freeze at ${detail.run.freeze_at}` : undefined} />
+          hint={detail?.run.freeze_at ? `freeze at ${freezeClock(detail.run.freeze_at)}` : undefined} />
       </div>
 
       <div className="floor-cols">

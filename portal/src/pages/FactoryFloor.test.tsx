@@ -170,3 +170,34 @@ test("refetches the run when a task.status event arrives", async () => {
   rerender(floorTree(client));
   await waitFor(() => expect(vi.mocked(api.getRun).mock.calls.length).toBeGreaterThan(before));
 });
+
+test("artifact.written refetches the open artifact; unrelated events do not refetch", async () => {
+  const { rerender } = renderFloor({ events: [ev(1)] });
+  await userEvent.click(await screen.findByRole("tab", { name: "spec.md" }));
+  await screen.findByText("# Spec body");
+  const art = vi.mocked(api.getArtifact).mock.calls.length;
+  const runCalls = vi.mocked(api.getRun).mock.calls.length;
+  vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), ev(2, "hands.step"), ev(3, "llm.call")], metrics, connected: true });
+  rerender(floorTree(client));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(vi.mocked(api.getArtifact).mock.calls.length).toBe(art);
+  expect(vi.mocked(api.getRun).mock.calls.length).toBe(runCalls);
+  vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), ev(2, "hands.step"), ev(3, "llm.call"), ev(4, "artifact.written")], metrics, connected: true });
+  rerender(floorTree(client));
+  await waitFor(() => expect(vi.mocked(api.getArtifact).mock.calls.length).toBeGreaterThan(art));
+});
+
+test("clock tile shows freeze time as HH:MM in the timestamp's own offset", async () => {
+  vi.mocked(api.getRun).mockResolvedValue({ ...detail, run: { ...detail.run, freeze_at: "2026-12-12T15:30:00+05:30" } });
+  renderFloor();
+  expect(await screen.findByText("freeze at 15:30")).toBeInTheDocument();
+});
+
+test("a done run renders every station as done with none current", async () => {
+  vi.mocked(api.getRun).mockResolvedValue({ ...detail, run: { ...detail.run, status: "done" } });
+  renderFloor({ metrics: { ...metrics, station: "report" } });
+  await waitFor(() => expect(screen.getByText("Report", { selector: "li" })).not.toHaveAttribute("aria-current"));
+  const chips = screen.getAllByRole("listitem").filter((li) => li.classList.contains("strip-chip"));
+  expect(chips).toHaveLength(11);
+  expect(chips.every((c) => c.classList.contains("done"))).toBe(true);
+});

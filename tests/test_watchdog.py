@@ -70,3 +70,21 @@ def test_stable_runs_reset_the_restart_budget(tmp_path):
     wd = Watchdog(cmd, max_restarts=2, stable_s=300, clock=lambda: next(ticks), sleep=lambda s: None)
     assert wd.run() == 0
     assert log.read_text().split() == ["-", "1", "2", "3", "4", "5"]
+
+
+def test_signal_handler_never_blocks_on_the_lock(tmp_path):
+    script = tmp_path / "sleeper.py"
+    script.write_text("import time\ntime.sleep(60)\n")
+    wd = Watchdog([sys.executable, str(script)], grace_s=5, sleep=lambda s: None)
+    result = []
+    t = threading.Thread(target=lambda: result.append(wd.run()))
+    t.start()
+    deadline = time.monotonic() + 10
+    while wd._child is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    with wd._lock:
+        done = threading.Event()
+        threading.Thread(target=lambda: (wd._on_signal(signal.SIGTERM, None), done.set())).start()
+        assert done.wait(2), "handler blocked on the lock"
+    t.join(10)
+    assert not t.is_alive() and result == [-signal.SIGTERM]

@@ -19,19 +19,21 @@ class Watchdog:
         self._child: subprocess.Popen | None = None
         self._stopping = threading.Event()
         self._lock = threading.Lock()
+        self._signum: int = signal.SIGTERM
 
     def stop(self, signum: int = signal.SIGTERM) -> None:
-        """Ask the child to stop (forwarding `signum`) and never restart it."""
-        with self._lock:
-            self._stopping.set()
-            if self._child is not None and self._child.poll() is None:
-                self._child.send_signal(signum)
+        """Ask the loop to stop the child (with `signum`) and never restart it. Lock-free."""
+        self._signum = signum
+        self._stopping.set()
+
+    def _on_signal(self, signum, _frame) -> None:
+        self.stop(signum)  # handlers only set state: taking a lock here can deadlock _spawn
 
     def run(self) -> int:
         old = {}
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, signal.SIGTERM):
-                old[sig] = signal.signal(sig, lambda signum, _frame: self.stop(signum))
+                old[sig] = signal.signal(sig, self._on_signal)
         try:
             return self._loop()
         finally:
@@ -57,8 +59,10 @@ class Watchdog:
             except subprocess.TimeoutExpired:
                 if not self._stopping.is_set():
                     continue
-                deadline = deadline or time.monotonic() + self.grace_s
-                if time.monotonic() >= deadline:
+                if deadline is None:  # first sight of the stop request: forward the signal
+                    deadline = time.monotonic() + self.grace_s
+                    child.send_signal(self._signum)
+                elif time.monotonic() >= deadline:
                     child.kill()
 
     def _backoff(self) -> None:

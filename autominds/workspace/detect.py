@@ -58,7 +58,7 @@ def _python(repo: Path) -> Commands:
         install = (f"python3 -m venv .venv && {VENV_PIP} -e '.[dev]' || {VENV_PIP} -e .")
     install += f" && {VENV_PIP} pytest"
     ruff = (
-        "[tool.ruff]" in _read(repo / "pyproject.toml")
+        "[tool.ruff" in _read(repo / "pyproject.toml")
         or (repo / "ruff.toml").exists()
         or (repo / ".ruff.toml").exists()
     )

@@ -85,3 +85,21 @@ def test_clear_reports(tmp_path):
     assert not f.exists()
     clear_reports(tmp_path, None)
     clear_reports(tmp_path, ".autominds/junit.xml")
+
+
+def test_pytest_ids_ignore_captured_log_lines():
+    out = ("FAILED t.py::a - assert 0\nERROR    root:t.py:3 boom\n"
+           "ERROR tests/test_x.py - ImportError\n1 failed, 1 error in 0.1s")
+    assert parse_test_output(out, 1).failing == ["t.py::a", "tests/test_x.py"]
+
+
+def test_empty_junit_falls_through(tmp_path):
+    (tmp_path / "j.xml").write_text('<testsuite tests="0"/>')
+    r = parse_test_output("no tests ran in 0.01s", 5, tmp_path, "j.xml")
+    assert r.failed >= 1 and r.parsed_from != "junit"
+
+
+def test_ansi_stripped():
+    out = "\x1b[32m  3 passing\x1b[0m (5ms)\n\x1b[31m  1 failing\x1b[0m\n"
+    r = parse_test_output(out, 1)
+    assert (r.passed, r.failed, r.parsed_from) == (3, 1, "mocha")

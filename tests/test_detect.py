@@ -109,3 +109,8 @@ def test_is_greenfield(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("x")
     assert not is_greenfield(tmp_path)
+
+
+def test_ruff_subtable_detected(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff.lint]\nselect=['E']\n")
+    assert detect_commands(tmp_path).lint == ".venv/bin/python -m ruff check ."

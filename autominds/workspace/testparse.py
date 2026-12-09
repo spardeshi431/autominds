@@ -66,13 +66,14 @@ def _junit(repo: Path, report_glob: str, exit_code: int) -> TestResult | None:
                 counts["skipped"] += 1
             else:
                 counts["passed"] += 1
-    if not parsed:
+    if not parsed or sum(counts.values()) == 0:
         return None
     return _result(*counts.values(), failing, "junit", exit_code)
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _PYTEST_SUMMARY = re.compile(r"^[=\s]*(\d+ [a-z]+.*?)\s+in\s+\d+(?:\.\d+)?s\b", re.M)
-_PYTEST_FAIL = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - .*)?$", re.M)
+_PYTEST_FAIL = re.compile(r"^(?:FAILED|ERROR) (\S+::.+?|\S+\.py)(?: - .*)?$", re.M)
 
 
 def _counts(text: str) -> dict[str, int]:
@@ -150,6 +151,7 @@ def _go(output: str, code: int) -> TestResult | None:
 def parse_test_output(
     output: str, exit_code: int, repo: Path | None = None, report_glob: str | None = None
 ) -> TestResult:
+    output = _ANSI.sub("", output)
     if repo is not None and report_glob:
         res = _junit(repo, report_glob, exit_code)
         if res:

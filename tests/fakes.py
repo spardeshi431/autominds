@@ -7,9 +7,12 @@ from autominds.llm import extract_json
 
 
 class FakeLLM:
-    """Scripted stand-in for LLM. `script` maps agent -> responses consumed in order."""
+    """Scripted stand-in for LLM. `script` maps agent -> responses consumed in order.
 
-    def __init__(self, script: dict[str, list[str | BaseModel]]):
+    A scripted exception instance is raised instead of returned.
+    """
+
+    def __init__(self, script: dict[str, list[str | BaseModel | Exception]]):
         self.script = {agent: list(items) for agent, items in script.items()}
         self.calls: list[dict] = []
 
@@ -17,7 +20,10 @@ class FakeLLM:
         queue = self.script.get(agent)
         if not queue:
             raise AssertionError(f"FakeLLM: no scripted response left for agent {agent!r}")
-        return queue.pop(0)
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
     def text(self, agent, messages, task_id=None, model_key=None, max_tokens=4096,
              temperature=0.2) -> str:

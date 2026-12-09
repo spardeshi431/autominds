@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from autominds.workspace.git import Git, GitError
@@ -130,3 +132,44 @@ def test_commits_ahead(git):
     _write(git, "a.txt")
     git.commit_all("feat: a")
     assert git.commits_ahead("main", "autominds/task-1") == 1
+
+
+def _origin_with_develop(tmp_path):
+    src = tmp_path / "origin"
+    src.mkdir()
+    ident = ["-c", "user.name=t", "-c", "user.email=t@local"]
+    for args in (["init", "-q", "-b", "main"], [*ident, "commit", "-q", "--allow-empty", "-m", "base"],
+                 ["checkout", "-q", "-b", "develop"],
+                 [*ident, "commit", "-q", "--allow-empty", "-m", "dev only"], ["checkout", "-q", "main"]):
+        subprocess.run(["git", *args], cwd=src, check=True, capture_output=True)
+    return src
+
+
+def test_ensure_branch_on_empty_clone(shell, tmp_path):
+    bare = tmp_path / "empty.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    g = Git(shell, "r1", tmp_path / "work")
+    g.clone(str(bare))
+    g.ensure_branch("main")
+    assert g.current_branch() == "main"
+    out = g.shell.run("r1", "t", "git log --format=%s", g.repo).output
+    assert out.strip() == "chore: initial empty commit"
+
+
+def test_ensure_branch_existing_and_missing(git):
+    git.ensure_branch("develop")
+    assert git.current_branch() == "develop"
+    assert git.commits_ahead("main", "develop") == 0
+    git.ensure_branch("main")
+    assert git.current_branch() == "main"
+
+
+def test_ensure_branch_uses_remote_branch(shell, tmp_path):
+    src = _origin_with_develop(tmp_path)
+    g = Git(shell, "r1", tmp_path / "work")
+    g.clone(str(src))
+    g.ensure_branch("develop")
+    assert g.current_branch() == "develop"
+    remote_dev = subprocess.run(["git", "rev-parse", "develop"], cwd=src, capture_output=True,
+                                text=True, check=True).stdout.strip()
+    assert g.head_sha() == remote_dev

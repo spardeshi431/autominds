@@ -17,6 +17,8 @@ class EventType(StrEnum):
     RUN_STARTED = "run.started"
     RUN_FINISHED = "run.finished"
     RUN_FAILED = "run.failed"
+    RUN_PAUSED = "run.paused"
+    RUN_ABORTED = "run.aborted"
     STATION_ENTER = "station.enter"
     STATION_EXIT = "station.exit"
     LLM_CALL = "llm.call"

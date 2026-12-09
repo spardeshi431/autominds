@@ -1,0 +1,451 @@
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from autominds import orchestrator as orch_mod
+from autominds.artifacts import (
+    AcceptanceCriterion,
+    Plan,
+    PlanTask,
+    Review,
+    ReviewItem,
+    Spec,
+)
+from autominds.config import load_config
+from autominds.db import DB, now_iso
+from autominds.events import EventBus
+from autominds.llm import LLMOutputError
+from autominds.orchestrator import Orchestrator
+from autominds.stations import scout
+from autominds.workspace.detect import Commands
+from autominds.workspace.git import GitError
+from tests.conftest import FIXTURES, REPO_ROOT, make_git_repo
+from tests.fakes import FakeLLM
+from tests.fakes_hands import FakeHands
+
+TIMEOUT = 120
+
+MUL = {"calc/mul.py": "def mul(a, b):\n    return a * b\n",
+       "tests/test_mul.py": "from calc.mul import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"}
+SUB = {"calc/sub.py": "def sub(a, b):\n    return a - b\n",
+       "tests/test_sub.py": "from calc.sub import sub\n\n\ndef test_sub():\n    assert sub(5, 3) == 2\n"}
+# BROKEN_ADD differs in size from the original: a same-size rewrite within one second would
+# reuse the stale .pyc compiled by the previous gate run
+BROKEN_ADD = {"calc/ops.py": "def add(a, b):\n    return a - b - 1\n"}
+GOOD_ADD = {"calc/ops.py": "def add(a, b):\n    return a + b\n"}
+APPROVE = Review(verdict="approve", summary="ok")
+CHANGES = Review(verdict="changes_requested", summary="no",
+                 items=[ReviewItem(severity="must", text="rename mul to multiply")])
+
+
+def _task(i, deps=(), kind="feature", files=("calc/ops.py",), new_files=()):
+    return PlanTask(id=i, title=f"task {i}", kind=kind, goal=f"goal {i}", acceptance=[f"AC-{i}"],
+                    contract_items=[], files=list(files), new_files=list(new_files),
+                    tests_to_add=[f"test {i}"], depends_on=list(deps))
+
+
+def _plan(*tasks):
+    return Plan(tasks=list(tasks))
+
+
+def _spec(plan):
+    return Spec(summary="calc extensions", contract=[],
+                acceptance=[AcceptanceCriterion(id=f"AC-{t.id}", text=t.title) for t in plan.tasks])
+
+
+def _detect(repo: Path) -> Commands:
+    return Commands(stack="python", install=None,
+                    test=f"{sys.executable} -m pytest -q --junitxml=.autominds/junit.xml",
+                    test_report=".autominds/junit.xml")
+
+
+@pytest.fixture
+def orch_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(scout, "detect_commands", _detect)
+    cfg = load_config(REPO_ROOT / "config")
+    cfg.factory.runs_dir = tmp_path / "runs"
+    cfg.factory.data_dir = tmp_path / "data"
+    db = DB(tmp_path / "orch.db")
+    db.migrate()
+    bus = EventBus(db, cfg.factory.runs_dir)
+    src = make_git_repo(FIXTURES / "pyrepo", tmp_path / "src")
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "clone", "-q", "--bare", src, str(remote)], check=True,
+                   capture_output=True)
+    env = SimpleNamespace(cfg=cfg, db=db, bus=bus, remote=remote, tmp=tmp_path,
+                          llm=FakeLLM({}), hands=FakeHands({}))
+    env.ladder = cfg.models.ladder("developer")
+    env.orch = Orchestrator(cfg, db, bus, gateway=None, hands=env.hands,
+                            gateway_url="http://gateway.test", llm_factory=lambda run_id: env.llm)
+
+    def create(plan, reviews=None, repo_url=None, spec=None):
+        env.llm.script.update({
+            "scout": ["repo context"], "analyst": [spec or _spec(plan)], "planner": [plan],
+            "reviewer": list(reviews) if reviews is not None else [APPROVE] * len(plan.tasks)})
+        return env.orch.create_run("extend calc", str(repo_url or remote))
+
+    def run(plan, script, **kw):
+        env.hands.script.update(script)
+        rid = create(plan, **kw)
+        env.orch.start(rid)
+        return rid, env.orch.wait(rid, timeout_s=TIMEOUT)
+
+    env.create, env.run = create, run
+    yield env
+    for t in list(env.orch._threads.values()):
+        t.join(TIMEOUT)
+    db.close()
+
+
+def _events(env, rid, type_):
+    return [dict(e, payload=json.loads(e["payload_json"])) for e in env.db.query(
+        "SELECT * FROM events WHERE run_id=? AND type=? ORDER BY id", (rid, type_))]
+
+
+def _tasks(env, rid):
+    return {r["id"]: r for r in env.db.query("SELECT * FROM tasks WHERE run_id=?", (rid,))}
+
+
+def _git(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout
+
+
+def _remote_subjects(env, branch="main"):
+    return _git("--git-dir", str(env.remote), "log", "--format=%s", branch).splitlines()
+
+
+def test_happy_path_two_tasks(orch_env):
+    env = orch_env
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {(1, 0): MUL, (2, 0): SUB})
+    assert re.fullmatch(r"r-\d{8}-\d{6}-[0-9a-f]{4}", rid)
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    assert {t["status"] for t in _tasks(env, rid).values()} == {"merged"}
+    assert env.db.one("SELECT COUNT(*) AS n FROM commits WHERE run_id=?", (rid,))["n"] == 4
+    subjects = _remote_subjects(env)
+    assert "merge: task-1 task 1" in subjects and "merge: task-2 task 2" in subjects
+    stations = env.db.query("SELECT name, status FROM stations WHERE run_id=? AND task_id IS NULL "
+                            "ORDER BY id", (rid,))
+    assert [(s["name"], s["status"]) for s in stations] == [
+        ("scout", "done"), ("standards", "done"), ("analyst", "done"), ("planner", "done")]
+    assert [e["type"] for e in _events(env, rid, "run.finished")] == ["run.finished"]
+    assert len(_events(env, rid, "station.enter")) == len(_events(env, rid, "station.exit"))
+    assert {r["status"] for r in env.db.query(
+        "SELECT status FROM agent_state WHERE run_id=?", (rid,))} == {"idle"}
+    assert [(c["task_id"], c["attempt"]) for c in env.hands.calls] == [(1, 0), (2, 0)]
+    # the second task's gate counted its new test against task 1's gate result, not the baseline
+    gate2 = json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "gate_2.json").read_text())
+    assert gate2["tests_added"] == 1
+
+
+def test_gate_failure_then_fix(orch_env):
+    env = orch_env
+    rid, status = env.run(_plan(_task(1)), {(1, 0): {**BROKEN_ADD, **MUL}, (1, 1): GOOD_ADD})
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 1
+    gates = _events(env, rid, "gate.result")
+    assert [g["payload"]["passed"] for g in gates] == [False, True]
+    assert "new test failures" in env.hands.calls[1]["brief"].failure
+    assert [s["payload"]["status"] for s in _events(env, rid, "task.status")] == [
+        "developing", "gating", "developing", "gating", "reviewing", "merged"]
+    assert _events(env, rid, "task.status")[2]["payload"]["attempts"] == 1
+
+
+def test_escalation_after_max_attempts(orch_env):
+    env = orch_env
+    rid, status = env.run(_plan(_task(1)), {(1, 3): MUL})
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 3 and t["model_key"] == env.ladder[1]
+    esc = [e for e in _events(env, rid, "escalation") if e["actor"] == "orchestrator"]
+    assert len(esc) == 1
+    assert esc[0]["payload"]["from"] == env.ladder[0] and esc[0]["payload"]["to"] == env.ladder[1]
+    assert esc[0]["task_id"] == 1
+    assert [c["model_key"] for c in env.hands.calls] == [env.ladder[0]] * 3 + [env.ladder[1]]
+
+
+def test_blocked_task_defers_dependents_and_skips(orch_env):
+    env = orch_env
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {})
+    assert status == "done"
+    tasks = _tasks(env, rid)
+    assert tasks[1]["status"] == "blocked" and tasks[2]["status"] == "skipped"
+    assert tasks[1]["blocked_reason"] == "no scripted edit for task 1 attempt 4"
+    assert tasks[2]["blocked_reason"] == "dependency 1 blocked"
+    skip = [d for d in _events(env, rid, "decision") if d["task_id"] == 2]
+    assert skip and skip[0]["payload"]["reason"] == "dependency 1 blocked"
+    calls = env.hands.calls
+    assert {c["task_id"] for c in calls} == {1}
+    assert [c["attempt"] for c in calls] == [0, 1, 2, 3, 4]  # 4 normal attempts + 1 retry
+    retry = calls[-1]
+    assert retry["model_key"] == env.ladder[1]
+    assert retry["brief"].failure.startswith("no scripted edit for task 1 attempt 3")
+    assert "## Repo context\nrepo context" in retry["brief"].failure
+    assert tasks[1]["attempts"] == 5
+
+
+def test_blocked_task_retry_on_fresh_branch_unblocks_dependent(orch_env):
+    env = orch_env
+    junk = {**BROKEN_ADD, "junk.txt": "left over\n"}
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])),
+                          {(1, 0): junk, (1, 4): MUL, (2, 0): SUB})
+    assert status == "done"
+    tasks = _tasks(env, rid)
+    assert tasks[1]["status"] == "merged" and tasks[2]["status"] == "merged"
+    assert [(c["task_id"], c["attempt"]) for c in env.hands.calls] == [
+        (1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (2, 0)]
+    workdir = env.cfg.factory.runs_dir / rid / "repo"
+    tree = _git("ls-tree", "-r", "--name-only", "main", cwd=workdir).splitlines()
+    assert "junk.txt" not in tree and "calc/mul.py" in tree
+    retry_decision = [d for d in _events(env, rid, "decision")
+                      if d["task_id"] == 1 and "retry" in d["summary"]]
+    assert retry_decision
+
+
+def test_review_loop_then_merge_with_open_items(orch_env):
+    env = orch_env
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL, (1, 2): MUL},
+                          reviews=[CHANGES, CHANGES, CHANGES])
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["review_rounds"] == 2 and t["attempts"] == 0
+    assert len(_events(env, rid, "review.verdict")) == 3
+    assert len(_events(env, rid, "gate.result")) == 3
+    open_items = [d for d in _events(env, rid, "decision")
+                  if d["summary"] == "merged with open review items"]
+    assert len(open_items) == 1 and open_items[0]["payload"]["items"] == ["rename mul to multiply"]
+    assert [c["brief"].review_items for c in env.hands.calls] == [
+        [], ["rename mul to multiply"], ["rename mul to multiply"]]
+    assert [c["attempt"] for c in env.hands.calls] == [0, 1, 2]
+
+
+def test_retry_after_review_rounds_gets_its_own_rounds(orch_env):
+    env = orch_env
+    script = {(1, 0): MUL, (1, 1): MUL, (1, 2): BROKEN_ADD, (1, 6): MUL, (1, 7): MUL}
+    rid, status = env.run(_plan(_task(1)), script, reviews=[CHANGES, CHANGES, CHANGES, APPROVE])
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 4 and t["review_rounds"] == 3
+    # hands invocation index = attempts + review_rounds, so no transcript is overwritten
+    assert [c["attempt"] for c in env.hands.calls] == [0, 1, 2, 3, 4, 5, 6, 7]
+    assert env.hands.calls[7]["brief"].review_items == ["rename mul to multiply"]
+    assert not [d for d in _events(env, rid, "decision")
+                if d["summary"] == "merged with open review items"]
+
+
+def test_resume_after_crash_mid_task(orch_env):
+    env = orch_env
+    env.hands.crash_on.add((2, 0))
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "failed"
+    row = env.db.one("SELECT error FROM runs WHERE id=?", (rid,))
+    assert row["error"].startswith("RuntimeError: simulated crash")
+    assert _tasks(env, rid)[2]["status"] == "developing"
+    env.hands.crash_on.clear()
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    tasks = _tasks(env, rid)
+    assert tasks[1]["status"] == "merged" and tasks[2]["status"] == "merged"
+    assert tasks[2]["attempts"] == 0  # a crash is not a failed attempt
+    n1 = env.db.one("SELECT COUNT(*) AS n FROM commits WHERE run_id=? AND task_id=1", (rid,))["n"]
+    assert n1 == 2
+    assert [(c["task_id"], c["attempt"]) for c in env.hands.calls] == [(1, 0), (2, 0), (2, 0)]
+    assert env.db.one("SELECT COUNT(*) AS n FROM stations WHERE run_id=? AND name='scout'",
+                      (rid,))["n"] == 1
+    dev2 = env.db.query("SELECT status FROM stations WHERE run_id=? AND name='developer' "
+                        "AND task_id=2 ORDER BY id", (rid,))
+    assert [d["status"] for d in dev2] == ["failed", "done"]
+    assert len(_events(env, rid, "run.started")) == 2
+    assert "merge: task-2 task 2" in _remote_subjects(env)
+
+
+def test_station_exception_marks_run_failed(orch_env):
+    env = orch_env
+    plan = _plan(_task(1))
+    rid = env.create(plan)
+    env.llm.script["analyst"] = [LLMOutputError("analyst: no valid Spec after retries")]
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "failed"
+    row = env.db.one("SELECT error FROM runs WHERE id=?", (rid,))
+    assert row["error"] == "LLMOutputError: analyst: no valid Spec after retries"
+    failed = _events(env, rid, "run.failed")
+    assert len(failed) == 1 and "LLMOutputError" in failed[0]["payload"]["traceback"]
+    st = env.db.one("SELECT status, detail FROM stations WHERE run_id=? AND name='analyst'", (rid,))
+    assert st["status"] == "failed" and "no valid Spec" in st["detail"]
+    assert {r["status"] for r in env.db.query(
+        "SELECT status FROM agent_state WHERE run_id=?", (rid,))} == {"idle"}
+
+
+def test_resume_after_station_failure_reuses_done_stations(orch_env):
+    env = orch_env
+    plan = _plan(_task(1))
+    rid = env.create(plan)
+    spec = env.llm.script["analyst"][0]
+    env.llm.script["analyst"] = [LLMOutputError("boom")]
+    env.hands.script[(1, 0)] = MUL
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "failed"
+    env.llm.script["analyst"] = [spec]
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"] is None
+    assert [c["agent"] for c in env.llm.calls] == ["scout", "analyst", "analyst", "planner",
+                                                   "reviewer"]
+    clones = env.db.query("SELECT cmd FROM tool_commands WHERE run_id=? AND cmd LIKE '%clone%'",
+                          (rid,))
+    assert len(clones) == 1
+    assert _tasks(env, rid)[1]["status"] == "merged"
+
+
+def _on_first_merge(env, monkeypatch, action):
+    original = env.bus.emit
+    fired = []
+
+    def emit(run_id, type, actor, summary, task_id=None, **payload):
+        eid = original(run_id, type, actor, summary, task_id=task_id, **payload)
+        if str(type) == "git.merge" and not fired:
+            fired.append(task_id)
+            action(run_id)
+        return eid
+
+    monkeypatch.setattr(env.bus, "emit", emit)
+
+
+def test_abort_stops_between_tasks(orch_env, monkeypatch):
+    env = orch_env
+    _on_first_merge(env, monkeypatch, env.orch.abort)
+    rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "aborted"
+    tasks = _tasks(env, rid)
+    assert tasks[1]["status"] == "merged" and tasks[2]["status"] == "pending"
+    assert [c["task_id"] for c in env.hands.calls] == [1]
+    assert len(_events(env, rid, "run.aborted")) == 1
+    assert not _events(env, rid, "run.finished")
+    with pytest.raises(ValueError):
+        env.orch.resume(rid)
+
+
+def test_pause_then_resume(orch_env, monkeypatch):
+    env = orch_env
+    _on_first_merge(env, monkeypatch, env.orch.pause)
+    rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "paused"
+    assert len(_events(env, rid, "run.paused")) == 1
+    assert _tasks(env, rid)[2]["status"] == "pending"
+    with pytest.raises(ValueError):
+        env.orch.start(rid)
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert {t["status"] for t in _tasks(env, rid).values()} == {"merged"}
+    assert [c["task_id"] for c in env.hands.calls] == [1, 2]
+
+
+def test_abort_of_paused_run_is_final(orch_env, monkeypatch):
+    env = orch_env
+    _on_first_merge(env, monkeypatch, env.orch.pause)
+    rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "paused"
+    env.orch.abort(rid)
+    assert env.orch.wait(rid) == "aborted"
+    assert len(_events(env, rid, "run.aborted")) == 1
+    with pytest.raises(ValueError):
+        env.orch.resume(rid)
+
+
+def test_budget_exhausted_disables_escalation(orch_env):
+    env = orch_env
+    env.cfg.factory.limits.run_token_budget = 100
+    plan = _plan(_task(1))
+    rid = env.create(plan)
+    env.db.insert("llm_calls", run_id=rid, agent="scout", ts_start=now_iso(),
+                  prompt_tokens=90, completion_tokens=30)
+    env.hands.script[(1, 3)] = MUL
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    assert not _events(env, rid, "escalation")
+    summaries = [d["summary"] for d in _events(env, rid, "decision")]
+    assert summaries.count("budget 80% used") == 1
+    assert summaries.count("budget exhausted") == 1
+    assert [c["model_key"] for c in env.hands.calls] == [env.ladder[0]] * 4
+    assert env.orch.budget_exhausted[rid] is True
+
+
+def test_budget_80_percent_warns_once_without_exhausting(orch_env):
+    env = orch_env
+    env.cfg.factory.limits.run_token_budget = 100
+    plan = _plan(_task(1))
+    rid = env.create(plan)
+    env.db.insert("llm_calls", run_id=rid, agent="scout", ts_start=now_iso(),
+                  prompt_tokens=80, completion_tokens=5)
+    env.hands.script[(1, 3)] = MUL
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    summaries = [d["summary"] for d in _events(env, rid, "decision")]
+    assert summaries.count("budget 80% used") == 1 and "budget exhausted" not in summaries
+    assert len(_events(env, rid, "escalation")) == 1
+
+
+def test_merge_conflict_counts_as_failed_attempt(orch_env, monkeypatch):
+    env = orch_env
+    real_merge = orch_mod.run_merge
+    calls = []
+
+    def flaky_merge(ctx, task, target_branch):
+        calls.append(task.id)
+        if len(calls) == 1:
+            ctx.git.checkout(target_branch)
+            raise GitError("git merge --no-ff autominds/task-1", "CONFLICT (content)")
+        return real_merge(ctx, task, target_branch)
+
+    monkeypatch.setattr(orch_mod, "run_merge", flaky_merge)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL},
+                          reviews=[APPROVE, APPROVE])
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 1
+    assert env.hands.calls[1]["brief"].failure.startswith("merge conflict: ")
+    merges = env.db.query("SELECT status FROM stations WHERE run_id=? AND name='merge' ORDER BY id",
+                          (rid,))
+    assert [m["status"] for m in merges] == ["failed", "done"]
+
+
+def test_empty_remote_repo(orch_env):
+    env = orch_env
+    empty = env.tmp / "empty.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(empty)], check=True)
+    scaffold = {"pytest.ini": "[pytest]\npythonpath = .\n", "calc/__init__.py": "",
+                "calc/ops.py": "def add(a, b):\n    return a + b\n", "tests/__init__.py": "",
+                "tests/test_ops.py": "from calc.ops import add\n\n\ndef test_add():\n"
+                                     "    assert add(1, 2) == 3\n"}
+    plan = _plan(_task(1, kind="scaffold", files=[], new_files=list(scaffold)))
+    rid, status = env.run(plan, {(1, 0): scaffold}, repo_url=empty)
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    detail = env.db.one("SELECT detail FROM stations WHERE run_id=? AND name='scout'", (rid,))
+    assert json.loads(detail["detail"]) == {"greenfield": True}
+    subjects = _git("--git-dir", str(empty), "log", "--format=%s", "main").splitlines()
+    assert subjects[0] == "merge: task-1 task 1"
+    assert "chore: initial empty commit" in subjects
+
+
+def test_create_run_copies_standards_docs_and_guards_state(orch_env):
+    env = orch_env
+    doc = env.tmp / "api.md"
+    doc.write_text("# API\n- use snake_case\n")
+    rid = env.orch.create_run("p", str(env.remote), standards_docs=[doc])
+    run_dir = env.cfg.factory.runs_dir / rid
+    assert (run_dir / "inputs" / "api.md").read_text() == doc.read_text()
+    row = env.db.one("SELECT * FROM runs WHERE id=?", (rid,))
+    assert row["status"] == "created" and row["target_branch"] == "main"
+    assert row["workdir"] == str((run_dir / "repo").resolve())
+    assert _events(env, rid, "run.created")
+    with pytest.raises(ValueError):
+        env.orch.resume(rid)
+    with pytest.raises(ValueError):
+        env.orch.start("r-unknown")

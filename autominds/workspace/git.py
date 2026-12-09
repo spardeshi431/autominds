@@ -74,6 +74,18 @@ class Git:
     def checkout_new(self, branch: str, base: str) -> None:
         self._must(f"checkout -B {shlex.quote(branch)} {shlex.quote(base)}")
 
+    def ensure_branch(self, name: str) -> None:
+        """Check out `name`, creating it if needed; an empty clone gets an initial empty commit."""
+        if self._run("rev-parse --verify --quiet HEAD").exit_code != 0:
+            self._must(f"checkout -b {shlex.quote(name)}")
+            self._must('commit --allow-empty -m "chore: initial empty commit"')
+        elif self._run(f"rev-parse --verify --quiet {shlex.quote('refs/heads/' + name)}").exit_code == 0:
+            self.checkout(name)
+        elif self._run(f"rev-parse --verify --quiet {shlex.quote('refs/remotes/origin/' + name)}").exit_code == 0:
+            self.checkout_new(name, f"origin/{name}")
+        else:
+            self.checkout_new(name, "HEAD")
+
     def head_sha(self) -> str:
         return self._must("rev-parse HEAD").strip()
 

@@ -7,11 +7,17 @@ from pathlib import Path
 
 from autominds.db import now_iso
 from autominds.events import EventType
+from autominds.llm import LLMOutputError
 from autominds.prompts import render
 from autominds.stations.base import RunContext
 from autominds.workspace.detect import Commands, detect_commands, is_greenfield
 from autominds.workspace.repomap import SKIP_DIRS, RepoMap, build_repo_map
-from autominds.workspace.testparse import TestResult, clear_reports, parse_test_output
+from autominds.workspace.testparse import (
+    TestResult,
+    clear_reports,
+    parse_test_output,
+    safe_report_glob,
+)
 
 AGENT = "scout"
 README_CHARS = 4000
@@ -63,10 +69,22 @@ def _manifests(repo: Path) -> str:
     return "\n\n".join(parts) or "(none)"
 
 
-def _ask_commands(ctx: RunContext, readme: str, tree: str) -> Commands:
+def _ask_commands(ctx: RunContext, detected: Commands, readme: str, tree: str) -> Commands:
     prompt = render("scout_commands", readme=readme, manifests=_manifests(ctx.workdir), tree=tree)
-    return ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],
-                        schema=Commands)
+    try:
+        commands = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],
+                                schema=Commands)
+    except (LLMOutputError, ValueError) as exc:  # FakeLLM and bad schemas raise ValueError
+        ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
+                     "could not obtain commands from the model; continuing without tests",
+                     error=str(exc))
+        return detected
+    if commands.test_report and safe_report_glob(commands.test_report) is None:
+        ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT,
+                     "rejected unsafe test_report glob from the model",
+                     test_report=commands.test_report)
+        commands.test_report = None
+    return commands
 
 
 def run_scout(ctx: RunContext, repo_url: str | None) -> ScoutResult:
@@ -80,7 +98,7 @@ def run_scout(ctx: RunContext, repo_url: str | None) -> ScoutResult:
     ctx.agent(AGENT, "working", "detecting commands")
     commands = detect_commands(ctx.workdir)
     if commands.test is None and not greenfield:
-        commands = _ask_commands(ctx, readme, tree)
+        commands = _ask_commands(ctx, commands, readme, tree)
 
     baseline: TestResult | None = None
     if not greenfield:

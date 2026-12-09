@@ -1,11 +1,13 @@
 """Cheap symbol map of a repo: regex symbols per language, no parsing, no model calls."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 from pydantic import BaseModel
 
+MAX_FILE_BYTES = 512_000
 SKIP_DIRS = {".git", "node_modules", ".venv", "dist", "build", "target", ".autominds"}
 
 _LANG = {".py": "py", ".js": "js", ".jsx": "js", ".mjs": "js", ".ts": "ts", ".tsx": "ts",
@@ -70,17 +72,28 @@ def _symbols(lang: str, text: str) -> list[str]:
     return list(found)
 
 
+def _source_files(repo: Path) -> list[Path]:
+    found: list[Path] = []
+    for root, dirnames, filenames in os.walk(repo):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        found += [Path(root) / n for n in filenames if Path(n).suffix in _LANG]
+    return sorted(found)
+
+
 def build_repo_map(repo: Path, max_files: int = 400) -> RepoMap:
+    """Files over MAX_FILE_BYTES are listed with no symbols and lines=0; unreadable files are skipped."""
     repo = Path(repo)
-    paths = sorted(
-        p for p in repo.rglob("*")
-        if p.suffix in _LANG and p.is_file()
-        and not SKIP_DIRS.intersection(p.relative_to(repo).parts[:-1])
-    )
     entries = []
-    for p in paths[:max_files]:
-        text = p.read_text(errors="replace")
+    for p in _source_files(repo)[:max_files]:
         lang = _LANG[p.suffix]
-        entries.append(FileEntry(path=p.relative_to(repo).as_posix(), lang=lang,
-                                 lines=len(text.splitlines()), symbols=_symbols(lang, text)))
+        rel = p.relative_to(repo).as_posix()
+        try:
+            if p.stat().st_size > MAX_FILE_BYTES:
+                entries.append(FileEntry(path=rel, lang=lang, lines=0, symbols=[]))
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        entries.append(FileEntry(path=rel, lang=lang, lines=len(text.splitlines()),
+                                 symbols=_symbols(lang, text)))
     return RepoMap(files=entries)

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from autominds.events import EventType
 from autominds.prompts import PROMPTS_DIR, render
 from autominds.stations.base import RunContext
 
@@ -56,7 +57,13 @@ def run_standards(ctx: RunContext, docs: list[Path]) -> StandardsResult:
         checklist = (PROMPTS_DIR / "default_standards.md").read_text(encoding="utf-8")
         skills: list[SkillDoc] = []
     else:
-        texts = [(p, _read_doc(p)) for p in docs]
+        texts = []
+        for p in docs:
+            try:
+                texts.append((p, _read_doc(p)))
+            except Exception as exc:  # noqa: BLE001 - one bad doc must not stop the station
+                ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
+                             f"could not read {p.name}; skipped", doc=p.name, error=str(exc))
         skills = [SkillDoc(topic=_topic(p, t), title=p.stem, path=str(p)) for p, t in texts]
         digest = hashlib.sha256("\n\x00".join(t for _, t in texts).encode()).hexdigest()
         cache = ctx.cfg.factory.data_dir / "standards-cache" / f"{digest}.md"

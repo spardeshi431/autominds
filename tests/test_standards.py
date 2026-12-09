@@ -37,3 +37,17 @@ def test_standards_default_without_docs(ctx_factory):
     assert res.checklist == (PROMPTS_DIR / "default_standards.md").read_text()
     assert res.skills == []
     assert ctx.llm.calls == []
+
+
+def test_standards_skips_unreadable_pdf(ctx_factory, tmp_path):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"\x00\x01not a pdf\xff" * 20)
+    good = tmp_path / "rules.md"
+    good.write_text("# Rules\nBe nice.\n")
+    ctx = ctx_factory({"standards": ["1. Be nice."]})
+    res = run_standards(ctx, [bad, good])
+    assert res.checklist == "1. Be nice."
+    assert [s.title for s in res.skills] == ["rules"]
+    errs = ctx.db.query("SELECT actor, payload_json FROM events WHERE type='error'")
+    assert len(errs) == 1 and errs[0]["actor"] == "standards"
+    assert "bad.pdf" in errs[0]["payload_json"]

@@ -36,3 +36,14 @@ def test_repomap_multi_language_and_skips(tmp_path):
 def test_render_respects_budget():
     out = build_repo_map(PYREPO).render(budget_chars=40)
     assert len(out) <= 40
+
+
+def test_repomap_survives_big_and_broken_files(tmp_path):
+    (tmp_path / "big.js").write_text("function huge() {}\n" + "// x\n" * 120_000)
+    (tmp_path / "broken.py").symlink_to(tmp_path / "missing.py")
+    (tmp_path / "ok.py").write_text("def fine(): pass\n")
+    rm = build_repo_map(tmp_path)
+    by = {f.path: f for f in rm.files}
+    assert by["big.js"].symbols == [] and by["big.js"].lines == 0
+    assert "broken.py" not in by
+    assert by["ok.py"].symbols == ["fine"]

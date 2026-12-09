@@ -79,3 +79,27 @@ def test_scout_install_failure_emits_error_and_continues(ctx_factory, monkeypatc
     assert res.baseline.passed == 2
     err = ctx.db.one("SELECT actor FROM events WHERE type='error'")
     assert err["actor"] == "scout"
+
+
+def test_scout_survives_invalid_commands_json(ctx_factory, tmp_path):
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "main.sh").write_text("echo hi\n")
+    url = make_git_repo(src, tmp_path / "rawrepo")
+    ctx = ctx_factory({"scout": ["not json at all", "summary"]})
+    res = run_scout(ctx, url)
+    assert res.baseline is None
+    assert res.commands.test is None
+    assert ctx.db.one("SELECT 1 FROM events WHERE type='error' AND actor='scout'")
+
+
+def test_scout_rejects_unsafe_test_report(ctx_factory, tmp_path):
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "main.sh").write_text("echo hi\n")
+    url = make_git_repo(src, tmp_path / "rawrepo")
+    cmds = Commands(stack="shell", test="true", test_report="/etc/*")
+    ctx = ctx_factory({"scout": [cmds, "summary"]})
+    res = run_scout(ctx, url)
+    assert res.commands.test_report is None
+    assert ctx.db.one("SELECT 1 FROM events WHERE type='decision' AND actor='scout'")

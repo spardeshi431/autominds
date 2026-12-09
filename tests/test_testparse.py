@@ -103,3 +103,16 @@ def test_ansi_stripped():
     out = "\x1b[32m  3 passing\x1b[0m (5ms)\n\x1b[31m  1 failing\x1b[0m\n"
     r = parse_test_output(out, 1)
     assert (r.passed, r.failed, r.parsed_from) == (3, 1, "mocha")
+
+
+def test_clear_reports_ignores_unsafe_globs(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "x"
+    outside.mkdir()
+    (outside / "keep.xml").write_text("<x/>")
+    clear_reports(repo, "/etc/*")
+    clear_reports(repo, "../x/*")
+    assert (outside / "keep.xml").exists()
+    res = parse_test_output("", 0, repo, "../x/*.xml")
+    assert res.parsed_from == "exit_code"

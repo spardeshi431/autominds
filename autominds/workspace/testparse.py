@@ -33,8 +33,18 @@ def _result(passed, failed, errors, skipped, failing, source, exit_code) -> Test
     )
 
 
+def safe_report_glob(report_glob: str | None) -> str | None:
+    """The glob if it stays inside the repo; None for absolute or `..` globs."""
+    if not report_glob:
+        return None
+    if Path(report_glob).is_absolute() or ".." in Path(report_glob).parts:
+        return None
+    return report_glob
+
+
 def clear_reports(repo: Path, report_glob: str | None) -> None:
     """Delete report files matching the glob so stale reports are never counted."""
+    report_glob = safe_report_glob(report_glob)
     if not report_glob:
         return
     for f in repo.glob(report_glob):
@@ -152,6 +162,7 @@ def parse_test_output(
     output: str, exit_code: int, repo: Path | None = None, report_glob: str | None = None
 ) -> TestResult:
     output = _ANSI.sub("", output)
+    report_glob = safe_report_glob(report_glob)
     if repo is not None and report_glob:
         res = _junit(repo, report_glob, exit_code)
         if res:

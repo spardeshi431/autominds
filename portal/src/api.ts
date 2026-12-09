@@ -1,0 +1,86 @@
+import type {
+  AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
+  LlmCallSummary, ModelsResponse, ModelTestResult, ProbeResult, Question, RunCreated, RunDetail,
+  RunSummary, StatusPost, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+} from "./types";
+
+export class ApiError extends Error {
+  constructor(public status: number, public detail: string) {
+    super(`${status}: ${detail}`);
+    this.name = "ApiError";
+  }
+}
+
+async function failure(res: Response): Promise<ApiError> {
+  let detail = res.statusText;
+  try {
+    const body = await res.text();
+    try {
+      const parsed = JSON.parse(body);
+      const d = parsed?.detail;
+      detail = typeof d === "string" ? d : d !== undefined ? JSON.stringify(d) : body || detail;
+    } catch {
+      detail = body || detail;
+    }
+  } catch {
+    /* keep statusText */
+  }
+  return new ApiError(res.status, detail);
+}
+
+async function send(path: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(path, init);
+  if (!res.ok) throw await failure(res);
+  return res;
+}
+
+export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await send(path, init);
+  if (res.status === 204) return undefined as T;
+  const type = res.headers.get("content-type") ?? "";
+  return (type.includes("json") ? res.json() : res.text()) as Promise<T>;
+}
+
+function qs(params: object): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) sp.set(k, String(v));
+  const s = sp.toString();
+  return s ? `?${s}` : "";
+}
+
+const enc = encodeURIComponent;
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const getRuns = () => http<RunSummary[]>("/api/runs");
+export const getRun = (id: string) => http<RunDetail>(`/api/runs/${enc(id)}`);
+// Multipart: the browser sets Content-Type with the boundary, so it is deliberately not set here.
+export const createRun = (form: FormData) => http<RunCreated>("/api/runs", { method: "POST", body: form });
+export const getEvents = (id: string, q: EventQuery = {}) =>
+  http<Event[]>(`/api/runs/${enc(id)}/events${qs(q)}`);
+export const getAgents = (id: string) => http<AgentCard[]>(`/api/runs/${enc(id)}/agents`);
+export const getTimeline = (id: string) => http<TimelineItem[]>(`/api/runs/${enc(id)}/timeline`);
+export const getUsage = (id: string, group: UsageGroup = "agent") =>
+  http<UsageRow[]>(`/api/runs/${enc(id)}/usage${qs({ group })}`);
+export const getLlmCalls = (id: string, q: LlmCallQuery = {}) =>
+  http<LlmCallSummary[]>(`/api/runs/${enc(id)}/llm-calls${qs(q)}`);
+export const getLlmCall = (callId: number) => http<LlmCallDetail>(`/api/llm-calls/${callId}`);
+export const getArtifact = (id: string, name: string) =>
+  http<string>(`/api/runs/${enc(id)}/artifacts/${enc(name)}`);
+export const getStatusPosts = (id: string) => http<StatusPost[]>(`/api/runs/${enc(id)}/status-posts`);
+export const getQuestions = (id: string) => http<Question[]>(`/api/runs/${enc(id)}/questions`);
+export const answerQuestion = (qid: number, answer: string) =>
+  http<void>(`/api/questions/${qid}/answer`, json("POST", { answer }));
+export const postChangeRequest = (id: string, text: string) =>
+  http<ChangeRequestCreated>(`/api/runs/${enc(id)}/change-requests`, json("POST", { text }));
+export const control = (id: string, action: ControlAction) =>
+  http<void>(`/api/runs/${enc(id)}/${action}`, { method: "POST" });
+export const getModels = () => http<ModelsResponse>("/api/models");
+export const testModel = (key: string) =>
+  http<ModelTestResult>(`/api/models/${enc(key)}/test`, { method: "POST" });
+export const getProbe = () => http<ProbeResult[]>("/api/probe/latest");
+export const runProbe = () => http<void>("/api/probe", { method: "POST" });
+export const getBench = () => http<BenchResult[]>("/api/bench");

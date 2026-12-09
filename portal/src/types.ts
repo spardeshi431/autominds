@@ -1,0 +1,259 @@
+// Mirrors autominds/api/schemas.py (and autominds/metrics.py RunMetrics). Keep names identical.
+
+export interface RunMetrics {
+  tasks_total: number;
+  tasks_done: number;
+  tasks_blocked: number;
+  current_task_index: number;
+  current_task_title: string;
+  percent_complete: number;
+  station: string;
+  phase: string;
+  stuck_on: string;
+  tests_passing: number;
+  tests_failing: number;
+  tests_total: number;
+  tests_written: number;
+  commits: number;
+  push_failing: boolean;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  human_inputs: number;
+  external_inputs: number;
+  elapsed_s: number;
+}
+
+export interface RunSummary {
+  id: string;
+  created_at: string | null;
+  status: string | null;
+  repo_url: string | null;
+  problem_title: string;
+  percent_complete: number;
+  cost_usd: number;
+  tokens: number;
+  duration_s: number;
+}
+
+export interface RunRow {
+  id: string;
+  created_at: string | null;
+  status: string | null;
+  repo_url: string | null;
+  target_branch: string | null;
+  problem: string | null;
+  current_station: string | null;
+  freeze_at: string | null;
+  checkpoint_at: string | null;
+  human_inputs: number;
+  external_inputs: number;
+  push_failing: number;
+  error: string | null;
+}
+
+export interface Station {
+  id: number;
+  name: string;
+  task_id: number | null;
+  status: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  detail: string | null;
+}
+
+export interface Task {
+  id: number;
+  title: string | null;
+  kind: string | null;
+  goal: string | null;
+  status: string | null;
+  attempts: number;
+  review_rounds: number;
+  model_key: string | null;
+  branch: string | null;
+  blocked_reason: string | null;
+  merged_sha: string | null;
+}
+
+export interface Artifact {
+  name: string;
+  kind: string | null;
+  updated_at: string | null;
+}
+
+export interface RunDetail {
+  run: RunRow;
+  metrics: RunMetrics;
+  stations: Station[];
+  tasks: Task[];
+  artifacts: Artifact[];
+}
+
+export interface Event {
+  id: number;
+  ts: string;
+  type: string;
+  actor: string | null;
+  summary: string | null;
+  task_id: number | null;
+  payload: Record<string, unknown>;
+}
+
+export interface AgentCard {
+  agent: string;
+  status: string | null;
+  task_id: number | null;
+  step: string | null;
+  model_key: string | null;
+  updated_at: string | null;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  avg_latency_ms: number;
+  time_spent_s: number;
+}
+
+export interface TimelineItem {
+  name: string;
+  agent: string;
+  task_id: number | null;
+  start: string | null;
+  end: string | null;
+  status: string | null;
+}
+
+export interface UsageRow {
+  key: string;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+}
+
+export interface LlmCallSummary {
+  id: number;
+  agent: string | null;
+  task_id: number | null;
+  model_key: string | null;
+  provider: string | null;
+  ts_start: string | null;
+  latency_ms: number | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  tokens_estimated: number | null;
+  cost_usd: number | null;
+  provider_cost_usd: number | null;
+  status: string | null;
+  error: string | null;
+  stream: number | null;
+}
+
+export interface LlmCallDetail extends LlmCallSummary {
+  run_id: string | null;
+  request: unknown;
+  response: unknown;
+}
+
+export interface StatusPost {
+  id: number;
+  ts: string | null;
+  url: string | null;
+  payload: unknown;
+  http_status: number | null;
+  error: string | null;
+}
+
+export interface Question {
+  id: number;
+  asked_by: string | null;
+  question: string;
+  options: string[];
+  default_answer: string | null;
+  status: string;
+  answer: string | null;
+  asked_at: string | null;
+  deadline: string | null;
+  answered_at: string | null;
+}
+
+export interface AnswerBody {
+  answer: string;
+}
+
+export interface ChangeRequestBody {
+  text: string;
+}
+
+export interface RunCreated {
+  run_id: string;
+}
+
+export interface ChangeRequestCreated {
+  id: number;
+}
+
+export interface ModelInfo {
+  key: string;
+  provider: string;
+  model_id: string;
+  family: string;
+  open_weight: boolean;
+  allowed: boolean;
+  price_in_per_m: number;
+  price_out_per_m: number;
+  roles: string[];
+}
+
+export interface ModelsResponse {
+  models: ModelInfo[];
+  roles: Record<string, string[]>;
+}
+
+export interface ModelTestResult {
+  ok: boolean;
+  latency_ms: number;
+  tokens: number;
+  error: string | null;
+}
+
+export interface ProbeResult {
+  id: number;
+  model_key: string | null;
+  check_name: string | null;
+  score: number | null;
+  latency_ms: number | null;
+  tokens: number | null;
+  ts: string | null;
+}
+
+export interface BenchResult {
+  id: number;
+  problem: string | null;
+  profile: string | null;
+  run_id: string | null;
+  hidden_passed: number | null;
+  hidden_total: number | null;
+  tokens: number | null;
+  cost_usd: number | null;
+  duration_s: number | null;
+  ts: string | null;
+}
+
+export type ControlAction = "pause" | "resume" | "abort";
+export type UsageGroup = "agent" | "model" | "task";
+
+export interface EventQuery {
+  after?: number;
+  type?: string;
+  agent?: string;
+  task?: number;
+  limit?: number;
+}
+
+export interface LlmCallQuery {
+  agent?: string;
+  model?: string;
+  task?: number;
+}

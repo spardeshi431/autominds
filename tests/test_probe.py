@@ -128,3 +128,62 @@ def test_run_probe_records_rows_survives_failures_and_writes_suggestions(db, tmp
     doc = tmp_path / "models.suggested.yaml"
     assert out[0]["run_id"] in doc.read_text().splitlines()[0]
     assert set(yaml.safe_load(doc.read_text())) == {"roles"}
+
+
+def _fix_reply(body: str) -> str:
+    return f"```python\n{body}\n```"
+
+
+def _bugfix_llm(db, models, tmp_path, reply):
+    from autominds.llm import LLM
+    gw = StubGateway(db, models, {"qwen-a": _fix_reply(reply)})
+    return LLM(gw, "probe-x/qwen-a/bugfix", models)
+
+
+def test_bugfix_subprocess_env_has_no_api_keys_and_is_audited(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-secret")
+    models = ModelsConfig(**CFG)
+    reply = ("import os\n"
+             "def add(a, b):\n"
+             "    if any(k.endswith('_API_KEY') for k in os.environ):\n"
+             "        raise RuntimeError('secret visible')\n"
+             "    return a + b")
+    assert bugfix(_bugfix_llm(db, models, tmp_path, reply), "qwen-a") == 1.0
+    rows = db.query("SELECT * FROM tool_commands WHERE agent='probe'")
+    assert len(rows) == 1 and rows[0]["run_id"] == "probe-x" and rows[0]["exit_code"] == 0
+
+
+def test_bugfix_timeout_scores_zero_and_kills_process_group(db, tmp_path, monkeypatch):
+    import subprocess
+    import time
+    from autominds.probe import checks
+    monkeypatch.setattr(checks, "PYTEST_TIMEOUT_S", 2)
+    models = ModelsConfig(**CFG)
+    reply = "import time\ntime.sleep(300)  # probe-sleeper\ndef add(a, b):\n    return a + b"
+    t0 = time.monotonic()
+    assert bugfix(_bugfix_llm(db, models, tmp_path, reply), "qwen-a") == 0.0
+    assert time.monotonic() - t0 < 30
+    row = db.one("SELECT * FROM tool_commands WHERE agent='probe'")
+    assert row["timed_out"] == 1
+    for _ in range(50):  # SIGKILL delivery is asynchronous
+        if subprocess.run(["pgrep", "-f", "pytest -q -p no:cacheprovider"], capture_output=True).returncode == 1:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("probe pytest process survived the timeout")
+
+
+def test_fallback_served_by_other_model_scores_zero_with_error(db, tmp_path):
+    models = ModelsConfig(**CFG)
+
+    class FallbackGateway(StubGateway):
+        def chat(self, run_id, agent, task_id, body):
+            self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key="qwen-a", status="error",
+                           latency_ms=5, prompt_tokens=0, completion_tokens=0, ts_start=now_iso())
+            self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key="glm", status="ok",
+                           latency_ms=7, prompt_tokens=1, completion_tokens=1, ts_start=now_iso())
+            return {"choices": [{"message": {"content": "thread-safe cache ttl lock evict"}}]}
+
+    out = run_probe(FallbackGateway(db, models, {}), models, ["qwen-a"], config_dir=tmp_path)
+    r = next(r for r in out if r["check_name"] == "summarize")
+    assert r["score"] == 0.0 and "fallback" in r["error"]

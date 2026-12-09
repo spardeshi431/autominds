@@ -1,6 +1,7 @@
 """Run the checks per model, record probe_results, and suggest role ladders from the scores."""
 from __future__ import annotations
 
+import secrets
 from datetime import datetime
 from pathlib import Path
 
@@ -45,7 +46,7 @@ def _one(gateway, models: ModelsConfig, batch: str, key: str, check: ProbeCheck)
 def run_probe(gateway, models: ModelsConfig, keys: list[str] | None = None,
               config_dir: Path | None = None) -> list[dict]:
     keys = gateway.allowed_models() if keys is None else keys
-    batch = datetime.now().strftime("probe-%Y%m%d-%H%M%S")
+    batch = datetime.now().strftime("probe-%Y%m%d-%H%M%S-") + secrets.token_hex(2)
     results = [_one(gateway, models, batch, key, check) for key in keys for check in CHECKS]
     write_suggested(suggest_ladders(results, models), batch, config_dir)
     return results

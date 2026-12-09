@@ -5,11 +5,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from autominds.artifacts import Plan
+from autominds.db import now_iso
+from autominds.hands.base import _kill_group, child_env
 from autominds.llm import extract_json
 from autominds.stations.reviewer import Review
 
@@ -57,12 +60,33 @@ def bugfix(llm, model_key: str) -> float:
     with tempfile.TemporaryDirectory(prefix="probe-bugfix-") as tmp:
         (Path(tmp) / "solution.py").write_text(code)
         (Path(tmp) / "test_solution.py").write_text(_TEST_ADD)
-        try:
-            proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
-                                  cwd=tmp, capture_output=True, text=True, timeout=PYTEST_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            return 0.0
-    return 1.0 if proc.returncode == 0 else 0.0
+        code_, timed_out, tail, ms = _run_pytest(Path(tmp))
+    db = getattr(getattr(llm, "gateway", None), "db", None)
+    if db is not None:  # one audit row per run, like Shell.run
+        db.insert("tool_commands", run_id=str(llm.run_id).split("/")[0], agent="probe", task_id=None,
+                  ts=now_iso(), cmd="pytest -q (probe bugfix)", cwd=tmp, exit_code=code_,
+                  duration_ms=ms, timed_out=int(timed_out), output_tail=tail[-20_000:])
+    return 1.0 if code_ == 0 and not timed_out else 0.0
+
+
+def _run_pytest(tmp: Path) -> tuple[int, bool, str, int]:
+    """Model-written code: scrubbed env (no API keys), own process group, killed on timeout."""
+    env = child_env({"HOME": str(tmp), "PYTHONDONTWRITEBYTECODE": "1"})
+    start = time.monotonic()
+    proc = subprocess.Popen([sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                            cwd=tmp, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+    timed_out = False
+    try:
+        out, _ = proc.communicate(timeout=PYTEST_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_group(proc)
+        out, _ = proc.communicate()
+    finally:
+        _kill_group(proc)
+    code = 124 if timed_out else proc.returncode
+    return code, timed_out, (out or b"").decode("utf-8", errors="replace"), int((time.monotonic() - start) * 1000)
 
 
 REVIEW_DIFF = """--- a/report.py

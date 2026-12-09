@@ -1,0 +1,172 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { vi } from "vitest";
+import type { Event, RunDetail, RunMetrics } from "../types";
+
+vi.mock("../api", async (orig) => ({
+  ...(await orig<typeof import("../api")>()),
+  getRun: vi.fn(),
+  getQuestions: vi.fn(),
+  answerQuestion: vi.fn(),
+  postChangeRequest: vi.fn(),
+  control: vi.fn(),
+  getArtifact: vi.fn(),
+}));
+vi.mock("../useRunStream", () => ({ useRunStream: vi.fn() }));
+
+import * as api from "../api";
+import { useRunStream } from "../useRunStream";
+import FactoryFloor from "./FactoryFloor";
+
+const metrics: RunMetrics = {
+  tasks_total: 7, tasks_done: 2, tasks_blocked: 0, current_task_index: 3,
+  current_task_title: "cleaning costs", percent_complete: 40, station: "gate", phase: "build",
+  stuck_on: "", tests_passing: 14, tests_failing: 2, tests_total: 16, tests_written: 20, commits: 5,
+  push_failing: false, tokens_in: 10000, tokens_out: 2300, cost_usd: 1.234, human_inputs: 1,
+  external_inputs: 0, elapsed_s: 3725,
+};
+const detail: RunDetail = {
+  run: {
+    id: "r1", created_at: null, status: "running", repo_url: null, target_branch: "main", problem: "p",
+    current_station: "gate", freeze_at: null, checkpoint_at: null, human_inputs: 1, external_inputs: 0,
+    push_failing: 0, error: null,
+  },
+  metrics,
+  stations: [],
+  tasks: [{ id: 1, title: "parse csv", kind: "feature", goal: null, status: "merged", attempts: 2,
+    review_rounds: 1, model_key: null, branch: null, blocked_reason: null, merged_sha: null }],
+  artifacts: [{ name: "spec.md", kind: "spec", updated_at: null }],
+};
+const ev = (id: number, type = "log"): Event => ({ id, ts: "2026-12-09T10:00:00Z", type, actor: "a",
+  summary: `event ${id}`, task_id: null, payload: {} });
+
+let client: QueryClient;
+const floorTree = (c: QueryClient) => (
+  <QueryClientProvider client={c}>
+    <MemoryRouter initialEntries={["/runs/r1"]}>
+      <Routes><Route path="/runs/:id" element={<FactoryFloor />} /></Routes>
+    </MemoryRouter>
+  </QueryClientProvider>
+);
+
+function renderFloor(stream: { events?: Event[]; metrics?: RunMetrics | null } = {}) {
+  vi.mocked(useRunStream).mockReturnValue({ events: stream.events ?? [], metrics: stream.metrics === undefined ? metrics : stream.metrics, connected: true });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(floorTree(client));
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(api.getRun).mockResolvedValue(detail);
+  vi.mocked(api.getQuestions).mockResolvedValue([]);
+  vi.mocked(api.getArtifact).mockResolvedValue("# Spec body");
+});
+
+test("shows '3 of 7 · cleaning costs' and '14 of 16 passing' from metrics", async () => {
+  renderFloor();
+  expect(await screen.findByText("3 of 7 · cleaning costs")).toBeInTheDocument();
+  expect(screen.getByText("14 of 16 passing")).toBeInTheDocument();
+  expect(screen.getByText("$1.23")).toBeInTheDocument();
+  expect(screen.getByText("12.3k")).toBeInTheDocument();
+  expect(screen.getByText("1:02:05")).toBeInTheDocument();
+});
+
+test("highlights current station", async () => {
+  renderFloor();
+  const chip = await screen.findByText("Gate", { selector: "li" });
+  expect(chip).toHaveAttribute("aria-current", "step");
+  expect(screen.getByText("Review", { selector: "li" })).not.toHaveAttribute("aria-current");
+});
+
+test("maps final_qa_recheck to the QA chip", async () => {
+  renderFloor({ metrics: { ...metrics, station: "final_qa_recheck" } });
+  expect(await screen.findByText("QA", { selector: "li" })).toHaveAttribute("aria-current", "step");
+});
+
+test("shows dashes while metrics are missing", async () => {
+  vi.mocked(api.getRun).mockReturnValue(new Promise(() => {}));
+  renderFloor({ metrics: null });
+  expect((await screen.findAllByText("—")).length).toBeGreaterThan(3);
+});
+
+test("renders tasks with attempts and review rounds", async () => {
+  renderFloor();
+  const row = (await screen.findByText("parse csv")).closest("li")!;
+  expect(within(row).getByText("merged")).toBeInTheDocument();
+  expect(within(row).getByText(/2 attempts/)).toBeInTheDocument();
+  expect(within(row).getByText(/1 review round/)).toBeInTheDocument();
+});
+
+test("question banner answers via api.answerQuestion", async () => {
+  vi.mocked(api.getQuestions).mockResolvedValue([
+    { id: 9, asked_by: "analyst", question: "Which database?", options: ["sqlite", "postgres"],
+      default_answer: "sqlite", status: "open", answer: null, asked_at: null,
+      deadline: new Date(Date.now() + 90_000).toISOString(), answered_at: null },
+  ]);
+  vi.mocked(api.answerQuestion).mockResolvedValue(undefined);
+  renderFloor();
+  expect(await screen.findByText("Which database?")).toBeInTheDocument();
+  expect(screen.getByText(/1:[23]\d left/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "postgres" }));
+  await waitFor(() => expect(api.answerQuestion).toHaveBeenCalledWith(9, "postgres"));
+  await userEvent.type(screen.getByLabelText("Your answer"), "mysql");
+  await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+  await waitFor(() => expect(api.answerQuestion).toHaveBeenCalledWith(9, "mysql"));
+});
+
+test("question banner reports an already closed question on 409", async () => {
+  vi.mocked(api.getQuestions).mockResolvedValue([
+    { id: 9, asked_by: null, question: "Q?", options: [], default_answer: null, status: "open",
+      answer: null, asked_at: null, deadline: null, answered_at: null },
+  ]);
+  vi.mocked(api.answerQuestion).mockRejectedValue(new api.ApiError(409, "closed"));
+  renderFloor();
+  await userEvent.type(await screen.findByLabelText("Your answer"), "x");
+  await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+  expect(await screen.findByText("question already closed")).toBeInTheDocument();
+});
+
+test("change request box posts text and clears", async () => {
+  vi.mocked(api.postChangeRequest).mockResolvedValue({ id: 1 });
+  renderFloor();
+  const box = await screen.findByLabelText("Change request");
+  await userEvent.type(box, "add a CSV export");
+  await userEvent.click(screen.getByRole("button", { name: "Submit change request" }));
+  await waitFor(() => expect(api.postChangeRequest).toHaveBeenCalledWith("r1", "add a CSV export"));
+  await waitFor(() => expect(box).toHaveValue(""));
+});
+
+test("abort needs an inline confirm", async () => {
+  vi.mocked(api.control).mockResolvedValue(undefined);
+  renderFloor();
+  await userEvent.click(await screen.findByRole("button", { name: "Abort" }));
+  expect(api.control).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Confirm abort" }));
+  await waitFor(() => expect(api.control).toHaveBeenCalledWith("r1", "abort"));
+  expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
+});
+
+test("artifact viewer shows the selected artifact", async () => {
+  renderFloor();
+  await userEvent.click(await screen.findByRole("tab", { name: "spec.md" }));
+  expect(await screen.findByText("# Spec body")).toBeInTheDocument();
+  expect(api.getArtifact).toHaveBeenCalledWith("r1", "spec.md");
+});
+
+test("live log shows the last 200 events", async () => {
+  renderFloor({ events: Array.from({ length: 250 }, (_, i) => ev(i + 1)) });
+  expect(await screen.findByText(/event 250$/)).toBeInTheDocument();
+  expect(screen.queryByText(/event 50$/)).toBeNull();
+  expect(screen.getByText(/event 51$/)).toBeInTheDocument();
+});
+
+test("refetches the run when a task.status event arrives", async () => {
+  const { rerender } = renderFloor({ events: [ev(1)] });
+  await screen.findByText("parse csv");
+  const before = vi.mocked(api.getRun).mock.calls.length;
+  vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), ev(2, "task.status")], metrics, connected: true });
+  rerender(floorTree(client));
+  await waitFor(() => expect(vi.mocked(api.getRun).mock.calls.length).toBeGreaterThan(before));
+});

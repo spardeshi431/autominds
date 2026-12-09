@@ -54,14 +54,16 @@ def seed(db: DB, runs_dir: Path) -> str:
         minute += 1.5
     for tid, title, _kind in TASKS:
         start = minute
-        ev(start, "station.enter", "system", f"enter develop (task {tid})", tid, station="develop")
+        ev(start, "station.enter", "system", f"enter developer (task {tid})", tid, station="developer")
         ev(start + 3, "gate.result", "gate", f"gate passed for task {tid}", tid,
            passed=True, tests_passed=4 + tid, tests_failed=0)
         ev(start + 4, "review.verdict", "reviewer", f"approved: {title}", tid, verdict="approve")
         ev(start + 4.5, "git.merge", "merger", f"merged task {tid}", tid, sha=f"abc{tid:04d}")
         ev(start + 5, "task.status", "system", f"task {tid} merged", tid, status="merged")
-        stations.append(("develop", tid, start, start + 3))
-        stations.append(("review", tid, start + 3, start + 4))
+        stations.append(("developer", tid, start, start + 2))  # the station names the orchestrator writes
+        stations.append(("gate", tid, start + 2, start + 3))
+        stations.append(("reviewer", tid, start + 3, start + 4))
+        stations.append(("merge", tid, start + 4, start + 4.5))
         minute += 6
     for i, name in enumerate(("spec.md", "plan.json", "report.md")):
         ev(minute + i * 0.1, "artifact.written", "system", f"artifact written: {name}", name=name)
@@ -76,8 +78,9 @@ def seed(db: DB, runs_dir: Path) -> str:
     for name, tid, a, b in stations:
         db.insert("stations", run_id=run_id, name=name, task_id=tid, status="done",
                   started_at=_ts(a), ended_at=_ts(b))
-    db.insert("stations", run_id=run_id, name="report", task_id=None, status="done",
-              started_at=_ts(minute), ended_at=_ts(minute + 1))
+    for name, a, b in (("final_qa", minute, minute + 1), ("report", minute + 1, minute + 2)):
+        db.insert("stations", run_id=run_id, name=name, task_id=None, status="done",
+                  started_at=_ts(a), ended_at=_ts(b))
 
     for tid, title, kind in TASKS:
         db.insert("tasks", run_id=run_id, id=tid, title=title, kind=kind, goal=f"Goal: {title}",

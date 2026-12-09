@@ -1,5 +1,8 @@
 import json
+import sys
 import threading
+import types
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -184,12 +187,6 @@ def test_status_posts_audit_models_bench_probe(client_seeded):
     assert client_seeded.post("/api/models/nope/test").status_code == 404
     assert client_seeded.get("/api/bench").json() == []
     assert client_seeded.get("/api/probe/latest").json() == []
-    client_seeded.db.insert("probe_results", model_key="qwen3-coder", check_name="json", score=1.0,
-                            latency_ms=5, tokens=3, ts="2026-12-12T00:00:01")
-    client_seeded.db.insert("probe_results", model_key="qwen3-coder", check_name="json", score=0.5,
-                            latency_ms=5, tokens=3, ts="2026-12-12T00:00:09")
-    assert [p["score"] for p in client_seeded.get("/api/probe/latest").json()] == [0.5]
-    assert client_seeded.post("/api/probe").status_code in (202, 501)
     assert "RunSummary" in client_seeded.get("/openapi.json").json()["components"]["schemas"]
 
 
@@ -249,3 +246,95 @@ def test_control_counts_as_human_intervention(client_with_fake_orchestrator):
     assert db.one("SELECT human_inputs AS n FROM runs WHERE id='r-1'")["n"] == 1
     assert c.post("/api/runs/nope/pause").status_code == 404
     assert c.post("/api/runs/r-1/explode").status_code == 422
+
+
+def test_agent_cards_union_and_station_mapped_time(client_seeded):
+    rid, db = client_seeded.run_id, client_seeded.db
+    db.insert("llm_calls", run_id=rid, agent="ghost", task_id=None, model_key="qwen3-coder",
+              prompt_tokens=7, completion_tokens=3, latency_ms=10, cost_usd=0.0, status="ok")
+    now = datetime.now(timezone.utc)
+    db.insert("stations", run_id=rid, name="final_qa_recheck", status="running",
+              started_at=(now - timedelta(seconds=30)).isoformat())
+    cards = {c["agent"]: c for c in client_seeded.get(f"/api/runs/{rid}/agents").json()}
+    ghost = cards["ghost"]
+    assert (ghost["status"], ghost["task_id"], ghost["step"], ghost["model_key"]) == ("idle", None, None, None)
+    assert ghost["tokens_in"] == 7
+    assert sum(c["tokens_in"] for c in cards.values()) == db.one("SELECT SUM(prompt_tokens) AS n FROM llm_calls")["n"]
+    assert cards["developer"]["time_spent_s"] > 0
+    assert cards["qa"]["time_spent_s"] >= 90  # closed final_qa (60s) + running final_qa_recheck (~30s)
+    assert cards["reviewer"]["time_spent_s"] > 0
+
+
+def test_duration_only_grows_while_running(client_seeded):
+    rid, db = client_seeded.run_id, client_seeded.db
+    db.update("runs", {"id": rid}, created_at="2026-12-12T09:00:00+00:00", status="paused")
+    last = db.one("SELECT ts FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", (rid,))["ts"]
+    want = (datetime.fromisoformat(last) - datetime(2026, 12, 12, 9, tzinfo=timezone.utc)).total_seconds()
+    assert client_seeded.get("/api/runs").json()[0]["duration_s"] == want
+    db.update("runs", {"id": rid}, status="running",
+              created_at=(datetime.now(timezone.utc) - timedelta(hours=2)).isoformat())
+    assert client_seeded.get("/api/runs").json()[0]["duration_s"] >= 7200
+
+
+def test_stream_heartbeat(client_seeded, monkeypatch):
+    from autominds.api import routes
+    monkeypatch.setattr(routes, "HEARTBEAT_EVERY_S", 0.1)
+    monkeypatch.setattr(routes, "STREAM_POLL_S", 0.05)
+    monkeypatch.setattr(routes, "METRICS_EVERY_S", 0.5)
+    last = client_seeded.db.one("SELECT MAX(id) AS m FROM events")["m"]
+    with client_seeded.stream("GET", f"/api/runs/{client_seeded.run_id}/stream",
+                              params={"after": last, "timeout_s": 0.6}) as r:
+        body = r.read().decode()
+    assert body.count(": heartbeat") >= 2
+
+
+def _fake_probe(monkeypatch, fn):
+    mod = types.ModuleType("autominds.probe")
+    mod.run_probe = fn
+    monkeypatch.setitem(sys.modules, "autominds.probe", mod)
+
+
+def test_probe_latest_is_the_newest_batch(client_seeded):
+    db = client_seeded.db
+    for rid, score in (("probe-1", 1.0), ("probe-1", 0.9), ("probe-2", 0.5), ("probe-2", 0.4)):
+        db.insert("probe_results", run_id=rid, model_key="m", check_name="c", score=score,
+                  latency_ms=1, tokens=1, ts="2026-12-12T00:00:00")
+    assert [p["score"] for p in client_seeded.get("/api/probe/latest").json()] == [0.5, 0.4]
+
+
+def test_probe_absent_is_501(client_seeded, monkeypatch):
+    monkeypatch.setitem(sys.modules, "autominds.probe", None)  # import raises ModuleNotFoundError
+    r = client_seeded.post("/api/probe")
+    assert r.status_code == 501 and r.json() == {"detail": "probe not available"}
+
+
+def test_probe_runs_once_at_a_time_and_reports_errors(client_seeded, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def run_probe(gateway, models, keys=None):
+        calls.append((gateway, models))
+        started.set()
+        release.wait(5)
+        raise RuntimeError("probe blew up")
+
+    _fake_probe(monkeypatch, run_probe)
+    assert client_seeded.post("/api/probe").status_code == 202
+    assert started.wait(5)
+    assert client_seeded.post("/api/probe").status_code == 409
+    release.set()
+    for _ in range(100):
+        ev = client_seeded.db.one("SELECT summary FROM events WHERE run_id='probe' AND type='error'")
+        if ev:
+            break
+        threading.Event().wait(0.05)
+    assert ev and "probe blew up" in ev["summary"]
+    assert calls[0][0] is client_seeded.app_.state.gateway
+    assert calls[0][1] is client_seeded.app_.state.cfg.models
+    for _ in range(100):  # the lock is released after the failure
+        if client_seeded.post("/api/probe").status_code == 202:
+            break
+        threading.Event().wait(0.05)
+    else:
+        pytest.fail("probe lock never released")
+    release.set()

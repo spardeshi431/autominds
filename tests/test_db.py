@@ -55,3 +55,20 @@ def test_migrate_adds_spec_version_to_old_change_requests(tmp_path):
     row = d.one("SELECT text, spec_version FROM change_requests")
     d.close()
     assert row == {"text": "kept", "spec_version": None}
+
+
+def test_migrate_adds_run_id_to_old_probe_results(tmp_path):
+    import sqlite3
+
+    from autominds.db import DB
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE probe_results(id INTEGER PRIMARY KEY, model_key TEXT, check_name TEXT, "
+                 "score REAL, latency_ms INT, tokens INT, ts TEXT)")
+    conn.commit()
+    conn.close()
+    d = DB(path)
+    d.migrate()
+    d.migrate()
+    assert "run_id" in {r["name"] for r in d.query("PRAGMA table_info(probe_results)")}
+    d.close()

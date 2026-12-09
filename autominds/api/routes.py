@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from autominds.api import schemas as S
 from autominds.db import DB
+from autominds.events import EventType
 from autominds.human import record_human_intervention
 from autominds.intake import submit_change_request
 from autominds.metrics import compute_metrics
@@ -27,8 +28,7 @@ api_router = APIRouter(prefix="/api")
 
 TITLE_MAX = 80
 EVENT_LIMIT_MAX = 2000
-STREAM_POLL_S, METRICS_EVERY_S, HEARTBEAT_EVERY_S = 1.0, 2.0, 15.0
-FINISHED = ("done", "failed", "aborted")
+STREAM_POLL_S, METRICS_EVERY_S, HEARTBEAT_EVERY_S = 1.0, 2.0, 15.0  # tests monkeypatch these
 
 
 def _db(request: Request) -> DB:
@@ -89,7 +89,7 @@ def _summary(db: DB, run: dict) -> S.RunSummary:
                     "WHERE run_id=?", (run["id"],))["n"]
     created = _parse(run["created_at"])
     end = datetime.now(timezone.utc)
-    if run["status"] in FINISHED:
+    if run["status"] != "running":
         last = db.one("SELECT ts FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", (run["id"],))
         end = _parse(last["ts"]) if last else None
         end = end or created
@@ -203,7 +203,7 @@ async def stream(run_id: str, request: Request, after: int | None = None,
 
     async def gen():
         cursor, started = after, time.monotonic()
-        last_metrics = last_beat = float("-inf")
+        last_metrics, last_beat = float("-inf"), time.monotonic()
         while True:
             now = time.monotonic()
             if timeout_s is not None and now - started >= timeout_s:
@@ -213,12 +213,10 @@ async def stream(run_id: str, request: Request, after: int | None = None,
             for ev in await run_in_threadpool(_events_after, db, run_id, cursor):
                 cursor = ev.id
                 yield _frame("event", ev.model_dump_json(), ev.id)
-                last_beat = now
             if now - last_metrics >= METRICS_EVERY_S:
                 last_metrics = now
                 m = await run_in_threadpool(compute_metrics, db, run_id)
                 yield _frame("metrics", m.model_dump_json())
-                last_beat = now
             if now - last_beat >= HEARTBEAT_EVERY_S:
                 last_beat = now
                 yield ": heartbeat\n\n"
@@ -238,20 +236,22 @@ def agents(run_id: str, request: Request):
         "SELECT agent, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS tin, "
         "COALESCE(SUM(completion_tokens),0) AS tout, COALESCE(SUM(cost_usd),0) AS cost, "
         "COALESCE(AVG(latency_ms),0) AS lat FROM llm_calls WHERE run_id=? GROUP BY agent", (run_id,))}
-    spent: dict[str, float] = {}
+    now, spent = datetime.now(timezone.utc), {}
     for st in db.query("SELECT name, started_at, ended_at FROM stations WHERE run_id=?", (run_id,)):
-        a, b = _parse(st["started_at"]), _parse(st["ended_at"])
-        if a and b:
-            spent[st["name"]] = spent.get(st["name"], 0.0) + max(0.0, (b - a).total_seconds())
+        a, b = _parse(st["started_at"]), _parse(st["ended_at"]) or now  # a running station counts up to now
+        if a:
+            agent = STATION_AGENT.get(st["name"], st["name"])
+            spent[agent] = spent.get(agent, 0.0) + max(0.0, (b - a).total_seconds())
+    states = {r["agent"]: r for r in db.query("SELECT * FROM agent_state WHERE run_id=?", (run_id,))}
     cards = []
-    for row in db.query("SELECT * FROM agent_state WHERE run_id=? ORDER BY agent", (run_id,)):
-        u = usage.get(row["agent"], {})
+    for name in sorted(set(states) | {a for a in usage if a is not None}):
+        row, u = states.get(name, {}), usage.get(name, {})
         cards.append(S.AgentCard(
-            agent=row["agent"], status=row["status"], task_id=row["task_id"], step=row["step"],
-            model_key=row["model_key"], updated_at=row["updated_at"], calls=u.get("calls", 0),
-            tokens_in=u.get("tin", 0), tokens_out=u.get("tout", 0),
+            agent=name, status=row.get("status") or "idle", task_id=row.get("task_id"),
+            step=row.get("step"), model_key=row.get("model_key"), updated_at=row.get("updated_at"),
+            calls=u.get("calls", 0), tokens_in=u.get("tin", 0), tokens_out=u.get("tout", 0),
             cost_usd=round(u.get("cost", 0.0), 6), avg_latency_ms=u.get("lat", 0.0),
-            time_spent_s=spent.get(row["agent"], 0.0)))
+            time_spent_s=spent.get(name, 0.0)))
     return cards
 
 
@@ -412,8 +412,12 @@ async def model_test(key: str, request: Request):
 
 @api_router.get("/probe/latest", response_model=list[S.ProbeResult])
 def probe_latest(request: Request):
-    return _db(request).query("SELECT * FROM probe_results WHERE ts=(SELECT MAX(ts) FROM probe_results) "
-                              "ORDER BY id")
+    return _db(request).query(
+        "SELECT * FROM probe_results WHERE run_id=(SELECT run_id FROM probe_results "
+        "ORDER BY id DESC LIMIT 1) ORDER BY id")
+
+
+_probe_lock = threading.Lock()  # held for the whole life of a running probe
 
 
 @api_router.post("/probe", status_code=202)
@@ -424,8 +428,19 @@ def probe(request: Request):
         if e.name != "autominds.probe":
             raise
         return JSONResponse({"detail": "probe not available"}, status_code=501)
-    threading.Thread(target=run_probe, args=(request.app.state,), name="autominds-probe",
-                     daemon=True).start()
+    if not _probe_lock.acquire(blocking=False):
+        raise HTTPException(409, "a probe is already running")
+    state = request.app.state
+
+    def work() -> None:
+        try:
+            run_probe(state.gateway, state.cfg.models)
+        except Exception as e:  # noqa: BLE001 - reported on the audit log, never lost
+            state.bus.emit("probe", EventType.ERROR, "probe", f"probe failed: {e}", error=str(e))
+        finally:
+            _probe_lock.release()
+
+    threading.Thread(target=work, name="autominds-probe", daemon=True).start()
     return Response(status_code=202)
 
 

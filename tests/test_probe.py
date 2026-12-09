@@ -8,6 +8,7 @@ from autominds.db import now_iso
 from autominds.probe import run_probe, suggest_ladders
 from autominds.probe.checks import REVIEW_DIFF, bugfix, json_plan, review_catch, summarize
 from tests.fakes import FakeLLM
+from tests.orch_helpers import orch_env  # noqa: F401
 
 PLAN = {"version": 1, "tasks": [{
     "id": 1, "title": "t", "kind": "feature", "goal": "g", "acceptance": ["a"], "contract_items": [],
@@ -187,3 +188,26 @@ def test_fallback_served_by_other_model_scores_zero_with_error(db, tmp_path):
     out = run_probe(FallbackGateway(db, models, {}), models, ["qwen-a"], config_dir=tmp_path)
     r = next(r for r in out if r["check_name"] == "summarize")
     assert r["score"] == 0.0 and "fallback" in r["error"]
+
+
+def test_suggestions_cover_every_station_role_and_keep_probe():
+    """A2-I9: a suggestion copied into models.yaml must not empty a station's ladder."""
+    models = ModelsConfig(**{**CFG, "roles": {"probe": ["glm", "qwen-a", "qwen-b"]}})
+    res = rows(**{"qwen-a": ({"bugfix": 1, "json_plan": 1, "review_catch": 1, "summarize": 0.2}, 9),
+                  "glm": ({"bugfix": 0, "json_plan": 0, "review_catch": 0.5, "summarize": 1}, 1)})
+    out = suggest_ladders(res, models)
+    assert set(out) >= {"scout", "standards", "analyst", "planner", "developer", "reviewer",
+                        "qa", "reporter", "probe"}
+    assert out["standards"] == out["scout"] == ["glm", "qwen-a"]
+    assert out["probe"] == ["glm", "qwen-a", "qwen-b"]  # kept as configured
+
+
+def test_run_refuses_to_start_with_an_empty_station_ladder(orch_env):
+    env = orch_env
+    rid = env.orch.create_run("p", None)
+    env.cfg.models.roles["standards"] = []
+    with pytest.raises(ValueError, match="standards"):
+        env.orch.start(rid)
+    with pytest.raises(ValueError, match="standards"):
+        env.orch.create_run("p", None)
+    assert env.orch._run_row(rid)["status"] == "created"

@@ -247,7 +247,8 @@ def test_final_push_when_the_report_raises(orch_env, monkeypatch):
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
     assert status == "failed"
     assert "report exploded" in env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
-    assert _final_pushes(env, rid) == [{"pushed": True}]
+    # A2-I4: the failing report is retried 3 times; every pass still pushes the target
+    assert _final_pushes(env, rid) == [{"pushed": True}] * 4
 
 
 def test_push_disabled_makes_no_push_calls(orch_env, monkeypatch):
@@ -377,3 +378,66 @@ def test_run_created_at_2330_with_freeze_0030_is_not_frozen_at_2331(orch_env):
     assert clock.phase() == "normal"
     env.t["now"] = datetime(2026, 12, 11, 0, 31, tzinfo=KOLKATA)
     assert clock.phase() == "frozen"
+
+
+def test_wind_down_merges_gate_passing_work_instead_of_another_round(orch_env):
+    """A2-I7: in the wind-down a requested change is not worth losing the green work: merge."""
+    from tests.orch_helpers import CHANGES
+    env = orch_env
+    _set_time(env, 14, 0)
+    _after_first_hands_call(env, 15, 5)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL}, reviews=[CHANGES])
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    assert [c["task_id"] for c in env.hands.calls] == [1]  # no second round in the wind-down
+    assert [e for e in _events(env, rid, "decision") if e["summary"] == "merged with open review items"]
+
+
+def test_failed_push_is_retried_at_a_boundary_a_minute_later(orch_env, monkeypatch):
+    """A2-I3: a push that failed after a merge is retried within minutes, not only at the end."""
+    from datetime import timedelta
+    env = orch_env
+    _set_time(env, 11, 0)
+    calls, real_push = [], Git.push
+
+    def push(self, branch):  # the merge of task 1 cannot push (the remote is down for a bit)
+        calls.append(branch)
+        if len(calls) == 1:
+            return self._push_failed(branch, "remote unreachable")
+        return real_push(self, branch)
+
+    monkeypatch.setattr(Git, "push", push)
+    real = env.hands.run
+
+    def run(brief, *a, **kw):
+        if brief.task_id == 2:
+            env.t["now"] += timedelta(seconds=61)
+        return real(brief, *a, **kw)
+
+    env.hands.run = run
+    rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "done"
+    retried = [e for e in _events(env, rid, "decision") if e["summary"] == "push retried"]
+    assert retried and retried[0]["payload"]["pushed"] is True
+    merge2 = next(e["id"] for e in _events(env, rid, "git.merge") if e["task_id"] == 2)
+    assert retried[0]["id"] < merge2 and len(calls) >= 3
+    assert env.db.one("SELECT push_failing FROM runs WHERE id=?", (rid,))["push_failing"] == 0
+
+
+def test_final_push_retries_until_it_lands(orch_env, monkeypatch):
+    env = orch_env
+    _set_time(env, 11, 0)
+    rid = env.orch.create_run("p", str(env.remote))
+    ctx = env.orch._context(env.orch._run_row(rid))
+    ctx.git.clone(str(env.remote))
+    env.db.update("runs", {"id": rid}, push_failing=1)
+    monkeypatch.setattr(env.orch, "_idle", lambda ctx, s: None)
+    calls = _count_pushes(monkeypatch, fail_first=2)
+    env.orch._final_push(ctx, "main")
+    assert len(calls) == 3 and _final_pushes(env, rid) == [{"pushed": True}]
+    calls.clear()
+    env.db.update("runs", {"id": rid}, push_failing=1)
+    env.t["now"] = datetime(2026, 12, 12, 15, 31, tzinfo=KOLKATA)  # frozen: one try only
+    monkeypatch.setattr(Git, "push", lambda self, branch: calls.append(branch) or False)
+    env.orch._final_push(ctx, "main")
+    assert len(calls) == 1

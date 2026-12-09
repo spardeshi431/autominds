@@ -75,13 +75,15 @@ def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield
                 errors.append(f"task {t.id} depends on unknown task {d}")
             elif d >= t.id:
                 errors.append(f"task {t.id} depends on {d}, which is not an earlier task id")
-        new_files = {_norm(f) for f in t.new_files}
-        if not greenfield:
+        if not greenfield:  # a path that is not there yet is a new file, not an invalid plan
+            new_files = [_norm(f) for f in t.new_files]
+            files = []
             for f in t.files:
-                f = _norm(f)
-                if f not in new_files and not (repo / f).exists():
-                    errors.append(f"task {t.id}: file {f} does not exist; "
-                                  "use an existing path or list it in new_files")
+                if (repo / _norm(f)).exists():
+                    files.append(f)
+                elif _norm(f) not in new_files:
+                    new_files.append(_norm(f))
+            t.files, t.new_files = files, new_files
     covered_ac = {a for t in tasks for a in t.acceptance}
     covered_c = {c for t in tasks for c in t.contract_items}
     for ac in spec.active_acs():

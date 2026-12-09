@@ -494,3 +494,21 @@ def test_no_active_clock_finishes_after_report(orch_env):
     assert status == "done"
     assert not [e for e in _events(env, rid, "decision")
                 if e["summary"].startswith("awaiting change requests")]
+
+
+def test_transient_cr_failure_is_retried_on_the_next_pass(orch_env):
+    """A2-I5: one failed attempt (a model blip) does not drop the organizers' change request."""
+    env = orch_env
+    state = _submit_during(env, 1, "also add sub")
+    rid = env.create(_plan(_task(1), _task(2, deps=[1])))
+    state["rid"] = rid
+    env.llm.script["analyst"] += [RuntimeError("model blip"), _spec(_plan_v2())]
+    env.llm.script["planner"] += [_plan_v2()]
+    env.llm.script["reviewer"] += [APPROVE]
+    env.hands.script.update({(1, 0): MUL, (2, 0): NEG, (3, 0): SUB})
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "done"
+    assert env.db.one("SELECT status FROM change_requests")["status"] == "applied"
+    errors = [e for e in _events(env, rid, "error") if e["payload"].get("cr_id")]
+    assert len(errors) == 1 and "model blip" in errors[0]["summary"]
+    assert len(_tasks(env, rid)) == 3 and {t["status"] for t in _tasks(env, rid).values()} == {"merged"}

@@ -66,3 +66,28 @@ def test_tests_written_never_negative(db):
     _test_run(db, "final", 4, 0, 4)
     assert compute_metrics(db, RUN).tests_written == 0
     assert json.dumps(compute_metrics(db, RUN).model_dump())
+
+
+def test_percent_complete_is_honest_for_a_done_run(db):
+    """A2-I8: `done` with a blocked task is not 100%; tasks dropped by a replan never count."""
+    _seed(db, ("merged", "merged", "blocked", "skipped"))
+    db.execute("UPDATE tasks SET blocked_reason='dropped by replan' WHERE id=4")
+    assert round(compute_metrics(db, RUN).percent_complete, 2) == round(10 + 85 * 2 / 3, 2)
+    db.update("runs", {"id": RUN}, status="done")
+    assert round(compute_metrics(db, RUN).percent_complete, 2) == round(10 + 85 * 2 / 3, 2)
+    db.execute("UPDATE tasks SET status='merged' WHERE id=3")
+    assert compute_metrics(db, RUN).percent_complete == 100
+
+
+def test_elapsed_stops_at_the_last_event_once_the_run_ended(db, bus):
+    """B4: a finished run's elapsed time does not keep growing."""
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 12, 12, 4, 30, tzinfo=timezone.utc)
+    db.insert("runs", id=RUN, created_at=t0.isoformat(), status="running", human_inputs=0,
+              external_inputs=0, push_failing=0)
+    db.insert("events", run_id=RUN, ts=(t0 + timedelta(minutes=30)).isoformat(), type="run.finished",
+              actor="orchestrator", summary="run finished", payload_json="{}")
+    later = lambda: t0 + timedelta(hours=3)  # noqa: E731
+    assert compute_metrics(db, RUN, now=later).elapsed_s == 3 * 3600
+    db.update("runs", {"id": RUN}, status="done")
+    assert compute_metrics(db, RUN, now=later).elapsed_s == 30 * 60

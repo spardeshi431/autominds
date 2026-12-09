@@ -89,6 +89,7 @@ def test_start_posts_periodically_and_once_more_at_the_end(db, bus):
     deadline = time.monotonic() + 3
     while len(db.query("SELECT 1 FROM status_posts")) < 2 and time.monotonic() < deadline:
         time.sleep(0.02)
+    db.execute("UPDATE tasks SET status='merged' WHERE run_id=?", (RUN,))  # A2-I8: 100% = all merged
     db.update("runs", {"id": RUN}, status="done")
     thread.join(3)
     assert not thread.is_alive()

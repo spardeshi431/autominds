@@ -86,9 +86,12 @@ def suggest_ladders(results: list[dict], models: ModelsConfig) -> dict[str, list
     dev_family = models.models[ladders["developer"][0]].family if ladders["developer"] else None
     reviewers.sort(key=lambda k: models.models[k].family == dev_family)  # stable: different family first
     ladders["reviewer"] = reviewers
-    for role in ("scout", "qa", "reporter"):
+    for role in ("scout", "standards", "qa", "reporter"):
         ladders[role] = rank("summarize")
-    return {role: ks[:LADDER_LEN] for role, ks in ladders.items()}
+    out = {role: ks[:LADDER_LEN] for role, ks in ladders.items()}
+    for role in models.roles:  # e.g. `probe`: kept as configured, so a copy never empties it
+        out.setdefault(role, models.ladder(role))
+    return out
 
 
 def write_suggested(roles: dict[str, list[str]], run_id: str, config_dir: Path | None = None) -> Path:

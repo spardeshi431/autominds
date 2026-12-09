@@ -86,6 +86,7 @@ def orch_env(tmp_path, monkeypatch):
     env.orch = Orchestrator(cfg, db, bus, gateway=None, hands=env.hands,
                             gateway_url="http://gateway.test", llm_factory=lambda run_id: env.llm,
                             now=morning_now())
+    env.orch.auto_retry_wait_s = 0  # A2-I4 retries a failed step at once in tests (no minute wait)
 
     def create(plan, reviews=None, repo_url=None, spec=None):
         env.llm.script.update({

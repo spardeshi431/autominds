@@ -28,7 +28,7 @@ def good_plan():
 
 
 @pytest.mark.parametrize("mutation,needle", [
-    ("missing_file", "does not exist"), ("uncovered_ac", "AC-2"),
+    ("uncovered_ac", "AC-2"),
     ("unassigned_contract", "C-1"), ("forward_dep", "depends on"),
     ("greenfield_no_scaffold", "scaffold")])
 def test_validate_plan_errors(mutation, needle, tmp_path):
@@ -36,9 +36,7 @@ def test_validate_plan_errors(mutation, needle, tmp_path):
     (tmp_path / "calc/ops.py").write_text("x")
     greenfield = False
     p = good_plan().model_dump()
-    if mutation == "missing_file":
-        p["tasks"][0]["files"] = ["nope.py"]
-    elif mutation == "uncovered_ac":
+    if mutation == "uncovered_ac":
         p["tasks"][1]["acceptance"] = []
     elif mutation == "unassigned_contract":
         p["tasks"][0]["contract_items"] = []
@@ -76,15 +74,15 @@ def _planner_ctx(ctx_factory, script):
 
 
 def test_planner_retries_with_errors_then_succeeds(ctx_factory):
-    bad = plan_of(task(1, acceptance=["AC-1"], contract_items=["C-1"], files=["ghost.py"]),
-                  task(2, acceptance=["AC-2"], depends_on=[1]))
+    bad = plan_of(task(1, acceptance=["AC-1"], contract_items=["C-1"]),
+                  task(2, acceptance=["AC-2"], depends_on=[3]))
     ctx, rmap = _planner_ctx(ctx_factory, [bad, good_plan()])
     plan = run_planner(ctx, SPEC, "ctx", rmap, False)
     rows = ctx.db.query("SELECT * FROM tasks WHERE run_id='run-test'")
     assert len(rows) == len(plan.tasks) == 2
     assert all(r["status"] == "pending" for r in rows)
     second = ctx.llm.calls[1]["messages"]
-    assert "ghost.py does not exist" in second[-1]["content"]
+    assert "depends on unknown task 3" in second[-1]["content"]
     assert second[-2]["role"] == "assistant"
     assert "plan.md" in {p.name for p in ctx.art_dir.iterdir()}
     assert (ctx.art_dir / "plan.json").exists()
@@ -297,3 +295,14 @@ def test_analyst_writes_spec_v1(ctx_factory):
     ctx = ctx_factory()
     _write(ctx, SPEC)
     assert Spec.model_validate_json(ctx.read_artifact("spec_v1.json")) == SPEC
+
+
+def test_validate_plan_moves_missing_files_to_new_files(tmp_path):
+    """A2-I4 (changes the earlier "does not exist" error): a path the planner expects to touch
+    but that is not there yet is a new file, not a reason to fail the run."""
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc/ops.py").write_text("x")
+    p = good_plan()
+    p.tasks[0].files = ["calc/ops.py", "./calc/new.py"]
+    assert validate_plan(p, SPEC, tmp_path, Limits(), False) == []
+    assert p.tasks[0].files == ["calc/ops.py"] and p.tasks[0].new_files == ["calc/new.py"]

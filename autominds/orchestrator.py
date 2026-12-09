@@ -51,6 +51,9 @@ from autominds.workspace.testdiff import is_test_file
 from autominds.workspace.testparse import TestResult
 
 ACTOR = "orchestrator"
+# the role ladder each station calls through the gateway; an empty one would fail mid-run
+STATION_ROLES = ("scout", "standards", "analyst", "planner", "developer", "reviewer", "qa",
+                 "reporter")
 CONTEXT_CHARS = 6000
 TRACEBACK_CHARS = 4000
 IN_FLIGHT = ("developing", "gating", "reviewing")
@@ -67,10 +70,16 @@ COVERAGE_FILES = 8
 FREEZE = "freeze"
 MIN_HANDS_S = 60
 CHECKPOINT_RETRY = timedelta(seconds=60)
+PUSH_RETRY = timedelta(seconds=60)  # a failed push is retried at a boundary this often
+FINAL_PUSH_TRIES = 3
+FINAL_PUSH_WAIT_S = 15
 FINAL_STATIONS = ("final_qa", "final_qa_recheck", "deploy", "report")
 AWAITING = "awaiting_change_requests"
 AWAITING_DECISION = "awaiting change requests until the wind-down"
 CR_POLL_S = 5.0
+AUTO_RETRIES = 3  # a failure outside a task attempt: run the sequence again before failing
+CR_TRIES = 3  # tries to apply one change request before it is marked failed
+AUTO_RETRY_WAIT_S = 60
 
 
 class _Stop(Exception):
@@ -142,14 +151,25 @@ class Orchestrator:
         self._phases: dict[str, str | None] = {}
         self._checkpoint_failed: dict[str, datetime] = {}  # run -> time of the failed push
         self._wake: dict[str, threading.Event] = {}  # interrupts an idle wait on pause/abort
+        self._push_seen_failing: dict[str, datetime] = {}  # run -> when a retry was last due
         self.cr_poll_s = CR_POLL_S
+        self.auto_retry_wait_s = AUTO_RETRY_WAIT_S
 
     # ---------------------------------------------------------------- public API
+
+    def check_ladders(self) -> None:
+        """Fail fast (ValueError) when a station's role ladder has no allowed model."""
+        empty = [r for r in STATION_ROLES if not self.cfg.models.ladder(r)]
+        if empty:
+            raise ValueError("no allowed model for role(s) " + ", ".join(empty)
+                             + ": check `roles` in models.yaml (open-weight models only in "
+                             "competition mode)")
 
     def create_run(self, problem: str, repo_url: str | None, target_branch: str = "main",
                    standards_docs: list[Path] | None = None, freeze_at: str | None = None,
                    checkpoint_at: str | None = None) -> str:
         ClockCfg(freeze_at=freeze_at, checkpoint_at=checkpoint_at)  # a bad HH:MM raises ValueError
+        self.check_ladders()
         run_id = f"r-{self.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
         inputs = self._run_dir(run_id) / "inputs"
         inputs.mkdir(parents=True, exist_ok=True)
@@ -236,6 +256,7 @@ class Orchestrator:
             if run_id in self._active or status not in allowed:
                 verb = "resume" if resuming else "start"
                 raise ValueError(f"cannot {verb} run {run_id} in status {status!r}")
+            self.check_ladders()
             self._flags.pop(run_id, None)
             self._active.add(run_id)
             self.db.update("runs", {"id": run_id}, status="running", error=None)
@@ -262,7 +283,7 @@ class Orchestrator:
                           "run resumed" if resuming else "run started", resumed=resuming)
             if resuming:
                 self._recover_db(ctx)
-            self._execute(ctx, row, resuming)
+            self._execute_with_retries(ctx, row, resuming)
             status, error = "done", None
         except _Stop as stop:
             status, error = stop.status, None
@@ -283,6 +304,33 @@ class Orchestrator:
                 self._finish(run_id, status, error, tb)
             if reporter is not None:
                 reporter.stop()  # after the run row is final: its last post reports the end state
+
+    def _execute_with_retries(self, ctx: RunContext, row: dict, resuming: bool) -> None:
+        """A failure outside a task attempt (a clone blip, a model's bad output in a station, a
+        plan that would not validate) is retried like a resume, after a wait that still honours
+        pause and abort, before the run is marked failed. Not a human input."""
+        tries = 0
+        while True:
+            try:
+                self._execute(ctx, row, resuming)
+                return
+            except _Stop:
+                raise
+            except Exception as exc:  # retried, then re-raised as the run's failure
+                if tries >= AUTO_RETRIES:
+                    raise
+                tries += 1
+                error = f"{type(exc).__name__}: {exc}"
+                self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"run step failed: {error}",
+                              error=error, traceback=traceback.format_exc()[-ERROR_TB_CHARS:])
+                self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                              f"automatic retry {tries}/{AUTO_RETRIES}", error=error,
+                              wait_s=self.auto_retry_wait_s)
+            if self.auto_retry_wait_s > 0:
+                self._idle(ctx, self.auto_retry_wait_s)  # a pause or abort ends the wait early
+            self._boundary(ctx)  # raises _Stop when a pause or abort arrived meanwhile
+            self._recover_db(ctx)
+            row, resuming = self._run_row(ctx.run_id), True
 
     def _finish(self, run_id: str, status: str, error: str | None = None, tb: str = "") -> None:
         self.db.update("runs", {"id": run_id}, status=status, error=error)
@@ -464,13 +512,17 @@ class Orchestrator:
 
     def _final_push(self, ctx: RunContext, target: str) -> None:
         """Always push the target at the end, whatever the phase and even when a station raised:
-        it retries any earlier failed push. Never raises."""
+        it retries any earlier failed push, a few times unless frozen. Never raises."""
         if not self.cfg.factory.push:
             return
         try:
             if not ctx.git.has_remote():
                 return
-            pushed = ctx.git.push(target)
+            for n in range(FINAL_PUSH_TRIES):
+                pushed = ctx.git.push(target)
+                if pushed or n + 1 == FINAL_PUSH_TRIES or self._phase(ctx) == "frozen":
+                    break
+                self._idle(ctx, FINAL_PUSH_WAIT_S)
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "final push", pushed=pushed)
         except Exception as exc:  # noqa: BLE001 - must not mask the stations' own exception
             self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"final push failed: {exc}")
@@ -584,20 +636,33 @@ class Orchestrator:
                       plan_version=plan_version)
 
     def _cr_failed(self, ctx: RunContext, cr_id: int, exc: Exception) -> None:
-        ctx.db.update("change_requests", {"id": cr_id}, status="failed")
+        """One failed try to apply a change request: back to `pending` for the next pass, and
+        `failed` only after CR_TRIES tries (counted from the error events)."""
+        tries = 1 + ctx.db.one(
+            "SELECT COUNT(*) AS n FROM events WHERE run_id=? AND type=? AND "
+            "json_extract(payload_json, '$.cr_id')=?",
+            (ctx.run_id, str(EventType.ERROR), cr_id))["n"]
+        final = tries >= CR_TRIES
+        ctx.db.update("change_requests", {"id": cr_id}, status="failed" if final else "pending",
+                      spec_version=None)
+        outcome = "could not be applied" if final else f"failed (try {tries}/{CR_TRIES}); retried"
         self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
-                      f"change request {cr_id} could not be applied: {exc}",
-                      cr_id=cr_id, error=f"{type(exc).__name__}: {exc}")
+                      f"change request {cr_id} {outcome}: {exc}",
+                      cr_id=cr_id, cr_try=tries, error=f"{type(exc).__name__}: {exc}")
 
     def _update_specs(self, ctx: RunContext, spec: Spec) -> Spec:
         """update_spec once per `pending` request, in id order, marking each `applying` with its
-        spec version. A failing one is marked failed and skipped. `applying` ones are already in
-        the loaded spec."""
+        spec version. A failing one stays pending for the next pass (failed after CR_TRIES).
+        `applying` ones are already in the loaded spec."""
         for cr in self._crs(ctx, "pending"):
             try:
                 spec = update_spec(ctx, spec, cr["text"])
             except Exception as exc:  # noqa: BLE001 - a bad change request never kills the run
                 self._cr_failed(ctx, cr["id"], exc)
+                ctx.agent("analyst", "idle")
+                if ctx.db.one("SELECT status FROM change_requests WHERE id=?",
+                              (cr["id"],))["status"] == "pending":
+                    break  # retried on the next pass, in order: later requests wait for it
                 continue
             ctx.db.update("change_requests", {"id": cr["id"]}, status="applying",
                           spec_version=spec.version)
@@ -773,6 +838,8 @@ class Orchestrator:
             self.bus.emit(ctx.run_id, EventType.CLOCK_PHASE, ACTOR, f"phase: {before} -> {phase}",
                           **{"from": before, "to": phase})
         cloned = (ctx.workdir / ".git").is_dir()  # nothing to push before the scout has run
+        if phase != "frozen" and cloned:
+            self._retry_failed_push(ctx)
         if phase not in ("normal", "wind_down") or not cloned or ctx.db.one(
                 "SELECT 1 FROM events WHERE run_id=? AND type=?",
                 (ctx.run_id, str(EventType.CHECKPOINT))) is not None:
@@ -781,6 +848,26 @@ class Orchestrator:
         retry = failed_at is not None and ctx.clock.now() - failed_at >= CHECKPOINT_RETRY
         if ctx.clock.checkpoint_due() or retry:
             self._checkpoint(ctx)
+
+    def _retry_failed_push(self, ctx: RunContext) -> None:
+        """While `push_failing` is set, push the target again at most once a minute."""
+        if not self.cfg.factory.push or not self._run_row(ctx.run_id).get("push_failing"):
+            self._push_seen_failing.pop(ctx.run_id, None)
+            return
+        now = ctx.clock.now()
+        due = self._push_seen_failing.setdefault(ctx.run_id, now + PUSH_RETRY)
+        if now < due:
+            return
+        self._push_seen_failing[ctx.run_id] = now + PUSH_RETRY
+        try:
+            if not ctx.git.has_remote():
+                return
+            target = self._run_row(ctx.run_id)["target_branch"] or "main"
+            pushed = ctx.git.push(target)
+        except Exception as exc:  # noqa: BLE001 - a boundary must never fail on a push
+            pushed = False
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"push retry failed: {exc}")
+        self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "push retried", pushed=pushed)
 
     def _checkpoint(self, ctx: RunContext) -> None:
         """Push the target; the `checkpoint` event (the resume guard) is emitted only on success."""
@@ -1092,11 +1179,18 @@ class Orchestrator:
             task.id, skip_done=False)
         open_items: list[str] = []
         if review.verdict == "changes_requested":
-            if tr.rounds - tr.rounds_base < limits.max_review_rounds:
+            # in the wind-down another round would lose the green work: merge it now (A2-I7)
+            rounds_left = tr.rounds - tr.rounds_base < limits.max_review_rounds
+            if rounds_left and self._phase(ctx) == "normal":
                 tr.review_items = [i.text for i in review.items]
                 tr.failure = None
                 return "review"
             open_items = [i.text for i in review.items]
+            test_mods = [i.text for i in review.items if i.test_mod]
+            if test_mods:  # an unapproved test change is never merged (A2-I6)
+                tr.review_items = [i.text for i in review.items]
+                tr.failure = "unapproved test modifications:\n" + "\n".join(test_mods)
+                return "failed"
 
         self._freeze_check(ctx)
         try:

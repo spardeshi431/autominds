@@ -112,3 +112,19 @@ def test_pick_reviewer_model_fallback_same_family(ctx_factory):
     assert pick_reviewer_model(models, "glm-4.7") == "deepseek-v3.2"
     assert pick_reviewer_model(models, "deepseek-v3.2") == "glm-4.7"
     assert pick_reviewer_model(models, "unknown-key") == "glm-4.7"
+
+
+def test_test_mod_items_are_tagged_paths_normalised_and_reason_kept(ctx_factory):
+    """A2-I6: `./tests/x.py` approves `tests/x.py`; a rejection keeps the reviewer's reason."""
+    ctx = ctx_factory()
+    rev = Review(verdict="approve", summary="ok", test_modifications=[
+        TestModApproval(file="./tests/test_calc.py", approved=True, ac="AC-1"),
+        TestModApproval(file="/tests/test_ops.py", approved=False, reason="weakens the assertion")])
+    r = _run(ctx, rev, ["tests/test_calc.py", "tests/test_ops.py"])
+    assert r.verdict == "changes_requested"
+    [item] = r.items
+    assert item.file == "tests/test_ops.py" and item.test_mod is True
+    assert "weakens the assertion" in item.text
+    plain = _run(ctx, Review(verdict="changes_requested", summary="no", items=[
+        ReviewItem(severity="must", text="fix the bug")]))
+    assert [i.test_mod for i in plain.items] == [False]

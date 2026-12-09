@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
@@ -37,17 +37,23 @@ class RunMetrics(BaseModel):
     elapsed_s: float = 0.0
 
 
+DROPPED = "dropped by replan"
+
+
 def _plan_order(db: DB, run_id: str) -> list[dict]:
     return db.query("SELECT id, title, status, blocked_reason FROM tasks WHERE run_id=? ORDER BY id",
                     (run_id,))
 
 
 def _percent(run: dict, tasks: list[dict], merged: int) -> float:
-    if run["status"] == "done":
+    """Merged share of the tasks still in the plan (a replan's dropped tasks never count); a
+    finished run is 100% only when all of them merged."""
+    eligible = [t for t in tasks if not (t["status"] == "skipped" and t["blocked_reason"] == DROPPED)]
+    if run["status"] == "done" and merged >= len(eligible):
         return 100.0
-    if not tasks:
+    if not eligible:
         return float(STATION_PROGRESS.get(run["current_station"] or "", 0))
-    return 10 + 85 * merged / len(tasks)
+    return 10 + 85 * merged / len(eligible)
 
 
 def _current(tasks: list[dict], merged: int) -> tuple[int, str]:
@@ -90,11 +96,19 @@ def compute_metrics(db: DB, run_id: str, now: Callable[[], datetime] | None = No
     phase = db.one("SELECT payload_json FROM events WHERE run_id=? AND type='clock.phase' "
                    "ORDER BY id DESC LIMIT 1", (run_id,))
     commits = db.one("SELECT COUNT(*) AS n FROM commits WHERE run_id=?", (run_id,))["n"]
-    clock_now = (now or (lambda: datetime.now(timezone.utc)))()
+    clock_now = (now or (lambda: datetime.now(UTC)))()
+    if run["status"] != "running":  # a finished run's clock stopped at its last event
+        last = db.one("SELECT ts FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", (run_id,))
+        try:
+            clock_now = datetime.fromisoformat(last["ts"]) if last else clock_now
+            if clock_now.tzinfo is None:
+                clock_now = clock_now.replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            pass
     try:
         created = datetime.fromisoformat(run["created_at"])
         if created.tzinfo is None:
-            created = created.replace(tzinfo=timezone.utc)
+            created = created.replace(tzinfo=UTC)
         elapsed = max(0.0, (clock_now - created).total_seconds())
     except (TypeError, ValueError):
         elapsed = 0.0

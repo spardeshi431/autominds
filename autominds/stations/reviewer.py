@@ -26,14 +26,25 @@ def pick_reviewer_model(models: ModelsConfig, developer_model_key: str) -> str:
     return ladder[0]
 
 
+def _norm(path: str) -> str:
+    path = path.strip()
+    while path.startswith("./"):
+        path = path[2:]
+    return path.lstrip("/")
+
+
 def _apply_rules(review: Review, spec: Spec, modified: list[str]) -> Review:
     active = {a.id for a in spec.active_acs()}
-    approved = {m.file for m in review.test_modifications if m.approved and m.ac in active}
-    items = list(review.items)
+    approved = {_norm(m.file) for m in review.test_modifications if m.approved and m.ac in active}
+    reasons = {_norm(m.file): m.reason for m in review.test_modifications
+               if not m.approved and m.reason}
+    items = [i.model_copy(update={"test_mod": False}) for i in review.items]
     for path in modified:
-        if path not in approved:
-            items.append(ReviewItem(severity="must", file=path,
-                                    text=f"test file {path} was modified without an approved AC citation"))
+        if _norm(path) not in approved:
+            text = f"test file {path} was modified without an approved AC citation"
+            if reasons.get(_norm(path)):
+                text += f": {reasons[_norm(path)]}"
+            items.append(ReviewItem(severity="must", file=path, text=text, test_mod=True))
     has_must = any(i.severity == "must" for i in items)
     return review.model_copy(update={
         "items": items, "verdict": "changes_requested" if has_must else "approve"})

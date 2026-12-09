@@ -195,9 +195,12 @@ def test_station_exception_marks_run_failed(orch_env):
     env = orch_env
     plan = _plan(_task(1))
     rid = env.create(plan)
-    env.llm.script["analyst"] = [LLMOutputError("analyst: no valid Spec after retries")]
+    # A2-I4: a station failure is retried automatically; it fails the run only when it persists
+    env.llm.script["analyst"] = [LLMOutputError("analyst: no valid Spec after retries")] * 4
     env.orch.start(rid)
     assert env.orch.wait(rid, timeout_s=TIMEOUT) == "failed"
+    assert len([e for e in _events(env, rid, "decision")
+                if e["summary"].startswith("automatic retry")]) == 3
     row = env.db.one("SELECT error FROM runs WHERE id=?", (rid,))
     assert row["error"] == "LLMOutputError: analyst: no valid Spec after retries"
     failed = _events(env, rid, "run.failed")
@@ -213,7 +216,7 @@ def test_resume_after_station_failure_reuses_done_stations(orch_env):
     plan = _plan(_task(1))
     rid = env.create(plan)
     spec = env.llm.script["analyst"][0]
-    env.llm.script["analyst"] = [LLMOutputError("boom")]
+    env.llm.script["analyst"] = [LLMOutputError("boom")] * 4  # A2-I4: 1 try + 3 automatic
     env.hands.script[(1, 0)] = MUL
     env.orch.start(rid)
     assert env.orch.wait(rid, timeout_s=TIMEOUT) == "failed"
@@ -221,7 +224,7 @@ def test_resume_after_station_failure_reuses_done_stations(orch_env):
     env.orch.resume(rid)
     assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
     assert env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"] is None
-    assert [c["agent"] for c in env.llm.calls] == ["scout", "analyst", "analyst", "planner",
+    assert [c["agent"] for c in env.llm.calls] == ["scout", *["analyst"] * 5, "planner",
                                                    "reviewer", "qa", "reporter"]
     clones = env.db.query("SELECT cmd FROM tool_commands WHERE run_id=? AND cmd LIKE '%clone%'",
                           (rid,))
@@ -674,3 +677,39 @@ def test_greenfield_redetects_commands_after_scaffold(orch_env, monkeypatch):
     assert any(s.startswith("commands re-detected") for s in decisions), decisions
     acceptance = json.loads((art / "acceptance.json").read_text())
     assert acceptance["full_suite"]["passed"] == 1  # final QA ran the re-detected test command
+
+
+def test_unapproved_test_modification_is_never_merged(orch_env):
+    """A2-I6: when review rounds run out, an unapproved test change fails the attempt instead of
+    merging; the task ends blocked and the target never gets it."""
+    env = orch_env
+    env.cfg.factory.limits.max_review_rounds = 0
+    env.cfg.factory.limits.max_fix_attempts = 1
+    touched = (FIXTURES / "pyrepo" / "tests" / "test_calc.py").read_text() + "# loosened\n"
+    edit = {**MUL, "tests/test_calc.py": touched}
+    script = {(1, n): edit for n in range(3)}  # two attempts, then the end-of-run retry
+    rid, status = env.run(_plan(_task(1)), script, reviews=[APPROVE] * 3)
+    assert status == "done"
+    task = _tasks(env, rid)[1]
+    assert task["status"] == "blocked"
+    assert task["blocked_reason"].startswith("unapproved test modifications")
+    assert not any(s.startswith("merge: task-1") for s in _remote_subjects(env))
+    assert not [e for e in _events(env, rid, "decision")
+                if e["summary"] == "merged with open review items"]
+
+
+def test_failure_outside_a_task_is_retried_automatically(orch_env):
+    """A2-I4: a station blip (LLM output, clone, plan) is retried without a human resume."""
+    env = orch_env
+    env.orch.auto_retry_wait_s = 0
+    plan = _plan(_task(1))
+    rid = env.create(plan)
+    spec = env.llm.script["analyst"][0]
+    env.llm.script["analyst"] = [LLMOutputError("analyst: no valid Spec after retries"), spec]
+    env.hands.script[(1, 0)] = MUL
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    retries = [e for e in _events(env, rid, "decision") if e["summary"].startswith("automatic retry")]
+    assert [e["summary"] for e in retries] == ["automatic retry 1/3"]
+    assert env.db.one("SELECT human_inputs FROM runs WHERE id=?", (rid,))["human_inputs"] == 0
+    assert not _events(env, rid, "run.failed") and _tasks(env, rid)[1]["status"] == "merged"

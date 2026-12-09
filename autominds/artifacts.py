@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 
 class AcceptanceCriterion(BaseModel):
@@ -97,6 +98,8 @@ class ReviewItem(BaseModel):
     severity: Literal["must", "should"]
     file: str | None = None
     text: str
+    # set by the code, not the model: an unapproved test modification, never merged
+    test_mod: SkipJsonSchema[bool] = False
 
 
 class TestModApproval(BaseModel):

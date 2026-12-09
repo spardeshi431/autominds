@@ -1,0 +1,142 @@
+"""LLM client: text and schema-validated JSON calls on top of the gateway."""
+from __future__ import annotations
+
+import json as _json
+import re
+from typing import Any, TypeVar
+
+from pydantic import BaseModel, ValidationError
+
+from autominds.config import ModelsConfig
+from autominds.events import EventType
+from autominds.gateway.core import AGENT_ROLE, Gateway
+
+T = TypeVar("T", bound=BaseModel)
+
+_FENCE = re.compile(r"```(?:json|JSON)?[ \t]*\n?(.*?)```", re.DOTALL)
+_OPEN_TO_CLOSE = {"{": "}", "[": "]"}
+
+
+class LLMOutputError(Exception):
+    """The model never produced output that parses and validates."""
+
+    def __init__(self, message: str, raw: str = "", errors: str = ""):
+        super().__init__(message)
+        self.raw = raw
+        self.errors = errors
+
+
+def _span_end(text: str, start: int) -> int | None:
+    """Index just past the bracket matching text[start], string- and escape-aware."""
+    stack: list[str] = []
+    in_str = escape = False
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c in _OPEN_TO_CLOSE:
+            stack.append(_OPEN_TO_CLOSE[c])
+        elif stack and c == stack[-1]:
+            stack.pop()
+            if not stack:
+                return i + 1
+        elif c in "}]":
+            return None
+    return None
+
+
+def _parse_span(text: str) -> Any:
+    for m in re.finditer(r"[{\[]", text):
+        end = _span_end(text, m.start())
+        if end is None:
+            continue
+        try:
+            return _json.loads(text[m.start():end])
+        except ValueError:
+            continue
+    raise ValueError("no JSON object or array found")
+
+
+def extract_json(text: str) -> Any:
+    """Parse JSON from a model reply: fenced block first, else the outermost {...} / [...] span."""
+    for m in _FENCE.finditer(text):
+        try:
+            return _parse_span(m.group(1))
+        except ValueError:
+            continue
+    try:
+        return _parse_span(text)
+    except ValueError:
+        raise ValueError(f"no parsable JSON in reply: {text[:200]!r}") from None
+
+
+class LLM:
+    def __init__(self, gateway: Gateway, run_id: str, models: ModelsConfig):
+        self.gateway, self.run_id, self.models = gateway, run_id, models
+
+    def _call(self, agent: str, messages: list[dict], task_id: int | None, model_key: str,
+              max_tokens: int, temperature: float | None, json_mode: bool = False) -> str:
+        body: dict = {"model": model_key, "messages": messages, "max_tokens": max_tokens}
+        if temperature is not None:
+            body["temperature"] = temperature
+        if json_mode and self.models.resolve(model_key)[0].json_mode:
+            body["response_format"] = {"type": "json_object"}
+        resp = self.gateway.chat(self.run_id, agent, task_id, body)
+        return resp["choices"][0]["message"].get("content") or ""
+
+    def _default_key(self, agent: str) -> str:
+        return self.models.ladder(AGENT_ROLE[agent])[0]
+
+    def text(self, agent: str, messages: list[dict], task_id: int | None = None,
+             model_key: str | None = None, max_tokens: int = 4096,
+             temperature: float = 0.2) -> str:
+        key = model_key or self._default_key(agent)
+        return self._call(agent, messages, task_id, key, max_tokens, temperature)
+
+    def _attempt(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None,
+                 key: str, max_tokens: int) -> tuple[T | None, str, str]:
+        """Up to two calls on one model, the second carrying the errors. -> (result, raw, errors)"""
+        msgs = list(messages)
+        raw = errors = ""
+        for n in range(2):
+            raw = self._call(agent, msgs, task_id, key, max_tokens, None, json_mode=True)
+            try:
+                return schema.model_validate(extract_json(raw)), raw, ""
+            except ValidationError as e:
+                errors = str(e)
+            except ValueError as e:
+                errors = f"Reply is not valid JSON: {e}"
+            if n == 0:
+                msgs = msgs + [
+                    {"role": "assistant", "content": raw},
+                    {"role": "user", "content": (
+                        "Your previous reply was invalid:\n" + errors +
+                        "\nReply again with only the corrected JSON, matching the required schema.")},
+                ]
+        return None, raw, errors
+
+    def json(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None = None,
+             model_key: str | None = None, max_tokens: int = 8192) -> T:
+        ladder = self.models.ladder(AGENT_ROLE[agent])
+        first = model_key or ladder[0]
+        result, raw, errors = self._attempt(agent, messages, schema, task_id, first, max_tokens)
+        if result is not None:
+            return result
+        second = next((k for k in ladder if k != first), None)
+        if second is not None:
+            self.gateway.bus.emit(
+                self.run_id, EventType.ESCALATION, agent,
+                f"{agent}: invalid JSON from {first}, escalating to {second}",
+                task_id=task_id, **{"from": first, "to": second})
+            result, raw, errors = self._attempt(agent, messages, schema, task_id, second, max_tokens)
+            if result is not None:
+                return result
+        raise LLMOutputError(f"{agent}: no valid {schema.__name__} after retries",
+                             raw=raw, errors=errors)

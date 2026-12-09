@@ -1,0 +1,112 @@
+import jinja2
+import pytest
+from pydantic import BaseModel
+
+from autominds import prompts
+from autominds.config import ModelsConfig
+from autominds.llm import LLM, LLMOutputError, extract_json
+from tests.fakes import FakeLLM
+
+
+class Out(BaseModel):
+    name: str
+    count: int
+
+
+def _models():
+    return ModelsConfig.model_validate({
+        "providers": {"p": {"base_url": "http://x", "api_key_env": "K"}},
+        "models": {k: {"provider": "p", "model_id": k, "open_weight": True, "family": "f"}
+                   for k in ("m1", "m2")},
+        "roles": {"analyst": ["m1", "m2"]},
+    })
+
+
+class StubGateway:
+    def __init__(self, bus, replies):
+        self.bus, self.replies, self.requests = bus, list(replies), []
+
+    def chat(self, run_id, agent, task_id, body):
+        self.requests.append(body)
+        return {"choices": [{"message": {"role": "assistant", "content": self.replies.pop(0)}}]}
+
+
+@pytest.fixture
+def fake_gateway(bus):
+    def make(*replies):
+        return StubGateway(bus, replies)
+    return make
+
+
+GOOD = '{"name": "a", "count": 1}'
+BAD = '{"name": "a"}'
+
+
+def test_extract_json_handles_fences_and_prose():
+    assert extract_json('Sure!\n```json\n{"a":1}\n```') == {"a": 1}
+    assert extract_json('x {"a":{"b":2}} y') == {"a": {"b": 2}}
+    assert extract_json('here: [1, {"s": "}"}] done') == [1, {"s": "}"}]
+
+
+def test_extract_json_raises_on_garbage():
+    with pytest.raises(ValueError):
+        extract_json("no json here")
+    with pytest.raises(ValueError):
+        extract_json("{broken")
+
+
+def test_json_retries_once_with_validation_error(fake_gateway):
+    gw = fake_gateway(BAD, GOOD)
+    out = LLM(gw, "r1", _models()).json("analyst", [{"role": "user", "content": "go"}], Out)
+    assert out == Out(name="a", count=1)
+    assert len(gw.requests) == 2
+    assert gw.requests[1]["model"] == "m1"
+    msgs = gw.requests[1]["messages"]
+    assert msgs[-2] == {"role": "assistant", "content": BAD}
+    assert "count" in msgs[-1]["content"]
+    assert gw.requests[0]["response_format"] == {"type": "json_object"}
+
+
+def test_json_escalates_to_next_model_then_raises(fake_gateway, db, bus):
+    gw = fake_gateway(BAD, BAD, "not json", BAD)
+    with pytest.raises(LLMOutputError) as ei:
+        LLM(gw, "r1", _models()).json("analyst", [{"role": "user", "content": "go"}], Out)
+    assert [r["model"] for r in gw.requests] == ["m1", "m1", "m2", "m2"]
+    assert len(gw.requests[2]["messages"]) == 1  # escalation restarts from the original messages
+    assert ei.value.raw == BAD and "count" in ei.value.errors
+    row = db.query("SELECT actor, payload_json FROM events WHERE type='escalation'")
+    assert len(row) == 1 and row[0]["actor"] == "analyst"
+    assert '"from": "m1"' in row[0]["payload_json"] and '"to": "m2"' in row[0]["payload_json"]
+
+
+def test_json_escalated_model_can_succeed(fake_gateway):
+    gw = fake_gateway(BAD, BAD, GOOD)
+    assert LLM(gw, "r1", _models()).json("analyst", [], Out).count == 1
+
+
+def test_text_returns_content_and_none_is_empty(fake_gateway):
+    gw = fake_gateway("hi", None)
+    llm = LLM(gw, "r1", _models())
+    assert llm.text("analyst", [], model_key="m2", max_tokens=5, temperature=0.5) == "hi"
+    assert gw.requests[0]["model"] == "m2" and gw.requests[0]["max_tokens"] == 5
+    assert gw.requests[0]["temperature"] == 0.5
+    assert llm.text("analyst", []) == ""
+
+
+def test_render_strict_undefined(tmp_path, monkeypatch):
+    (tmp_path / "t.md").write_text("Hello {{ who }}", encoding="utf-8")
+    monkeypatch.setattr(prompts, "PROMPTS_DIR", tmp_path)
+    assert prompts.render("t", who="x") == "Hello x"
+    with pytest.raises(jinja2.UndefinedError):
+        prompts.render("t")
+
+
+def test_fake_llm_script_and_calls():
+    f = FakeLLM({"analyst": ["t", Out(name="z", count=2), GOOD]})
+    assert f.text("analyst", []) == "t"
+    assert f.json("analyst", [], Out).name == "z"
+    assert f.json("analyst", [], Out, task_id=3).count == 1
+    assert [c["kind"] for c in f.calls] == ["text", "json", "json"]
+    assert f.calls[2]["task_id"] == 3
+    with pytest.raises(AssertionError, match="analyst"):
+        f.text("analyst", [])

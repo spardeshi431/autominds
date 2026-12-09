@@ -54,6 +54,7 @@ class HiddenLowStockTest {
     }
 
     @Test void invalidThresholdIs400() throws Exception {
+        mvc.perform(get("/items/low-stock").param("threshold", "3")).andExpect(status().isOk());
         mvc.perform(get("/items/low-stock").param("threshold", "abc")).andExpect(status().isBadRequest());
         mvc.perform(get("/items/low-stock").param("threshold", "-1")).andExpect(status().isBadRequest());
     }

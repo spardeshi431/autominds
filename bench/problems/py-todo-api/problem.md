@@ -18,4 +18,5 @@ You are given a working FastAPI todo service (`repo/`, in-memory store). Todos h
 
 ## Constraints
 - Keep the in-memory store, FastAPI, and the existing test layout; add your own tests.
+- The ASGI app object stays at `app.main:app` (the documented run command).
 - Run command must honour `$PORT` (see README).

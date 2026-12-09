@@ -14,7 +14,8 @@ def test_create_with_tags(client):
 
 def test_default_tags_empty(client):
     assert mk(client, "a")["tags"] == []
-    assert client.get("/todos/1").json()["tags"] == []
+    t = mk(client, "b")
+    assert client.get(f"/todos/{t['id']}").json()["tags"] == []
 
 
 def test_filter_by_tag(client):
@@ -58,6 +59,7 @@ def test_cr_filter_case_insensitive(client):
     mk(client, "a", ["Work"])
     r = client.get("/todos", params={"tag": "WORK"})
     assert [t["title"] for t in r.json()] == ["a"]
+    assert client.get("/todos", params={"tag": "HOME"}).json() == []
 
 
 def test_cr_tags_counts_merge_variants(client):

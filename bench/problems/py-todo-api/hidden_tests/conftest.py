@@ -1,11 +1,12 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main
+from app.main import app
 
 
 @pytest.fixture()
 def client():
-    main._todos.clear()
-    main._next_id = 1
-    return TestClient(main.app)
+    c = TestClient(app)
+    for t in c.get("/todos").json():
+        c.delete(f"/todos/{t['id']}")
+    return c

@@ -16,3 +16,19 @@ Do manual checks in a tmp copy, never inside `repo/`.
 | java-inventory | `./mvnw -q -B test` | copy `hidden_tests/*.java` into `src/test/java/com/example/inventory/`, then `./mvnw -q -B test -Dtest='Hidden*'` |
 
 The Maven wrapper (`mvnw` uses `wget` if installed, otherwise `curl`) downloads Maven 3.9.9 on first run; needs network.
+
+A problem with no change request sets both `change_request_file` and `change_request_after_min` to `null` (and has no change_request.md), e.g. java-inventory.
+
+## mvnw download and wget/TLS
+`mvnw` prefers `wget` when installed. On machines where `wget` fails TLS verification (unknown CA, e.g. behind a proxy) the first `./mvnw` fails with "wget: Failed to fetch". Either fix wget's CA config, or pre-warm `~/.m2/wrapper` once by running `./mvnw -v` with a wget-to-curl shim on PATH (curl verifies TLS properly):
+
+    mkdir -p /tmp/shim && cat > /tmp/shim/wget <<'EOF'
+    #!/bin/bash
+    url=""; out=""
+    while [ $# -gt 0 ]; do case "$1" in -O) out="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
+    exec curl -fsSL -o "$out" "$url"
+    EOF
+    chmod +x /tmp/shim/wget
+    PATH=/tmp/shim:$PATH ./mvnw -v
+
+After pre-warming, plain `./mvnw` finds the cached Maven and does not download again.

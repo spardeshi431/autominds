@@ -1,4 +1,5 @@
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -127,9 +128,12 @@ def test_gate_lists_modified_existing_tests_without_failing(gate_env):
 
 def test_gate_reports_test_timeout(gate_env):
     gate_env.ctx.cfg.factory.limits.command_timeout_s = 1
+    t0 = time.monotonic()
     r = gate_env.gate(commands=_commands(test="sleep 30"))
+    assert time.monotonic() - t0 < 5
     assert not r.passed and "test command timed out" in r.reasons
     assert r.tests is None
+    assert r.reasons == ["test command timed out"]
 
 
 def test_gate_no_test_command(gate_env):
@@ -170,3 +174,46 @@ def test_install_runs_only_when_manifest_changed(gate_env):
     (gate_env.repo / "requirements.txt").write_text("pytest\nnew-dep\n")
     gate_env.gate(commands=cmds)
     assert (gate_env.repo / "installed.flag").exists()
+
+
+def test_denied_commands_fail_gate_but_still_report(gate_env):
+    _add_mul(gate_env)
+    r = gate_env.gate(commands=_commands(test="sudo true"))
+    assert not r.passed and "command denied: test" in r.reasons
+    events = gate_env.ctx.db.query("SELECT type FROM events WHERE run_id='run-test'")
+    assert any(e["type"] == "gate.result" for e in events)
+    assert (gate_env.ctx.art_dir / "gate_1.json").exists()
+    r = gate_env.gate(commands=_commands(build="sudo true", lint="sudo true", install="sudo true"))
+    assert "command denied: build" in r.reasons and r.lint_ok is None
+
+
+def test_contract_grep_is_audited(gate_env):
+    _add_mul(gate_env)
+    gate_env.gate(_task(contract_items=["C-1"]))
+    row = gate_env.ctx.db.one(
+        "SELECT agent, task_id FROM tool_commands WHERE cmd LIKE '%git grep%'")
+    assert row["agent"] == "gate" and row["task_id"] == 1
+
+
+def test_nonzero_exit_with_zero_failures_fails(gate_env):
+    _add_mul(gate_env)
+    r = gate_env.gate(commands=_commands(test=TEST_CMD + "; exit 3"))
+    assert not r.passed
+    assert "test command exited 3 with no failing tests reported" in r.reasons
+
+
+def test_ids_unknown_failures_compared_to_baseline(gate_env):
+    _add_mul(gate_env)
+    cmds = _commands(test="echo '2 failed, 3 passed in 0.1s'; exit 1", test_report=None)
+    base1 = gate_env.baseline.model_copy(update={"failed": 1, "exit_code": 1})
+    r = gate_env.gate(commands=cmds, baseline=base1)
+    assert "tests failed: 2 failing (baseline 1), ids unknown" in r.reasons
+    base2 = gate_env.baseline.model_copy(update={"failed": 2, "exit_code": 1})
+    r = gate_env.gate(commands=cmds, baseline=base2)
+    assert not any("ids unknown" in x for x in r.reasons)
+
+
+def test_exit_code_only_parse_fails(gate_env):
+    _add_mul(gate_env)
+    r = gate_env.gate(commands=_commands(test="echo nothing parseable; exit 1", test_report=None))
+    assert "tests failed but the failing list is unknown" in r.reasons

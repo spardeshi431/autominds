@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from autominds.artifacts import PlanTask, Spec
 from autominds.db import now_iso
 from autominds.events import EventType
+from autominds.workspace.shell import CmdResult, CommandDenied
 from autominds.stations.base import RunContext
 from autominds.stations.scout import MANIFESTS
 from autominds.workspace.detect import Commands
@@ -80,22 +81,33 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
     git.exclude(SCRATCH_EXCLUDES)
     git.stage_all()  # hands never commit; the gate judges the staged working tree
 
-    def sh(cmd: str):
-        return ctx.shell.run(ctx.run_id, AGENT, cmd, ctx.workdir, task_id=task.id,
-                             timeout_s=limits.command_timeout_s)
+    def sh(cmd: str, which: str) -> CmdResult | None:
+        """None means the command was denied by the shell deny-list."""
+        try:
+            return ctx.shell.run(ctx.run_id, AGENT, cmd, ctx.workdir, task_id=task.id,
+                                 timeout_s=limits.command_timeout_s)
+        except CommandDenied:
+            return None
 
     reasons: list[str] = []
     changed = git.changed_files(base_ref, None)
     touched = {PurePosixPath(p).name for c in changed for p in (c.path, c.old_path or c.path)}
     if commands.install and touched & (set(MANIFESTS) | LOCK_FILES):
-        sh(commands.install)
+        if sh(commands.install, "install") is None:
+            ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT, "install command denied",
+                         task_id=task.id, command="install")
 
     build_ok = None
     if commands.build:
-        build_ok = sh(commands.build).exit_code == 0
-        if not build_ok:
-            reasons.append("the build failed")
-    lint_ok = None if not commands.lint else sh(commands.lint).exit_code == 0
+        res = sh(commands.build, "build")
+        if res is None:
+            reasons.append("command denied: build")
+        else:
+            build_ok = res.exit_code == 0
+            if not build_ok:
+                reasons.append("the build failed")
+    lint_res = sh(commands.lint, "lint") if commands.lint else None
+    lint_ok = None if lint_res is None else lint_res.exit_code == 0
 
     tests: TestResult | None = None
     output, new_failures, tests_added = "", [], 0
@@ -103,11 +115,14 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         reasons.append("there is no test command")
     else:
         clear_reports(ctx.workdir, commands.test_report)
-        res = sh(commands.test)
-        output = res.output
-        if res.timed_out:
+        res = sh(commands.test, "test")
+        if res is None:
+            reasons.append("command denied: test")
+        elif res.timed_out:
+            output = res.output
             reasons.append("test command timed out")
         else:
+            output = res.output
             tests = parse_test_output(output, res.exit_code, repo=ctx.workdir,
                                       report_glob=commands.test_report)
             base_failing = baseline.failing if baseline else []
@@ -117,10 +132,13 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
                 reasons.append(f"new test failures: {len(new_failures)}")
             nfail = tests.failed + tests.errors
             base_nfail = (baseline.failed + baseline.errors) if baseline else 0
-            if nfail > 0 and not tests.failing and nfail > base_nfail:
-                reasons.append(f"tests failed: {nfail} failing (baseline {base_nfail}), ids unknown")
-            elif tests.parsed_from == "exit_code" and tests.exit_code != 0:
+            if tests.parsed_from == "exit_code" and tests.exit_code != 0:
                 reasons.append("tests failed but the failing list is unknown")
+            elif nfail > 0 and not tests.failing and nfail > base_nfail:
+                reasons.append(f"tests failed: {nfail} failing (baseline {base_nfail}), ids unknown")
+            elif (tests.exit_code != 0 and nfail == 0
+                  and (baseline is None or baseline.exit_code == 0)):
+                reasons.append(f"test command exited {tests.exit_code} with no failing tests reported")
 
     changes = analyze_test_changes(git, base_ref)
     if changes.deleted:
@@ -131,7 +149,11 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         reasons.append("tests skipped: " + ", ".join(changes.skipped_added))
 
     wanted = set(task.contract_items)
-    contract_missing = check_contract(ctx.workdir, [c for c in spec.contract if c.id in wanted])
+    contract_errors: list[str] = []
+    contract_missing = check_contract(ctx.workdir, [c for c in spec.contract if c.id in wanted],
+                                      shell=ctx.shell, run_id=ctx.run_id, task_id=task.id,
+                                      errors=contract_errors)
+    reasons += [f"contract check error: {i}" for i in contract_errors]
     if contract_missing:
         reasons.append(f"contract items missing: {', '.join(contract_missing)}")
 

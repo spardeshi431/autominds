@@ -73,3 +73,12 @@ def test_check_contract(ctx_factory):
              ContractItem(id="C-4", kind="file", value="calc/nope.py"),
              ContractItem(id="C-5", kind="symbol", value="test_add_ints")]  # only in a test file
     assert check_contract(repo, items) == ["C-2", "C-4", "C-5"]
+
+
+def test_check_contract_grep_error_is_reported(ctx_factory, tmp_path):
+    ctx = ctx_factory(repo="pyrepo")
+    errs: list[str] = []
+    items = [ContractItem(id="C-1", kind="symbol", value="add")]
+    # not a git repo: git grep exits 128
+    assert check_contract(tmp_path, items, shell=ctx.shell, run_id=ctx.run_id, errors=errs) == ["C-1"]
+    assert errs == ["C-1"]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from autominds.artifacts import ContractItem
 from autominds.workspace.git import Git
+from autominds.workspace.shell import Shell
 
 _TEST_NAME = re.compile(r"(^test_.*\.py$|_test\.py$|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|_test\.go$)")
 _TEST_DIRS = {"test", "tests", "__tests__"}
@@ -66,16 +68,33 @@ def analyze_test_changes(git: Git, base_ref: str) -> TestChanges:
     return out
 
 
-def check_contract(repo: Path, items: list[ContractItem]) -> list[str]:
-    """Ids of contract items not found: files must exist, everything else must appear in a non-test file."""
+def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = None,
+                   run_id: str | None = None, task_id: int | None = None,
+                   errors: list[str] | None = None) -> list[str]:
+    """Ids of contract items not found: files must exist, everything else must appear in a non-test file.
+
+    With `shell`, git grep is audited (agent "gate"). A grep error (exit > 1) counts the item as
+    missing and, if `errors` is given, its id is appended there.
+    """
     missing = []
     for item in items:
         if item.kind == "file":
             found = (repo / item.value).exists()
         else:
-            r = subprocess.run(["git", "grep", "-l", "-F", "-e", item.value], cwd=repo,
-                               capture_output=True, text=True, errors="replace")
-            found = any(not is_test_file(f) for f in r.stdout.splitlines())
+            cmd = f"git grep -l -F -e {shlex.quote(item.value)}"
+            if shell is not None:
+                r = shell.run(run_id or "", "gate", cmd, repo, task_id=task_id, trusted=True)
+                code, out = r.exit_code, r.output
+            else:
+                p = subprocess.run(cmd, shell=True, cwd=repo, capture_output=True, text=True,
+                                   errors="replace")
+                code, out = p.returncode, p.stdout
+            if code > 1:
+                if errors is not None:
+                    errors.append(item.id)
+                found = False
+            else:
+                found = any(not is_test_file(f) for f in out.splitlines())
         if not found:
             missing.append(item.id)
     return missing

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from autominds.artifacts import Plan, PlanTask, Spec
+from autominds.clock import FreezeClock
 from autominds.config import AppConfig
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
@@ -40,6 +41,7 @@ from autominds.stations.reporter import run_report
 from autominds.stations.reviewer import run_reviewer
 from autominds.stations.scout import ScoutResult, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
+from autominds.status_reporter import StatusReporter
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import Git, GitError
 from autominds.workspace.repomap import RepoMap
@@ -61,6 +63,8 @@ STATION_AGENT = {"final_qa": "qa", "final_qa_recheck": "qa", "deploy": "deployer
 COVERAGE_TITLE = "Coverage: tests for "
 COVERAGE_DECISION = "coverage task added"
 COVERAGE_FILES = 8
+FREEZE = "freeze"
+MIN_HANDS_S = 60
 
 
 class _Stop(Exception):
@@ -69,6 +73,10 @@ class _Stop(Exception):
     def __init__(self, status: str):
         super().__init__(status)
         self.status = status
+
+
+class _Freeze(Exception):
+    """Raised inside a task attempt when the final or frozen phase begins."""
 
 
 @dataclass
@@ -96,6 +104,7 @@ class _TaskRun:
     review_items: list[str] = field(default_factory=list)
     base_ref: str | None = None
     model: str | None = None
+    wind_down_attempt: bool = False
 
 
 def _local_now() -> datetime:
@@ -120,6 +129,7 @@ class Orchestrator:
         self._threads: dict[str, threading.Thread] = {}
         self._active: set[str] = set()
         self._flags: dict[str, str] = {}
+        self._phases: dict[str, str | None] = {}
 
     # ---------------------------------------------------------------- public API
 
@@ -210,9 +220,12 @@ class Orchestrator:
     def _run(self, run_id: str, resuming: bool) -> None:
         status, error, tb = "failed", "run thread ended without finishing", ""
         intake: IntakeRunner | None = None
+        reporter: StatusReporter | None = None
         try:
             row = self._run_row(run_id)
             ctx = self._context(row)
+            reporter = StatusReporter(self.cfg.status, self.db, self.bus, run_id)
+            reporter.start()
             if self.cfg.factory.intake_adapters:
                 intake = IntakeRunner(build_adapters(self.cfg.factory.intake_adapters), self.db,
                                       self.bus, run_id)
@@ -240,6 +253,8 @@ class Orchestrator:
                 if self._flags.pop(run_id, None) == "abort" and status != "done":
                     status = "aborted"
                 self._finish(run_id, status, error, tb)
+            if reporter is not None:
+                reporter.stop()  # after the run row is final: its last post reports the end state
 
     def _finish(self, run_id: str, status: str, error: str | None = None, tb: str = "") -> None:
         self.db.update("runs", {"id": run_id}, status=status, error=error)
@@ -260,9 +275,11 @@ class Orchestrator:
         workdir = run_dir / "repo"
         llm = (self.llm_factory(run_id) if self.llm_factory
                else LLM(self.gateway, run_id, self.cfg.models))
+        overrides = {k: row[k] for k in ("freeze_at", "checkpoint_at") if row.get(k)}
+        clock = FreezeClock(factory.clock.model_copy(update=overrides), now=self.now)
         return RunContext(run_id=run_id, cfg=self.cfg, db=self.db, bus=self.bus, shell=shell,
                           git=Git(shell, run_id, workdir), llm=llm, workdir=workdir,
-                          art_dir=run_dir / "artifacts", human=self.human)
+                          art_dir=run_dir / "artifacts", human=self.human, clock=clock)
 
     # ---------------------------------------------------------------- run sequence
 
@@ -296,12 +313,16 @@ class Orchestrator:
         self._task_loop(ctx, st)
 
         commands = st.scout.commands
-        acceptance = self._station(
-            ctx, "final_qa", lambda: run_final_qa(ctx, st.spec, commands, target),
-            load=lambda: Acceptance.model_validate_json(ctx.read_artifact("acceptance.json")))
-        self._coverage(ctx, st, acceptance)
-        self._station(ctx, "deploy", lambda: self._deploy(ctx, commands, target))
+        if self._phase(ctx) != "frozen":  # frozen: no final QA and no deploy, only the report
+            acceptance = self._station(
+                ctx, "final_qa", lambda: run_final_qa(ctx, st.spec, commands, target),
+                load=lambda: Acceptance.model_validate_json(ctx.read_artifact("acceptance.json")))
+            self._coverage(ctx, st, acceptance)
+        if self._phase(ctx) != "frozen":
+            self._station(ctx, "deploy", lambda: self._deploy(ctx, commands, target))
         self._station(ctx, "report", lambda: run_report(ctx))
+        if self._phase(ctx) == "final":  # the last push of the target before the freeze
+            ctx.git.push(target)
 
     # ---------------------------------------------------------------- coverage task
 
@@ -348,7 +369,12 @@ class Orchestrator:
                 self._decide_once(ctx, COVERAGE_DECISION, task_id=existing["id"])
             task = next(t for t in st.plan.tasks if t.id == existing["id"])
             if existing["status"] in RUNNABLE:
-                self._do_task(ctx, st, task)
+                if self._phase(ctx) == "normal":
+                    self._do_task(ctx, st, task)
+                else:
+                    self._skip_freeze(ctx, [task.id])
+        if self._phase(ctx) == "frozen":
+            return
         commands = st.scout.commands
         self._station(
             ctx, "final_qa_recheck", lambda: run_final_qa(ctx, st.spec, commands, st.target),
@@ -561,6 +587,61 @@ class Orchestrator:
         if flag == "pause":
             raise _Stop("paused")
         self._budget_check(ctx)
+        self._clock_tick(ctx)
+
+    # ---------------------------------------------------------------- freeze clock
+
+    def _phase(self, ctx: RunContext) -> str:
+        return "normal" if ctx.clock is None else ctx.clock.phase()
+
+    def _clock_tick(self, ctx: RunContext) -> None:
+        """Emit clock.phase on every change; push the target once at the checkpoint time."""
+        if ctx.clock is None:
+            return
+        phase = ctx.clock.phase()
+        if ctx.run_id not in self._phases:  # first look in this process: resume from the log
+            last = ctx.db.one("SELECT payload_json FROM events WHERE run_id=? AND type=? "
+                              "ORDER BY id DESC LIMIT 1", (ctx.run_id, str(EventType.CLOCK_PHASE)))
+            self._phases[ctx.run_id] = json.loads(last["payload_json"]).get("to") if last else None
+        before = self._phases[ctx.run_id]
+        if phase != before:
+            self._phases[ctx.run_id] = phase
+            self.bus.emit(ctx.run_id, EventType.CLOCK_PHASE, ACTOR, f"phase: {before} -> {phase}",
+                          **{"from": before, "to": phase})
+        cloned = (ctx.workdir / ".git").is_dir()  # nothing to push before the scout has run
+        if phase != "frozen" and cloned and ctx.clock.checkpoint_due() and ctx.db.one(
+                "SELECT 1 FROM events WHERE run_id=? AND type=?",
+                (ctx.run_id, str(EventType.CHECKPOINT))) is None:
+            self._checkpoint(ctx)
+
+    def _checkpoint(self, ctx: RunContext) -> None:
+        target = self._run_row(ctx.run_id)["target_branch"] or "main"
+        pushed = ctx.git.push(target)
+        sha = ctx.shell.run(ctx.run_id, ACTOR, f"git rev-parse {target}", ctx.workdir).output.strip()
+        self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR,
+                      f"checkpoint: {target} {'pushed' if pushed else 'push failed'}",
+                      pushed=pushed, sha=sha)
+
+    def _skip_freeze(self, ctx: RunContext, task_ids: list[int]) -> None:
+        phase = self._phase(ctx)
+        rows = self._task_rows(ctx)
+        for task_id in task_ids:
+            ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task_id}, status="skipped",
+                          blocked_reason=FREEZE)
+            self.bus.emit(ctx.run_id, EventType.TASK_STATUS, ACTOR, f"task {task_id}: skipped",
+                          task_id=task_id, status="skipped", attempts=rows[task_id]["attempts"])
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, FREEZE, task_id=task_id,
+                          phase=phase)
+
+    def _hands_timeout(self, ctx: RunContext) -> int:
+        """The hands never run into the final phase (ruling 7)."""
+        timeout = self.cfg.factory.limits.hands_timeout_s
+        left = None if ctx.clock is None else ctx.clock.seconds_to_final()
+        return timeout if left is None else int(min(timeout, max(MIN_HANDS_S, left)))
+
+    def _freeze_check(self, ctx: RunContext) -> None:
+        if self._phase(ctx) in ("final", "frozen"):
+            raise _Freeze()
 
     def _budget_check(self, ctx: RunContext) -> None:
         budget = self.cfg.factory.limits.run_token_budget
@@ -606,6 +687,11 @@ class Orchestrator:
     def _task_loop(self, ctx: RunContext, st: _RunState) -> None:
         while True:
             self._boundary(ctx)
+            if self._phase(ctx) != "normal":  # nothing new starts once the wind-down begins
+                rows = self._task_rows(ctx)
+                self._skip_freeze(ctx, [t.id for t in st.plan.tasks
+                                        if rows.get(t.id, {}).get("status") in RUNNABLE])
+                break
             self._apply_change_requests(ctx, st)
             task = self._next_task(ctx, st.plan, self._task_rows(ctx))
             if task is None:
@@ -662,6 +748,8 @@ class Orchestrator:
         ladder = self.cfg.models.ladder("developer")
         if not ladder:
             raise RuntimeError("no developer model available: check roles.developer in models.yaml")
+        if self._phase(ctx) != "normal":  # no escalation during the wind-down
+            return ladder[0]
         wants_up = retry or attempts >= self.cfg.factory.limits.max_fix_attempts
         if wants_up and len(ladder) > 1 and not self.budget_exhausted.get(ctx.run_id):
             return ladder[1]
@@ -689,7 +777,9 @@ class Orchestrator:
         """
         task_id = tr.task.id
         try:
-            if ctx.git.current_branch() == tr.branch:
+            if ctx.git.current_branch() == tr.branch and self._phase(ctx) == "frozen":
+                ctx.git.reset_hard()  # frozen: no git writes, the edits are dropped
+            elif ctx.git.current_branch() == tr.branch:
                 sha = ctx.git.commit_all(f"chore(task-{task_id}): blocked work in progress\n\n{reason}")
                 if sha:
                     self.bus.emit(ctx.run_id, EventType.GIT_COMMIT, ACTOR,
@@ -734,6 +824,11 @@ class Orchestrator:
         escalated = False
         while tr.attempts < limit:
             self._boundary(ctx)
+            phase = self._phase(ctx)
+            if phase in ("final", "frozen") or (phase == "wind_down" and tr.wind_down_attempt):
+                self._block(ctx, st, tr, FREEZE)  # the one wind-down attempt is spent
+                return
+            tr.wind_down_attempt = tr.wind_down_attempt or phase == "wind_down"
             tr.model = self._developer_model(ctx, tr.attempts, retry)
             if ladder0 and tr.model != ladder0[0] and not escalated:
                 escalated = True
@@ -744,6 +839,9 @@ class Orchestrator:
                 outcome = self._attempt(ctx, st, tr)
             except _Stop:
                 raise
+            except _Freeze:
+                self._block(ctx, st, tr, FREEZE)
+                return
             except Exception as exc:  # noqa: BLE001 - any error inside an attempt is a failed attempt
                 tr.failure = f"{type(exc).__name__}: {exc}"
                 tr.attempts += 1
@@ -775,6 +873,7 @@ class Orchestrator:
         """One hands -> gate -> reviewer -> merge pass. Returns "merged", "review" or "failed"."""
         limits = self.cfg.factory.limits
         task = tr.task
+        self._freeze_check(ctx)
         if tr.base_ref is None:
             tr.base_ref = self._fresh_branch(ctx, tr.branch, st.target)
         self._status(ctx, tr, "developing")
@@ -787,12 +886,13 @@ class Orchestrator:
         result = self._station(
             ctx, "developer",
             partial(self.hands.run, brief, ctx.workdir, tr.model, self.gateway_url,
-                    limits.hands_timeout_s, index),
+                    self._hands_timeout(ctx), index),
             task.id, model_key=tr.model, skip_done=False)
         if not result.ok:
             tr.failure = result.error or "the hands failed without an error message"
             return "failed"
 
+        self._freeze_check(ctx)
         self._status(ctx, tr, "gating")
         gate = self._station(
             ctx, "gate",
@@ -803,6 +903,7 @@ class Orchestrator:
             tr.failure = gate.failure_text
             return "failed"
 
+        self._freeze_check(ctx)
         self._status(ctx, tr, "reviewing")
         review = self._station(
             ctx, "reviewer",
@@ -817,6 +918,7 @@ class Orchestrator:
                 return "review"
             open_items = [i.text for i in review.items]
 
+        self._freeze_check(ctx)
         try:
             self._station(ctx, "merge", partial(run_merge, ctx, task, st.target), task.id,
                           skip_done=False)

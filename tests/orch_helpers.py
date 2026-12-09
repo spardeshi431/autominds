@@ -1,8 +1,11 @@
 import json
 import subprocess
 import sys
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -18,6 +21,14 @@ from tests.fakes import FakeLLM
 from tests.fakes_hands import FakeHands
 
 TIMEOUT = 120
+KOLKATA = ZoneInfo("Asia/Kolkata")
+MORNING = datetime(2026, 12, 12, 10, 0, tzinfo=KOLKATA)  # well before every phase boundary
+
+
+def morning_now():
+    """A tz-aware clock that starts at 10:00 on the buildathon day and ticks in real time."""
+    t0 = time.monotonic()
+    return lambda: MORNING + timedelta(seconds=time.monotonic() - t0)
 
 MUL = {"calc/mul.py": "def mul(a, b):\n    return a * b\n",
        "tests/test_mul.py": "from calc.mul import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"}
@@ -70,7 +81,8 @@ def orch_env(tmp_path, monkeypatch):
                           llm=FakeLLM({}), hands=FakeHands({}))
     env.ladder = cfg.models.ladder("developer")
     env.orch = Orchestrator(cfg, db, bus, gateway=None, hands=env.hands,
-                            gateway_url="http://gateway.test", llm_factory=lambda run_id: env.llm)
+                            gateway_url="http://gateway.test", llm_factory=lambda run_id: env.llm,
+                            now=morning_now())
 
     def create(plan, reviews=None, repo_url=None, spec=None):
         env.llm.script.update({

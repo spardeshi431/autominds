@@ -100,8 +100,8 @@ class Limits(BaseModel):
 
 
 class ClockCfg(BaseModel):
-    checkpoint_at: str = "13:30"
-    freeze_at: str = "15:30"
+    checkpoint_at: str | None = "13:30"
+    freeze_at: str | None = "15:30"
     tz: str = "Asia/Kolkata"
     wind_down_min: int = 30
     final_min: int = 10

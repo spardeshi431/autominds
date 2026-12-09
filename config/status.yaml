@@ -4,4 +4,12 @@ method: POST
 interval_s: 180
 headers: {}
 body_format: json
-fields: {}
+fields:
+  team: "AutoMinds"
+  task: "{{ m.current_task_index }} of {{ m.tasks_total }} · {{ m.current_task_title }}"
+  station: "{{ m.station }}"
+  tests: "{{ m.tests_passing }} of {{ m.tests_total }} passing"
+  commits: "{{ m.commits }}"
+  cost: "${{ '%.2f'|format(m.cost_usd) }}"
+  stuck_on: "{{ m.stuck_on }}"
+  percent_complete: "{{ m.percent_complete|round|int }}"

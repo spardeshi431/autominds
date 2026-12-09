@@ -11,6 +11,8 @@ from autominds.workspace.shell import CmdResult, Shell
 
 GIT = 'git -c user.name="AutoMinds Factory" -c user.email=autominds@local'
 PUSH_TIMEOUT_S = 120
+SCRATCH_EXCLUDES = [".autominds/", ".venv/", "node_modules/", "__pycache__/", "*.pyc",
+                    ".pytest_cache/", ".coverage"]
 
 
 class GitError(Exception):
@@ -24,6 +26,7 @@ class GitError(Exception):
 class ChangedFile:
     path: str
     status: Literal["A", "M", "D", "R"]
+    old_path: str | None = None  # set for renames
 
 
 class Git:
@@ -119,11 +122,19 @@ class Git:
                             f"pushed {branch} to {remote}", branch=branch, remote=remote)
         return True
 
-    def diff(self, base: str, head: str = "HEAD") -> str:
-        return self._must(f"diff {shlex.quote(base)} {shlex.quote(head)}")
+    def stage_all(self) -> None:
+        self._must("add -A")
 
-    def changed_files(self, base: str, head: str = "HEAD") -> list[ChangedFile]:
-        out = self._must(f"diff --name-status -M {shlex.quote(base)} {shlex.quote(head)}")
+    @staticmethod
+    def _range(base: str, head: str | None) -> str:
+        """`head=None` compares the index against base (uncommitted, staged work)."""
+        return f"--cached {shlex.quote(base)}" if head is None else f"{shlex.quote(base)} {shlex.quote(head)}"
+
+    def diff(self, base: str, head: str | None = "HEAD") -> str:
+        return self._must(f"diff {self._range(base, head)}")
+
+    def changed_files(self, base: str, head: str | None = "HEAD") -> list[ChangedFile]:
+        out = self._must(f"diff --name-status -M {self._range(base, head)}")
         files = []
         for line in out.splitlines():
             parts = line.split("\t")
@@ -131,7 +142,7 @@ class Git:
                 continue
             status = parts[0][0]
             if status == "R":
-                files.append(ChangedFile(parts[-1], "R"))
+                files.append(ChangedFile(parts[-1], "R", old_path=parts[1]))
             elif status in ("A", "M", "D"):
                 files.append(ChangedFile(parts[1], status))
             else:  # C, T, etc. treated as modifications

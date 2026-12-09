@@ -11,6 +11,7 @@ from autominds.llm import LLMOutputError
 from autominds.prompts import render
 from autominds.stations.base import RunContext
 from autominds.workspace.detect import Commands, detect_commands, is_greenfield
+from autominds.workspace.git import SCRATCH_EXCLUDES
 from autominds.workspace.repomap import SKIP_DIRS, RepoMap, build_repo_map
 from autominds.workspace.testparse import (
     TestResult,
@@ -91,7 +92,7 @@ def run_scout(ctx: RunContext, repo_url: str | None) -> ScoutResult:
     cfg = ctx.cfg
     ctx.agent(AGENT, "working", "cloning repository")
     ctx.git.clone(repo_url)
-    ctx.git.exclude([".autominds/", ".venv/", "node_modules/"])
+    ctx.git.exclude(SCRATCH_EXCLUDES)
     greenfield = is_greenfield(ctx.workdir)
     readme, tree = _readme(ctx.workdir), _tree(ctx.workdir)
 

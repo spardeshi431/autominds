@@ -110,3 +110,15 @@ def test_commit_message_with_deny_word_and_shell_chars_is_verbatim(git):
     assert git.commit_all(msg)
     out = git.shell.run("r1", "t", "git log -1 --format=%B", git.repo).output
     assert out.strip() == msg
+
+
+def test_diff_and_changed_files_against_index(git):
+    _write(git, "keep.txt", "one\n")
+    git.commit_all("base")
+    base = git.head_sha()
+    _write(git, "keep.txt", "one\ntwo\n")
+    _write(git, "new.txt")
+    git.stage_all()
+    assert {(c.path, c.status) for c in git.changed_files(base, None)} == {("keep.txt", "M"), ("new.txt", "A")}
+    assert "+two" in git.diff(base, None)
+    assert git.diff(base) == ""  # HEAD default still compares committed state

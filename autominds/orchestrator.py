@@ -47,6 +47,9 @@ TRACEBACK_CHARS = 4000
 IN_FLIGHT = ("developing", "gating", "reviewing")
 RUNNABLE = ("pending", *IN_FLIGHT)
 INTERRUPTED = "interrupted; redone on resume"
+STALE = "process restarted while running"
+RETRY = "retry blocked task {id} once on a fresh branch"
+ERROR_TB_CHARS = 2000
 STATION_AGENT = {"final_qa": "qa", "deploy": "deployer", "report": "reporter"}
 
 
@@ -67,7 +70,22 @@ class _RunState:
     plan: Plan
     context_md: str
     before: TestResult | None
-    last_failure: dict[int, str] = field(default_factory=dict)
+
+
+@dataclass
+class _TaskRun:
+    """Mutable state of one task while the orchestrator works on it."""
+    task: PlanTask
+    branch: str
+    attempts: int
+    rounds: int
+    rounds_base: int  # review rounds used before this call; the retry gets its own allowance
+    invocation: int  # hands invocation index (ruling 5)
+    retry: bool
+    failure: str | None
+    review_items: list[str] = field(default_factory=list)
+    base_ref: str | None = None
+    model: str | None = None
 
 
 def _optional(module: str, name: str) -> Callable | None:
@@ -151,6 +169,15 @@ class Orchestrator:
             thread.join(timeout_s)
         return self._run_row(run_id)["status"]
 
+    def recover_stale(self) -> list[str]:
+        """Mark `running` runs with no live thread in this process `failed` (resumable)."""
+        with self._lock:
+            stale = [r["id"] for r in self.db.query("SELECT id FROM runs WHERE status='running'")
+                     if r["id"] not in self._active]
+            for run_id in stale:
+                self._finish(run_id, "failed", STALE)
+        return stale
+
     # ---------------------------------------------------------------- lifecycle
 
     def _run_dir(self, run_id: str) -> Path:
@@ -178,7 +205,7 @@ class Orchestrator:
         return thread
 
     def _run(self, run_id: str, resuming: bool) -> None:
-        status, error, tb = "done", None, ""
+        status, error, tb = "failed", "run thread ended without finishing", ""
         try:
             row = self._run_row(run_id)
             ctx = self._context(row)
@@ -187,10 +214,14 @@ class Orchestrator:
             if resuming:
                 self._recover_db(ctx)
             self._execute(ctx, row, resuming)
+            status, error = "done", None
         except _Stop as stop:
-            status = stop.status
+            status, error = stop.status, None
         except Exception as exc:  # noqa: BLE001 - any failure ends the run as failed, resumable
             status, error, tb = "failed", f"{type(exc).__name__}: {exc}", traceback.format_exc()
+        except BaseException as exc:  # the thread dies: record it as failed, never as done
+            error, tb = f"{type(exc).__name__}: {exc}", traceback.format_exc()
+            raise
         finally:
             for agent in self.db.query("SELECT agent FROM agent_state WHERE run_id=?", (run_id,)):
                 self.bus.set_agent(run_id, agent["agent"], "idle")
@@ -381,9 +412,13 @@ class Orchestrator:
     def _task_rows(self, ctx: RunContext) -> dict[int, dict]:
         return {r["id"]: r for r in ctx.db.query("SELECT * FROM tasks WHERE run_id=?", (ctx.run_id,))}
 
-    def _next_task(self, plan: Plan, rows: dict[int, dict]) -> PlanTask | None:
+    def _retried(self, ctx: RunContext, task_id: int) -> bool:
+        return ctx.db.one("SELECT 1 FROM events WHERE run_id=? AND type=? AND task_id=? AND summary=?",
+                          (ctx.run_id, str(EventType.DECISION), task_id,
+                           RETRY.format(id=task_id))) is not None
+
+    def _next_task(self, ctx: RunContext, plan: Plan, rows: dict[int, dict]) -> PlanTask | None:
         """First runnable task in plan order, else the first blocked task not yet retried."""
-        limits = self.cfg.factory.limits
         for t in plan.tasks:
             row = rows.get(t.id)
             if (row and row["status"] in RUNNABLE
@@ -391,14 +426,14 @@ class Orchestrator:
                 return t
         for t in plan.tasks:
             row = rows.get(t.id)
-            if row and row["status"] == "blocked" and row["attempts"] <= limits.max_fix_attempts + 1:
+            if row and row["status"] == "blocked" and not self._retried(ctx, t.id):
                 return t
         return None
 
     def _task_loop(self, ctx: RunContext, st: _RunState) -> None:
         while True:
             self._boundary(ctx)
-            task = self._next_task(st.plan, self._task_rows(ctx))
+            task = self._next_task(ctx, st.plan, self._task_rows(ctx))
             if task is None:
                 break
             self._do_task(ctx, st, task)
@@ -419,13 +454,33 @@ class Orchestrator:
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, f"task {t.id} skipped: {reason}",
                           task_id=t.id, reason=reason)
 
-    def _set_task(self, ctx: RunContext, task_id: int, status: str, attempts: int,
-                  review_rounds: int, model_key: str | None, branch: str, **cols) -> None:
-        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task_id}, status=status,
-                      attempts=attempts, review_rounds=review_rounds, model_key=model_key,
-                      branch=branch, **cols)
-        self.bus.emit(ctx.run_id, EventType.TASK_STATUS, ACTOR, f"task {task_id}: {status}",
-                      task_id=task_id, status=status, attempts=attempts)
+    def _status(self, ctx: RunContext, tr: _TaskRun, status: str, **cols) -> None:
+        """Ruling 7: write the task row and emit task.status."""
+        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": tr.task.id}, status=status,
+                      attempts=tr.attempts, review_rounds=tr.rounds, model_key=tr.model,
+                      branch=tr.branch, **cols)
+        self.bus.emit(ctx.run_id, EventType.TASK_STATUS, ACTOR, f"task {tr.task.id}: {status}",
+                      task_id=tr.task.id, status=status, attempts=tr.attempts)
+
+    def _load_task_state(self, ctx: RunContext, task_id: int) -> tuple[str | None, list[str]]:
+        """Failure text and review items persisted in task_<id>_state.json; missing -> (None, [])."""
+        try:
+            data = json.loads(ctx.read_artifact(f"task_{task_id}_state.json"))
+            return data.get("failure"), [str(i) for i in data.get("review_items") or []]
+        except FileNotFoundError:
+            return None, []
+        except (ValueError, AttributeError, TypeError) as exc:
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                          f"unreadable task_{task_id}_state.json; starting without it",
+                          task_id=task_id, error=str(exc))
+            return None, []
+
+    def _save_progress(self, ctx: RunContext, tr: _TaskRun) -> None:
+        """Persist counters and failure context so a pause or crash loses neither."""
+        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": tr.task.id}, attempts=tr.attempts,
+                      review_rounds=tr.rounds)
+        ctx.write_artifact(f"task_{tr.task.id}_state.json", json.dumps(
+            {"failure": tr.failure, "review_items": tr.review_items}, indent=2))
 
     def _developer_model(self, ctx: RunContext, attempts: int, retry: bool) -> str:
         ladder = self.cfg.models.ladder("developer")
@@ -442,123 +497,160 @@ class Orchestrator:
         ctx.git.checkout_new(branch, target)
         return ctx.git.head_sha()
 
-    def _park(self, ctx: RunContext, task_id: int, branch: str, target: str, reason: str) -> None:
-        """Keep a blocked task's edits committed on its branch, then return to the target."""
+    def _recover_workspace(self, ctx: RunContext) -> None:
+        """Undo a failed attempt's workspace damage: a stale index.lock, then reset --hard."""
+        lock = ctx.workdir / ".git" / "index.lock"
+        if lock.exists():
+            lock.unlink()
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "removed stale .git/index.lock")
+        ctx.git.reset_hard()
+
+    def _park(self, ctx: RunContext, tr: _TaskRun, target: str, reason: str) -> None:
+        """Keep a blocked task's edits committed on its branch, then return to the target.
+
+        Never raises: a damaged workspace is reset, and the next task meets any remaining
+        damage as a failed attempt of its own.
+        """
+        task_id = tr.task.id
         try:
-            if ctx.git.current_branch() == branch:
+            if ctx.git.current_branch() == tr.branch:
                 sha = ctx.git.commit_all(f"chore(task-{task_id}): blocked work in progress\n\n{reason}")
                 if sha:
                     self.bus.emit(ctx.run_id, EventType.GIT_COMMIT, ACTOR,
-                                  f"kept blocked work of task {task_id} on {branch}",
-                                  task_id=task_id, sha=sha, branch=branch, wip=True)
-        except GitError as exc:
+                                  f"kept blocked work of task {task_id} on {tr.branch}",
+                                  task_id=task_id, sha=sha, branch=tr.branch, wip=True)
+            ctx.git.checkout(target)
+        except Exception as exc:  # noqa: BLE001 - parking must not end the run
             self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
-                          f"could not keep blocked work of task {task_id}; discarded",
+                          f"could not keep blocked work of task {task_id}; workspace reset",
                           task_id=task_id, error=str(exc))
-            ctx.git.reset_hard()
-        ctx.git.checkout(target)
+            try:
+                self._recover_workspace(ctx)
+                ctx.git.checkout(target)
+            except Exception as exc2:  # noqa: BLE001 - next task's attempt will meet it
+                self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                              f"workspace recovery failed after task {task_id}",
+                              task_id=task_id, error=str(exc2))
+
+    def _block(self, ctx: RunContext, st: _RunState, tr: _TaskRun, reason: str) -> None:
+        self._park(ctx, tr, st.target, reason)
+        self._status(ctx, tr, "blocked", blocked_reason=reason)
 
     def _do_task(self, ctx: RunContext, st: _RunState, task: PlanTask) -> None:
         limits = self.cfg.factory.limits
         row = ctx.db.one("SELECT * FROM tasks WHERE run_id=? AND id=?", (ctx.run_id, task.id))
         attempts, rounds = row["attempts"] or 0, row["review_rounds"] or 0
-        retry = attempts > limits.max_fix_attempts
+        starting_retry = row["status"] == "blocked"
+        retry = starting_retry or (row["status"] in IN_FLIGHT and self._retried(ctx, task.id))
+        failure, review_items = self._load_task_state(ctx, task.id)
+        tr = _TaskRun(task=task, branch=f"autominds/task-{task.id}", attempts=attempts,
+                      rounds=rounds, rounds_base=rounds if retry else 0,
+                      invocation=attempts + rounds, retry=retry, failure=failure,
+                      review_items=review_items)
         limit = attempts + 1 if retry else limits.max_fix_attempts + 1
-        invocation = attempts + rounds
-        rounds_base = rounds if retry else 0  # the retry gets its own review rounds
-        branch = f"autominds/task-{task.id}"
-        failure = st.last_failure.get(task.id)
-        extra = ""
-        if retry:
-            failure = failure or row["blocked_reason"] or ""
-            extra = "\n\n## Repo context\n" + st.context_md
-            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
-                          f"retry blocked task {task.id} once on a fresh branch", task_id=task.id)
+        if starting_retry:
+            tr.failure = tr.failure or row["blocked_reason"] or ""
+            tr.review_items = []  # they described code the fresh branch no longer has
+            self._save_progress(ctx, tr)
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, RETRY.format(id=task.id),
+                          task_id=task.id)
         ladder0 = self.cfg.models.ladder("developer")[:1]
-        review_items: list[str] = []
-        base_ref: str | None = None
-        model: str | None = None
         escalated = False
-
-        def counters() -> None:
-            ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, attempts=attempts,
-                          review_rounds=rounds)
-
-        while attempts < limit:
+        while tr.attempts < limit:
             self._boundary(ctx)
-            model = self._developer_model(ctx, attempts, retry)
-            if ladder0 and model != ladder0[0] and not escalated:
+            tr.model = self._developer_model(ctx, tr.attempts, retry)
+            if ladder0 and tr.model != ladder0[0] and not escalated:
                 escalated = True
                 self.bus.emit(ctx.run_id, EventType.ESCALATION, ACTOR,
-                              f"task {task.id}: escalating {ladder0[0]} -> {model}",
-                              task_id=task.id, **{"from": ladder0[0], "to": model})
-            if base_ref is None:
-                base_ref = self._fresh_branch(ctx, branch, st.target)
-            self._set_task(ctx, task.id, "developing", attempts, rounds, model, branch)
-            brief = build_brief(ctx, task, st.spec, st.scout.repo_map, failure=failure,
-                                review_items=review_items)
-            if extra:
-                brief.failure = (brief.failure or "") + extra
-            result = self._station(
-                ctx, "developer",
-                partial(self.hands.run, brief, ctx.workdir, model, self.gateway_url,
-                        limits.hands_timeout_s, invocation),
-                task.id, model_key=model, skip_done=False)
-            invocation += 1
-            if not result.ok:
-                failure = result.error or "the hands failed without an error message"
-                attempts += 1
-                counters()
-                continue
-
-            self._set_task(ctx, task.id, "gating", attempts, rounds, model, branch)
-            gate = self._station(
-                ctx, "gate",
-                partial(run_gate, ctx, task, st.spec, st.scout.commands, base_ref, st.before,
-                        st.scout.baseline),
-                task.id, skip_done=False)
-            if not gate.passed:
-                failure = gate.failure_text
-                attempts += 1
-                counters()
-                continue
-
-            self._set_task(ctx, task.id, "reviewing", attempts, rounds, model, branch)
-            review = self._station(
-                ctx, "reviewer",
-                partial(run_reviewer, ctx, task, st.spec, ctx.git.diff(base_ref, None), gate,
-                        st.standards.checklist, model, rounds + 1),
-                task.id, skip_done=False)
-            open_items: list[str] = []
-            if review.verdict == "changes_requested":
-                if rounds - rounds_base < limits.max_review_rounds:
-                    review_items = [i.text for i in review.items]
-                    failure = None
-                    rounds += 1
-                    counters()
-                    continue
-                open_items = [i.text for i in review.items]
-
+                              f"task {task.id}: escalating {ladder0[0]} -> {tr.model}",
+                              task_id=task.id, **{"from": ladder0[0], "to": tr.model})
             try:
-                self._station(ctx, "merge", partial(run_merge, ctx, task, st.target), task.id,
-                              skip_done=False)
-            except GitError as exc:
-                failure = f"merge conflict: {exc}"
-                attempts += 1
-                counters()
-                base_ref = None  # the next attempt starts again from the current target
+                outcome = self._attempt(ctx, st, tr)
+            except _Stop:
+                raise
+            except Exception as exc:  # noqa: BLE001 - any error inside an attempt is a failed attempt
+                tr.failure = f"{type(exc).__name__}: {exc}"
+                tr.attempts += 1
+                tr.base_ref = None  # the next attempt starts again from the current target
+                self._save_progress(ctx, tr)
+                self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                              f"task {task.id}: attempt failed with {type(exc).__name__}",
+                              task_id=task.id, error=tr.failure,
+                              traceback=traceback.format_exc()[-ERROR_TB_CHARS:])
+                try:
+                    self._recover_workspace(ctx)
+                except Exception as rexc:  # noqa: BLE001 - block the task, keep the run going
+                    reason = f"workspace recovery failed: {type(rexc).__name__}: {rexc}"
+                    self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, reason, task_id=task.id)
+                    self._block(ctx, st, tr, _first_line(reason))
+                    return
                 continue
-            if review.verdict == "changes_requested":
-                self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "merged with open review items",
-                              task_id=task.id, items=open_items)
-            if gate.tests is not None:
-                st.before = gate.tests
-            st.last_failure.pop(task.id, None)
-            self._set_task(ctx, task.id, "merged", attempts, rounds, model, branch)
-            return
+            if outcome == "merged":
+                self._status(ctx, tr, "merged")
+                return
+            if outcome == "review":
+                tr.rounds += 1
+            else:
+                tr.attempts += 1
+            self._save_progress(ctx, tr)
+        self._block(ctx, st, tr, _first_line(tr.failure))
 
-        reason = _first_line(failure)
-        st.last_failure[task.id] = failure or ""
-        self._park(ctx, task.id, branch, st.target, reason)
-        self._set_task(ctx, task.id, "blocked", attempts, rounds, model, branch,
-                       blocked_reason=reason)
+    def _attempt(self, ctx: RunContext, st: _RunState, tr: _TaskRun) -> str:
+        """One hands -> gate -> reviewer -> merge pass. Returns "merged", "review" or "failed"."""
+        limits = self.cfg.factory.limits
+        task = tr.task
+        if tr.base_ref is None:
+            tr.base_ref = self._fresh_branch(ctx, tr.branch, st.target)
+        self._status(ctx, tr, "developing")
+        brief = build_brief(ctx, task, st.spec, st.scout.repo_map, failure=tr.failure,
+                            review_items=tr.review_items)
+        if tr.retry:  # ruling 6: last failure plus repo context
+            brief.failure = (brief.failure or "") + "\n\n## Repo context\n" + st.context_md
+        index = tr.invocation
+        tr.invocation += 1
+        result = self._station(
+            ctx, "developer",
+            partial(self.hands.run, brief, ctx.workdir, tr.model, self.gateway_url,
+                    limits.hands_timeout_s, index),
+            task.id, model_key=tr.model, skip_done=False)
+        if not result.ok:
+            tr.failure = result.error or "the hands failed without an error message"
+            return "failed"
+
+        self._status(ctx, tr, "gating")
+        gate = self._station(
+            ctx, "gate",
+            partial(run_gate, ctx, task, st.spec, st.scout.commands, tr.base_ref, st.before,
+                    st.scout.baseline),
+            task.id, skip_done=False)
+        if not gate.passed:
+            tr.failure = gate.failure_text
+            return "failed"
+
+        self._status(ctx, tr, "reviewing")
+        review = self._station(
+            ctx, "reviewer",
+            partial(run_reviewer, ctx, task, st.spec, ctx.git.diff(tr.base_ref, None), gate,
+                    st.standards.checklist, tr.model, tr.rounds + 1),
+            task.id, skip_done=False)
+        open_items: list[str] = []
+        if review.verdict == "changes_requested":
+            if tr.rounds - tr.rounds_base < limits.max_review_rounds:
+                tr.review_items = [i.text for i in review.items]
+                tr.failure = None
+                return "review"
+            open_items = [i.text for i in review.items]
+
+        try:
+            self._station(ctx, "merge", partial(run_merge, ctx, task, st.target), task.id,
+                          skip_done=False)
+        except GitError as exc:
+            tr.failure = f"merge conflict: {exc}"
+            tr.base_ref = None  # the next attempt starts again from the current target
+            return "failed"
+        if review.verdict == "changes_requested":
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "merged with open review items",
+                          task_id=task.id, items=open_items)
+        if gate.tests is not None:
+            st.before = gate.tests
+        return "merged"

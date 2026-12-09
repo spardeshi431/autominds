@@ -26,7 +26,7 @@ from autominds.workspace.detect import Commands
 from autominds.workspace.git import GitError
 from tests.conftest import FIXTURES, REPO_ROOT, make_git_repo
 from tests.fakes import FakeLLM
-from tests.fakes_hands import FakeHands
+from tests.fakes_hands import FakeHands, SimulatedCrash
 
 TIMEOUT = 120
 
@@ -238,13 +238,17 @@ def test_retry_after_review_rounds_gets_its_own_rounds(orch_env):
                 if d["summary"] == "merged with open review items"]
 
 
+# the simulated crash kills the run thread, which pytest reports as an unhandled thread exception
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_resume_after_crash_mid_task(orch_env):
     env = orch_env
     env.hands.crash_on.add((2, 0))
     rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {(1, 0): MUL, (2, 0): SUB})
     assert status == "failed"
     row = env.db.one("SELECT error FROM runs WHERE id=?", (rid,))
-    assert row["error"].startswith("RuntimeError: simulated crash")
+    assert row["error"].startswith(f"{SimulatedCrash.__name__}: simulated crash")
+    assert not _events(env, rid, "run.finished")  # a dying thread is never reported as done
+    assert len(_events(env, rid, "run.failed")) == 1
     assert _tasks(env, rid)[2]["status"] == "developing"
     env.hands.crash_on.clear()
     env.orch.resume(rid)
@@ -302,18 +306,23 @@ def test_resume_after_station_failure_reuses_done_stations(orch_env):
     assert _tasks(env, rid)[1]["status"] == "merged"
 
 
-def _on_first_merge(env, monkeypatch, action):
+def _on_event(env, monkeypatch, match, action):
+    """Call action(run_id) right after the first event for which match(type, payload) holds."""
     original = env.bus.emit
     fired = []
 
     def emit(run_id, type, actor, summary, task_id=None, **payload):
         eid = original(run_id, type, actor, summary, task_id=task_id, **payload)
-        if str(type) == "git.merge" and not fired:
+        if not fired and match(str(type), payload):
             fired.append(task_id)
             action(run_id)
         return eid
 
     monkeypatch.setattr(env.bus, "emit", emit)
+
+
+def _on_first_merge(env, monkeypatch, action):
+    _on_event(env, monkeypatch, lambda type_, payload: type_ == "git.merge", action)
 
 
 def test_abort_stops_between_tasks(orch_env, monkeypatch):
@@ -449,3 +458,130 @@ def test_create_run_copies_standards_docs_and_guards_state(orch_env):
         env.orch.resume(rid)
     with pytest.raises(ValueError):
         env.orch.start("r-unknown")
+
+
+def test_hands_exception_is_a_failed_attempt(orch_env):
+    env = orch_env
+    env.hands.raise_on.add((1, 0))
+    rid, status = env.run(_plan(_task(1)), {(1, 1): MUL})
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 1
+    errors = [e for e in _events(env, rid, "error") if e["actor"] == "orchestrator"]
+    assert len(errors) == 1
+    assert errors[0]["payload"]["error"] == "RuntimeError: hands error: task 1 attempt 0"
+    assert "Traceback" in errors[0]["payload"]["traceback"]
+    assert len(errors[0]["payload"]["traceback"]) <= 2000
+    assert env.hands.calls[1]["brief"].failure == "RuntimeError: hands error: task 1 attempt 0"
+
+
+def test_hands_always_raising_blocks_task_and_skips_dependents(orch_env):
+    env = orch_env
+    env.hands.raise_on.update((1, a) for a in range(5))
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {})
+    assert status == "done"
+    tasks = _tasks(env, rid)
+    assert tasks[1]["status"] == "blocked" and tasks[1]["attempts"] == 5
+    assert tasks[1]["blocked_reason"] == "RuntimeError: hands error: task 1 attempt 4"
+    assert tasks[2]["status"] == "skipped" and tasks[2]["blocked_reason"] == "dependency 1 blocked"
+    assert len([e for e in _events(env, rid, "error") if e["actor"] == "orchestrator"]) == 5
+
+
+def test_stale_index_lock_is_cleaned_and_next_attempt_proceeds(orch_env):
+    env = orch_env
+    # attempt 0 leaves a stale index.lock behind, so the gate's `git add -A` fails
+    rid, status = env.run(_plan(_task(1)), {(1, 0): {**MUL, ".git/index.lock": ""}, (1, 1): MUL})
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 1
+    assert env.hands.calls[1]["brief"].failure.startswith("GitError: ")
+    assert any(d["summary"] == "removed stale .git/index.lock" for d in _events(env, rid, "decision"))
+    assert not (env.cfg.factory.runs_dir / rid / "repo" / ".git" / "index.lock").exists()
+    gates = env.db.query("SELECT status FROM stations WHERE run_id=? AND name='gate' ORDER BY id",
+                         (rid,))
+    assert [g["status"] for g in gates] == ["failed", "done"]
+
+
+def test_workspace_recovery_failure_blocks_task_and_run_continues(orch_env, monkeypatch):
+    env = orch_env
+    env.hands.raise_on.add((1, 0))
+    real = env.orch._recover_workspace
+    calls = []
+
+    def broken_once(ctx):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk unhappy")
+        return real(ctx)
+
+    monkeypatch.setattr(env.orch, "_recover_workspace", broken_once)
+    rid, status = env.run(_plan(_task(1), _task(2)), {(1, 1): MUL, (2, 0): SUB})
+    assert status == "done"
+    blocked = [e for e in _events(env, rid, "task.status")
+               if e["task_id"] == 1 and e["payload"]["status"] == "blocked"]
+    assert len(blocked) == 1 and blocked[0]["payload"]["attempts"] == 1
+    tasks = _tasks(env, rid)
+    assert tasks[2]["status"] == "merged"
+    assert tasks[1]["status"] == "merged" and tasks[1]["attempts"] == 1  # merged on its retry
+    assert [(c["task_id"], c["attempt"]) for c in env.hands.calls] == [(1, 0), (2, 0), (1, 1)]
+    assert env.hands.calls[2]["model_key"] == env.ladder[1]
+
+
+def test_pause_after_gate_failure_keeps_failure_context(orch_env, monkeypatch):
+    env = orch_env
+    _on_event(env, monkeypatch, lambda t, p: t == "gate.result" and not p["passed"],
+              env.orch.pause)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): {**BROKEN_ADD, **MUL},
+                                           (1, 1): {**GOOD_ADD, **MUL}})
+    assert status == "paused"
+    assert _tasks(env, rid)[1]["status"] == "gating" and _tasks(env, rid)[1]["attempts"] == 1
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    failure = env.hands.calls[1]["brief"].failure
+    assert failure.startswith("new test failures: 2")
+    assert "Failing tests:\ntests.test_calc::test_add_ints" in failure
+    assert "Test output (tail):" in failure
+    state = json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "task_1_state.json")
+                       .read_text())
+    assert state["failure"].startswith("new test failures: 2") and state["review_items"] == []
+
+
+def test_resume_between_first_pass_and_retry_keeps_full_failure(orch_env, monkeypatch):
+    env = orch_env
+    _on_event(env, monkeypatch, lambda t, p: t == "task.status" and p["status"] == "blocked",
+              env.orch.pause)
+    script = {(1, 3): {**BROKEN_ADD, **MUL}, (1, 4): MUL, (2, 0): SUB}
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), script)
+    assert status == "paused"
+    assert _tasks(env, rid)[1]["status"] == "blocked"
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert {t["status"] for t in _tasks(env, rid).values()} == {"merged"}
+    retry = env.hands.calls[4]
+    assert (retry["task_id"], retry["attempt"], retry["model_key"]) == (1, 4, env.ladder[1])
+    assert retry["brief"].failure.startswith("new test failures: 2")
+    assert "Failing tests:\ntests.test_calc::test_add_ints" in retry["brief"].failure
+    assert retry["brief"].failure.endswith("## Repo context\nrepo context")
+
+
+def test_recover_stale_runs(orch_env, monkeypatch):
+    env = orch_env
+    stale = env.orch.create_run("extend calc", str(env.remote))
+    env.db.update("runs", {"id": stale}, status="running")
+    seen = []
+    _on_first_merge(env, monkeypatch, lambda rid: seen.append(env.orch.recover_stale()))
+    _, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done"
+    assert seen == [[stale]]  # the live run was left alone
+    row = env.db.one("SELECT status, error FROM runs WHERE id=?", (stale,))
+    assert row["status"] == "failed" and row["error"] == "process restarted while running"
+    assert _events(env, stale, "run.failed")[0]["payload"]["error"] == "process restarted while running"
+    assert env.orch.recover_stale() == []
+    plan = _plan(_task(1))
+    env.llm.script.update({"scout": ["repo context"], "analyst": [_spec(plan)], "planner": [plan],
+                           "reviewer": [APPROVE]})
+    env.hands.script[(1, 0)] = SUB  # the shared remote already has the first run's mul
+    env.orch.resume(stale)
+    assert env.orch.wait(stale, timeout_s=TIMEOUT) == "done"
+    assert _tasks(env, stale)[1]["status"] == "merged"

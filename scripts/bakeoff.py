@@ -22,6 +22,7 @@ import yaml
 
 from autominds.app import config_dir, create_app, load_dotenv
 from autominds.artifacts import PlanTask, Spec
+from autominds.bench import parse_hidden, report_glob_for
 from autominds.config import AppConfig, load_config
 from autominds.db import now_iso
 from autominds.hands.brief import build_brief
@@ -29,7 +30,7 @@ from autominds.stations.base import RunContext
 from autominds.workspace.git import Git
 from autominds.workspace.repomap import build_repo_map
 from autominds.workspace.shell import Shell
-from autominds.workspace.testparse import clear_reports, parse_test_output
+from autominds.workspace.testparse import clear_reports
 
 HEADER = ("hands,model,repeat,ok,hidden_passed,hidden_total,llm_calls,tokens_in,tokens_out,"
           "cost_usd,duration_s")
@@ -58,23 +59,6 @@ def repo_test_setup(repo: Path) -> tuple[str | None, str | None]:
         return ("python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt",
                 ".venv/bin/python -m pytest -q")
     return None, None
-
-
-def report_glob_for(workdir: Path) -> str | None:
-    """JUnit report glob for build tools whose console output is too quiet to parse."""
-    if (workdir / "pom.xml").is_file():
-        return "target/surefire-reports/*.xml"
-    if any(workdir.glob("build.gradle*")):
-        return "build/test-results/test/*.xml"
-    return None
-
-
-def parse_hidden(workdir: Path, output: str, exit_code: int) -> tuple[int, int]:
-    """(passed, total) of the hidden run; (0, 0) when nothing could be parsed."""
-    parsed = parse_test_output(output, exit_code, workdir, report_glob_for(workdir))
-    if parsed.parsed_from == "exit_code":
-        return 0, 0
-    return parsed.passed, parsed.total
 
 
 def start_gateway(cfg: AppConfig):

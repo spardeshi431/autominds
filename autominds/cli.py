@@ -10,6 +10,7 @@ from pathlib import Path
 
 import typer
 import uvicorn
+import yaml
 
 from autominds.app import (
     acquire_instance_lock,
@@ -177,6 +178,34 @@ def resume(run_id: str, port: int = typer.Option(None, "--port")):
     code = _follow(fastapi_app, run_id)
     server.should_exit = True
     raise typer.Exit(code)
+
+
+@app.command()
+def bench(problems: str = typer.Option("bench/problems/*", "--problems", help="Glob of problem directories"),
+          profile: str = typer.Option("default", "--profile", help="Label stored on each bench_results row"),
+          models: Path = typer.Option(None, "--models", help="Alternate models.yaml for this bench session"),  # noqa: B008
+          port: int = typer.Option(None, "--port")):
+    """Run bench problems sequentially (copy, run, inject the change request, hidden tests)."""
+    from autominds.bench import load_problem, run_problem
+    from autominds.config import ModelsConfig
+
+    dirs = sorted(p for p in Path().glob(problems) if (p / "problem.yaml").is_file())
+    if not dirs:
+        typer.echo(f"no problems match {problems!r}", err=True)
+        raise typer.Exit(2)
+    cfg = _load(port)
+    if models is not None:
+        cfg.models = ModelsConfig(**(yaml.safe_load(models.read_text()) or {}))
+    lock = _lock_or_exit(cfg)
+    fastapi_app, server = _start_server(cfg, lock)
+    typer.echo(f"{'problem':<24} {'hidden':>8} {'tokens':>10} {'cost':>9} {'minutes':>8}")
+    try:
+        for d in dirs:
+            r = run_problem(fastapi_app.state, load_problem(d), profile)
+            typer.echo(f"{r.problem:<24} {f'{r.hidden_passed}/{r.hidden_total}':>8} {r.tokens:>10} "
+                       f"{f'${r.cost_usd:.4f}':>9} {r.duration_s / 60:>8.1f}")
+    finally:
+        server.should_exit = True
 
 
 @models_app.command("test")

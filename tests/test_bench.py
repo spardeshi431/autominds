@@ -1,0 +1,170 @@
+import shutil
+import sys
+import time
+from types import SimpleNamespace
+
+import yaml
+
+from autominds.bench import load_problem, parse_hidden, run_problem
+from tests.conftest import FIXTURES, REPO_ROOT
+from tests.orch_helpers import APPROVE, MUL, SUB, _plan, _spec, _task
+
+NEG = {"calc/neg.py": "def neg(a):\n    return -a\n",
+       "tests/test_neg.py": "from calc.neg import neg\n\n\ndef test_neg():\n    assert neg(2) == -2\n"}
+HIDDEN = "from calc.mul import mul\n\n\ndef test_hidden_mul():\n    assert mul(2, 3) == 6\n"
+
+
+def _problem_dir(tmp_path, with_cr=True, needs_deploy=False):
+    pdir = tmp_path / "prob"
+    shutil.copytree(FIXTURES / "pyrepo", pdir / "repo", ignore=shutil.ignore_patterns("__pycache__"))
+    (pdir / "hidden_tests").mkdir(parents=True)
+    (pdir / "hidden_tests" / "test_hidden.py").write_text(HIDDEN)
+    (pdir / "problem.md").write_text("Add a mul function to calc.\n")
+    meta = {"name": "tiny-calc", "repo_dir": "repo", "problem_file": "problem.md",
+            "change_request_file": None, "change_request_after_min": None, "time_budget_min": 60,
+            "hidden_tests_dir": "hidden_tests", "hidden_copy_to": "hidden_tests",
+            "hidden_cmd": f"{sys.executable} -m pytest -q hidden_tests", "needs_deploy": needs_deploy}
+    if with_cr:
+        (pdir / "change_request.md").write_text("Also add sub.\n")
+        meta.update(change_request_file="change_request.md", change_request_after_min=0.01)
+    (pdir / "problem.yaml").write_text(yaml.safe_dump(meta))
+    return pdir
+
+
+def _state(env):
+    return SimpleNamespace(cfg=env.cfg, db=env.db, bus=env.bus, orchestrator=env.orch)
+
+
+def test_bench_runs_problem_with_fakes(orch_env):
+    env = orch_env
+    plan1, plan2 = _plan(_task(1), _task(2, deps=[1])), _plan(
+        _task(1), _task(2, deps=[1]), _task(3, deps=[1], files=(), new_files=("calc/sub.py",)))
+    env.llm.script.update({"scout": ["ctx"], "analyst": [_spec(plan1), _spec(plan2)],
+                           "planner": [plan1, plan2], "reviewer": [APPROVE] * 3})
+    env.hands.script.update({(1, 0): MUL, (2, 0): NEG, (3, 0): SUB})
+    real = env.hands.run
+
+    def run(brief, *a, **kw):  # hold task 1 until the bench timer has injected the CR
+        if brief.task_id == 1:
+            deadline = time.monotonic() + 15
+            while (not env.db.query("SELECT 1 FROM change_requests")
+                   and time.monotonic() < deadline):
+                time.sleep(0.02)
+        return real(brief, *a, **kw)
+
+    env.hands.run = run
+    problem = load_problem(_problem_dir(env.tmp))
+    result = run_problem(_state(env), problem, "p1")
+
+    assert result.status == "done"
+    assert (result.hidden_passed, result.hidden_total) == (1, 1)
+    row = env.db.one("SELECT * FROM bench_results WHERE run_id=?", (result.run_id,))
+    assert (row["problem"], row["profile"], row["hidden_passed"], row["hidden_total"]) == (
+        "tiny-calc", "p1", 1, 1)
+    cr = env.db.one("SELECT * FROM change_requests WHERE run_id=?", (result.run_id,))
+    assert cr["status"] == "applied" and cr["source"] == "adapter" and "sub" in cr["text"]
+    tr = env.db.one("SELECT * FROM test_runs WHERE run_id=? AND phase='hidden'", (result.run_id,))
+    assert tr["task_id"] is None and (tr["passed"], tr["total"]) == (1, 1)
+    run_row = env.db.one("SELECT * FROM runs WHERE id=?", (result.run_id,))
+    assert run_row["checkpoint_at"] is None and run_row["freeze_at"] == "11:00"  # 10:00 + 60 min
+    assert (env.cfg.factory.runs_dir / "bench-src").is_dir()
+
+
+def test_bench_problem_without_change_request(orch_env):
+    env = orch_env
+    plan = _plan(_task(1))
+    env.llm.script.update({"scout": ["ctx"], "analyst": [_spec(plan)], "planner": [plan],
+                           "reviewer": [APPROVE]})
+    env.hands.script.update({(1, 0): MUL})
+    problem = load_problem(_problem_dir(env.tmp, with_cr=False))
+    assert problem.change_request_file is None and problem.change_request_after_min is None
+    result = run_problem(_state(env), problem)
+    assert (result.status, result.hidden_passed, result.hidden_total) == ("done", 1, 1)
+    assert result.profile == "default"
+    assert env.db.query("SELECT 1 FROM change_requests") == []
+
+
+def test_bench_needs_deploy_without_healthy_deploy_scores_zero(orch_env):
+    env = orch_env
+    plan = _plan(_task(1))
+    env.llm.script.update({"scout": ["ctx"], "analyst": [_spec(plan)], "planner": [plan],
+                           "reviewer": [APPROVE]})
+    env.hands.script.update({(1, 0): MUL})
+    problem = load_problem(_problem_dir(env.tmp, with_cr=False, needs_deploy=True))
+    result = run_problem(_state(env), problem)
+    assert (result.hidden_passed, result.hidden_total) == (0, 1)
+    assert env.db.query("SELECT 1 FROM events WHERE run_id=? AND summary LIKE '%unhealthy%'",
+                        (result.run_id,))
+
+
+def test_load_problem_resolves_paths_and_accepts_null_cr():
+    probs = REPO_ROOT / "bench" / "problems"
+    py = load_problem(probs / "py-todo-api")
+    assert py.repo_dir == (probs / "py-todo-api" / "repo").resolve()
+    assert py.change_request_file.name == "change_request.md" and py.change_request_after_min == 20
+    java = load_problem(probs / "java-inventory")
+    assert java.change_request_file is None and java.change_request_after_min is None
+    assert load_problem(probs / "greenfield-shortener").needs_deploy is True
+
+
+def test_parse_hidden_reads_surefire_reports(tmp_path):
+    (tmp_path / "pom.xml").write_text("<project/>")
+    rep = tmp_path / "target" / "surefire-reports"
+    rep.mkdir(parents=True)
+    (rep / "TEST-x.xml").write_text(
+        '<testsuite tests="2" failures="1" errors="0" skipped="0">'
+        '<testcase classname="a.B" name="ok"/><testcase classname="a.B" name="bad">'
+        '<failure message="x"/></testcase></testsuite>')
+    assert parse_hidden(tmp_path, "", 1) == (1, 2)
+
+
+def _cli_env(tmp_path, monkeypatch):
+    conf = tmp_path / "conf"
+    shutil.copytree(REPO_ROOT / "config", conf)
+    f = conf / "factory.yaml"
+    f.write_text(f.read_text().replace("data_dir: data", f"data_dir: {tmp_path / 'data'}", 1)
+                 .replace("runs_dir: runs", f"runs_dir: {tmp_path / 'runs'}", 1))
+    monkeypatch.setenv("AUTOMINDS_CONFIG", str(conf))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path / "data"
+
+
+def test_cli_bench_lock_held_exits_3(tmp_path, monkeypatch):
+    import os
+
+    from typer.testing import CliRunner
+
+    from autominds.app import acquire_instance_lock
+    from autominds.cli import app as cli
+    data = _cli_env(tmp_path, monkeypatch)
+    _problem_dir(tmp_path)
+    held = acquire_instance_lock(data)
+    res = CliRunner().invoke(cli, ["bench", "--problems", "prob"])
+    os.close(held)
+    assert res.exit_code == 3 and "another AutoMinds process" in res.output
+
+
+def test_cli_bench_prints_row_and_profile(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from autominds import bench as bench_mod
+    from autominds import cli
+    _cli_env(tmp_path, monkeypatch)
+    _problem_dir(tmp_path)
+    seen = {}
+
+    def fake_run(state, problem, profile):
+        seen["profile"], seen["models"] = profile, state.cfg.models
+        return bench_mod.BenchResult(problem=problem.name, profile=profile, run_id="r", status="done",
+                                     hidden_passed=1, hidden_total=2, tokens=1234, cost_usd=0.5,
+                                     duration_s=90)
+
+    monkeypatch.setattr(bench_mod, "run_problem", fake_run)
+    alt = tmp_path / "alt.yaml"
+    alt.write_text((tmp_path / "conf" / "models.yaml").read_text())
+    res = CliRunner().invoke(cli.app, ["bench", "--problems", "prob", "--profile", "cheap",
+                                       "--models", str(alt), "--port", "18766"])
+    assert res.exit_code == 0, res.output
+    assert seen["profile"] == "cheap"
+    assert "tiny-calc" in res.output and "1/2" in res.output and "1234" in res.output
+    assert "1.5" in res.output

@@ -32,3 +32,6 @@ A problem with no change request sets both `change_request_file` and `change_req
     PATH=/tmp/shim:$PATH ./mvnw -v
 
 After pre-warming, plain `./mvnw` finds the cached Maven and does not download again.
+
+## Running the bench
+`uv run autominds bench [--problems GLOB] [--profile NAME] [--models PATH]` runs matching problems sequentially (default glob `bench/problems/*`), copying each repo into an isolated git repo with a bare remote under `runs/bench-src/`, injecting the change request mid-run, and scoring the hidden tests in a fresh clone. `--profile` is only a label stored on the `bench_results` rows; `--models PATH` loads an alternate `models.yaml` for that session. Needs `OPENROUTER_API_KEY`.

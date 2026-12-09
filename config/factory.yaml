@@ -31,3 +31,4 @@ clock:
   tz: Asia/Kolkata
   wind_down_min: 30
   final_min: 10
+  date: "2026-12-12"

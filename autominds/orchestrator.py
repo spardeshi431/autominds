@@ -11,6 +11,7 @@ import secrets
 import shutil
 import threading
 import traceback
+from datetime import timedelta
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,7 +21,7 @@ from typing import Any
 
 from autominds.artifacts import Plan, PlanTask, Spec
 from autominds.clock import FreezeClock
-from autominds.config import AppConfig
+from autominds.config import AppConfig, ClockCfg
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
@@ -65,6 +66,7 @@ COVERAGE_DECISION = "coverage task added"
 COVERAGE_FILES = 8
 FREEZE = "freeze"
 MIN_HANDS_S = 60
+CHECKPOINT_RETRY = timedelta(seconds=60)
 
 
 class _Stop(Exception):
@@ -130,12 +132,14 @@ class Orchestrator:
         self._active: set[str] = set()
         self._flags: dict[str, str] = {}
         self._phases: dict[str, str | None] = {}
+        self._checkpoint_failed: dict[str, datetime] = {}  # run -> time of the failed push
 
     # ---------------------------------------------------------------- public API
 
     def create_run(self, problem: str, repo_url: str | None, target_branch: str = "main",
                    standards_docs: list[Path] | None = None, freeze_at: str | None = None,
                    checkpoint_at: str | None = None) -> str:
+        ClockCfg(freeze_at=freeze_at, checkpoint_at=checkpoint_at)  # a bad HH:MM raises ValueError
         run_id = f"r-{self.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
         inputs = self._run_dir(run_id) / "inputs"
         inputs.mkdir(parents=True, exist_ok=True)
@@ -276,6 +280,8 @@ class Orchestrator:
         llm = (self.llm_factory(run_id) if self.llm_factory
                else LLM(self.gateway, run_id, self.cfg.models))
         overrides = {k: row[k] for k in ("freeze_at", "checkpoint_at") if row.get(k)}
+        if overrides:  # an explicit per-run time is for rehearsals: it ignores the event date
+            overrides["date"] = None
         clock = FreezeClock(factory.clock.model_copy(update=overrides), now=self.now)
         return RunContext(run_id=run_id, cfg=self.cfg, db=self.db, bus=self.bus, shell=shell,
                           git=Git(shell, run_id, workdir), llm=llm, workdir=workdir,
@@ -313,16 +319,30 @@ class Orchestrator:
         self._task_loop(ctx, st)
 
         commands = st.scout.commands
-        if self._phase(ctx) != "frozen":  # frozen: no final QA and no deploy, only the report
-            acceptance = self._station(
-                ctx, "final_qa", lambda: run_final_qa(ctx, st.spec, commands, target),
-                load=lambda: Acceptance.model_validate_json(ctx.read_artifact("acceptance.json")))
-            self._coverage(ctx, st, acceptance)
-        if self._phase(ctx) != "frozen":
-            self._station(ctx, "deploy", lambda: self._deploy(ctx, commands, target))
-        self._station(ctx, "report", lambda: run_report(ctx))
-        if self._phase(ctx) == "final":  # the last push of the target before the freeze
-            ctx.git.push(target)
+        try:
+            if self._phase(ctx) != "frozen":  # frozen: no final QA and no deploy, only the report
+                acceptance = self._station(
+                    ctx, "final_qa", lambda: run_final_qa(ctx, st.spec, commands, target),
+                    load=lambda: Acceptance.model_validate_json(ctx.read_artifact("acceptance.json")))
+                self._coverage(ctx, st, acceptance)
+            if self._phase(ctx) != "frozen":
+                self._station(ctx, "deploy", lambda: self._deploy(ctx, commands, target))
+            self._station(ctx, "report", lambda: run_report(ctx))
+        finally:
+            self._final_push(ctx, target)
+
+    def _final_push(self, ctx: RunContext, target: str) -> None:
+        """Always push the target at the end, whatever the phase and even when a station raised:
+        it retries any earlier failed push. Never raises."""
+        if not self.cfg.factory.push:
+            return
+        try:
+            if not ctx.git.has_remote():
+                return
+            pushed = ctx.git.push(target)
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "final push", pushed=pushed)
+        except Exception as exc:  # noqa: BLE001 - must not mask the stations' own exception
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"final push failed: {exc}")
 
     # ---------------------------------------------------------------- coverage task
 
@@ -609,18 +629,31 @@ class Orchestrator:
             self.bus.emit(ctx.run_id, EventType.CLOCK_PHASE, ACTOR, f"phase: {before} -> {phase}",
                           **{"from": before, "to": phase})
         cloned = (ctx.workdir / ".git").is_dir()  # nothing to push before the scout has run
-        if phase != "frozen" and cloned and ctx.clock.checkpoint_due() and ctx.db.one(
+        if phase not in ("normal", "wind_down") or not cloned or ctx.db.one(
                 "SELECT 1 FROM events WHERE run_id=? AND type=?",
-                (ctx.run_id, str(EventType.CHECKPOINT))) is None:
+                (ctx.run_id, str(EventType.CHECKPOINT))) is not None:
+            return  # final/frozen: the final push takes over
+        failed_at = self._checkpoint_failed.get(ctx.run_id)
+        retry = failed_at is not None and ctx.clock.now() - failed_at >= CHECKPOINT_RETRY
+        if ctx.clock.checkpoint_due() or retry:
             self._checkpoint(ctx)
 
     def _checkpoint(self, ctx: RunContext) -> None:
+        """Push the target; the `checkpoint` event (the resume guard) is emitted only on success."""
+        if not self.cfg.factory.push:
+            self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, "checkpoint: push disabled",
+                          pushed=False, reason="push disabled")
+            return
         target = self._run_row(ctx.run_id)["target_branch"] or "main"
-        pushed = ctx.git.push(target)
+        if not ctx.git.push(target):
+            self._checkpoint_failed[ctx.run_id] = ctx.clock.now()
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "checkpoint push failed",
+                          target=target)
+            return
+        self._checkpoint_failed.pop(ctx.run_id, None)
         sha = ctx.shell.run(ctx.run_id, ACTOR, f"git rev-parse {target}", ctx.workdir).output.strip()
-        self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR,
-                      f"checkpoint: {target} {'pushed' if pushed else 'push failed'}",
-                      pushed=pushed, sha=sha)
+        self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, f"checkpoint: {target} pushed",
+                      pushed=True, sha=sha)
 
     def _skip_freeze(self, ctx: RunContext, task_ids: list[int]) -> None:
         phase = self._phase(ctx)

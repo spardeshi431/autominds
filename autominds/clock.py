@@ -32,9 +32,13 @@ class FreezeClock:
     def _freeze(self) -> datetime | None:
         return self._today_at(self.cfg.freeze_at) if self.cfg.freeze_at else None
 
+    def _active(self) -> bool:
+        """The freeze applies only on cfg.date (when set), so rehearsals on other days are normal."""
+        return self.cfg.date is None or self.now().date().isoformat() == self.cfg.date
+
     def phase(self) -> Phase:
         freeze = self._freeze()
-        if freeze is None:
+        if freeze is None or not self._active():
             return "normal"
         now = self.now()
         if now >= freeze:
@@ -47,7 +51,7 @@ class FreezeClock:
 
     def checkpoint_due(self) -> bool:
         """True once per clock instance, at or after `checkpoint_at`."""
-        if self._checkpoint_fired or not self.cfg.checkpoint_at:
+        if self._checkpoint_fired or not self.cfg.checkpoint_at or not self._active():
             return False
         if self.now() < self._today_at(self.cfg.checkpoint_at):
             return False
@@ -56,11 +60,13 @@ class FreezeClock:
 
     def minutes_left(self) -> float | None:
         freeze = self._freeze()
-        return None if freeze is None else (freeze - self.now()).total_seconds() / 60
+        if freeze is None or not self._active():
+            return None
+        return (freeze - self.now()).total_seconds() / 60
 
     def seconds_to_final(self) -> float | None:
         """Seconds until the final phase starts (negative once it has)."""
         freeze = self._freeze()
-        if freeze is None:
+        if freeze is None or not self._active():
             return None
         return (freeze - timedelta(minutes=self.cfg.final_min) - self.now()).total_seconds()

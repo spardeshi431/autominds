@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from datetime import date as _date
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ModelNotAllowed(Exception):
@@ -105,6 +107,25 @@ class ClockCfg(BaseModel):
     tz: str = "Asia/Kolkata"
     wind_down_min: int = 30
     final_min: int = 10
+    date: str | None = None  # YYYY-MM-DD: the freeze applies only on this day (in tz)
+
+    @field_validator("checkpoint_at", "freeze_at")
+    @classmethod
+    def _hhmm(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        parts = v.split(":")
+        if (len(parts) != 2 or not all(p.isdigit() and len(p) == 2 for p in parts)
+                or not (0 <= int(parts[0]) < 24 and 0 <= int(parts[1]) < 60)):
+            raise ValueError(f"{v!r} is not a time of day, expected HH:MM")
+        return v
+
+    @field_validator("date")
+    @classmethod
+    def _iso_date(cls, v: str | None) -> str | None:
+        if v is not None:
+            _date.fromisoformat(v)  # ValueError becomes a validation error
+        return v
 
 
 class FactoryConfig(BaseModel):

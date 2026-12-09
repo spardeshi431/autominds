@@ -1,0 +1,195 @@
+import json
+import math
+
+import httpx
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from autominds.config import ModelsConfig
+from autominds.gateway.core import Gateway, GatewayError
+from autominds.gateway.routes import router
+
+URL = "https://openrouter.ai/api/v1/chat/completions"
+CFG = {
+    "competition_mode": True,
+    "providers": {"openrouter": {"base_url": "https://openrouter.ai/api/v1", "usage_accounting": True}},
+    "models": {
+        "qwen3-coder": {"provider": "openrouter", "model_id": "qwen/qwen3-coder", "open_weight": True,
+                        "family": "qwen", "price_in_per_m": 1.0, "price_out_per_m": 2.0},
+        "deepseek-v3.2": {"provider": "openrouter", "model_id": "deepseek/deepseek-v3.2",
+                          "open_weight": True, "family": "deepseek", "price_in_per_m": 1.0,
+                          "price_out_per_m": 2.0},
+        "qwen3.5-flash": {"provider": "openrouter", "model_id": "qwen/flash", "open_weight": False,
+                          "family": "qwen"},
+    },
+    "roles": {"developer": ["qwen3-coder", "deepseek-v3.2"]},
+}
+BODY = {"model": "qwen3-coder", "messages": [{"role": "user", "content": "hi"}]}
+
+
+def ok(content="hello", usage=None):
+    out = {"choices": [{"message": {"content": content}}]}
+    if usage is not False:
+        out["usage"] = usage or {"prompt_tokens": 100, "completion_tokens": 20}
+    return httpx.Response(200, json=out)
+
+
+def sse(*chunks):
+    return httpx.Response(200, content="".join(f"data: {c}\n\n" for c in chunks).encode())
+
+
+def chunk(text="", usage=None):
+    d = {"choices": [{"delta": {"content": text}}]}
+    if usage:
+        d["usage"] = usage
+    return json.dumps(d)
+
+
+@pytest.fixture
+def sleeps():
+    return []
+
+
+@pytest.fixture
+def gw(db, bus, sleeps):
+    return Gateway(ModelsConfig(**CFG), db, bus, sleep=sleeps.append)
+
+
+@pytest.fixture
+def gw_client(gw):
+    app = FastAPI()
+    app.include_router(router)
+    app.state.gateway = gw
+    return TestClient(app)
+
+
+@respx.mock
+def test_chat_records_usage_and_cost(gw, db):
+    route = respx.post(URL).mock(return_value=ok())
+    gw.chat("r1", "developer", 1, dict(BODY))
+    row = db.one("SELECT * FROM llm_calls")
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (100, 20)
+    assert row["cost_usd"] == pytest.approx(0.00014)
+    assert row["status"] == "ok" and row["tokens_estimated"] == 0
+    assert json.loads(route.calls[0].request.content)["model"] == "qwen/qwen3-coder"
+    ev = db.one("SELECT * FROM events WHERE type='llm.call'")
+    assert ev["actor"] == "developer" and ev["task_id"] == 1
+    assert json.loads(ev["payload_json"])["call_id"] == row["id"]
+
+
+@respx.mock
+def test_openrouter_usage_accounting_flag_sent(gw, db):
+    route = respx.post(URL).mock(return_value=ok(usage={
+        "prompt_tokens": 1, "completion_tokens": 1, "cost": 0.0002}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert json.loads(route.calls[0].request.content)["usage"] == {"include": True}
+    assert db.one("SELECT provider_cost_usd FROM llm_calls")["provider_cost_usd"] == 0.0002
+
+
+def test_closed_model_refused(gw_client, db):
+    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "model": "qwen3.5-flash"})
+    assert r.status_code == 403
+    assert r.json()["error"]["type"]
+    assert db.one("SELECT status, model_key FROM llm_calls")["status"] == "error"
+
+
+def test_unknown_model_400(gw_client, db):
+    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "model": "nope"})
+    assert r.status_code == 400
+    assert db.one("SELECT status FROM llm_calls")["status"] == "error"
+
+
+@respx.mock
+def test_retry_then_fallback_on_500(gw, db, bus, sleeps):
+    def side(request):
+        if json.loads(request.content)["model"] == "qwen/qwen3-coder":
+            return httpx.Response(500, text="boom")
+        return ok()
+    respx.post(URL).mock(side_effect=side)
+    gw.chat("r1", "developer", None, dict(BODY))
+    rows = db.query("SELECT * FROM llm_calls ORDER BY id")
+    assert [r["status"] for r in rows] == ["error", "error", "error", "ok"]
+    assert rows[3]["model_key"] == "deepseek-v3.2"
+    types = [e["type"] for e in db.query("SELECT type FROM events")]
+    assert "fallback" in types and types.count("retry") == 2
+    assert sleeps == [1, 3]
+
+
+@respx.mock
+def test_all_models_exhausted_raises_502(gw, db):
+    respx.post(URL).mock(return_value=httpx.Response(503))
+    with pytest.raises(GatewayError) as ei:
+        gw.chat("r1", "developer", None, dict(BODY))
+    assert ei.value.status == 502
+    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 6
+
+
+@respx.mock
+def test_upstream_400_not_retried(gw_client, db, sleeps):
+    respx.post(URL).mock(return_value=httpx.Response(400, json={"error": {"message": "bad"}}))
+    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json=BODY)
+    assert r.status_code == 400 and r.json()["error"]["message"] == "bad"
+    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 1 and sleeps == []
+
+
+@respx.mock
+def test_timeout_is_retried(gw, db):
+    respx.post(URL).mock(side_effect=[httpx.ReadTimeout("slow"), ok()])
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert [r["status"] for r in db.query("SELECT status FROM llm_calls ORDER BY id")] == ["error", "ok"]
+
+
+@respx.mock
+def test_stream_passthrough_captures_usage(gw_client, db):
+    chunks = [chunk("he"), chunk("llo"), chunk("", {"prompt_tokens": 7, "completion_tokens": 3}), "[DONE]"]
+    route = respx.post(URL).mock(return_value=sse(*chunks))
+    r = gw_client.post("/g/r1/developer/2/v1/chat/completions", json={**BODY, "stream": True})
+    assert r.headers["content-type"].startswith("text/event-stream")
+    assert r.text == "".join(f"data: {c}\n\n" for c in chunks)
+    row = db.one("SELECT * FROM llm_calls")
+    assert (row["prompt_tokens"], row["completion_tokens"], row["tokens_estimated"], row["stream"]) == (7, 3, 0, 1)
+    assert json.loads(row["response_json"]) == {"content": "hello"}
+    assert json.loads(route.calls[0].request.content)["model"] == "qwen/qwen3-coder"
+
+
+@respx.mock
+def test_stream_fallback_before_first_byte(gw_client, db, bus):
+    def side(request):
+        if json.loads(request.content)["model"] == "qwen/qwen3-coder":
+            return httpx.Response(503)
+        return sse(chunk("ok"), "[DONE]")
+    respx.post(URL).mock(side_effect=side)
+    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
+    assert r.status_code == 200 and "ok" in r.text
+    assert "fallback" in [e["type"] for e in db.query("SELECT type FROM events")]
+    assert db.one("SELECT model_key FROM llm_calls ORDER BY id DESC")["model_key"] == "deepseek-v3.2"
+
+
+@respx.mock
+def test_stream_without_usage_estimates(gw_client, db):
+    respx.post(URL).mock(return_value=sse(chunk("abcdefghi"), "[DONE]"))
+    gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
+    row = db.one("SELECT * FROM llm_calls")
+    assert row["tokens_estimated"] == 1 and row["completion_tokens"] == math.ceil(9 / 4)
+
+
+@respx.mock
+def test_path_tags_attribution(gw_client, db):
+    respx.post(URL).mock(return_value=ok())
+    gw_client.post("/g/r1/developer/3/v1/chat/completions", json=BODY)
+    row = db.one("SELECT agent, task_id, run_id FROM llm_calls")
+    assert (row["agent"], row["task_id"], row["run_id"]) == ("developer", 3, "r1")
+
+
+@respx.mock
+def test_auto_model_uses_ladder_head(gw_client):
+    route = respx.post(URL).mock(return_value=ok())
+    gw_client.post("/g/r1/developer/-/v1/chat/completions", json={"model": "auto", "messages": []})
+    assert json.loads(route.calls[0].request.content)["model"] == "qwen/qwen3-coder"
+
+
+def test_models_endpoint_lists_allowed_only(gw_client):
+    ids = [m["id"] for m in gw_client.get("/g/r1/developer/-/v1/models").json()["data"]]
+    assert "qwen3.5-flash" not in ids and "qwen3-coder" in ids

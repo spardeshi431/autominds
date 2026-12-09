@@ -130,3 +130,71 @@ test("timeline bar exposes name, task and duration", async () => {
   renderPage();
   expect(await screen.findByLabelText("scout · no task · 1:00 · ✓ done")).toBeInTheDocument();
 });
+
+test("drawer: Esc still closes after clicking non-focusable text; focus returns to the opener", async () => {
+  const user = userEvent.setup();
+  renderPage();
+  const opener = await screen.findByRole("button", { name: "Open call 7" });
+  await user.click(opener);
+  const dlg = await screen.findByRole("dialog");
+  await user.click(await within(dlg).findByText("Add a health endpoint"));
+  await user.click(within(dlg).getByRole("heading", { name: "Request" }));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+});
+
+test("drawer: focus starts on the dialog, Tab wraps last to first and Shift+Tab first to last, page is inert", async () => {
+  const user = userEvent.setup();
+  const { container } = renderPage();
+  await user.click(await screen.findByRole("button", { name: "Open call 7" }));
+  const dlg = await screen.findByRole("dialog");
+  expect(dlg).toHaveFocus();
+  expect(container).toHaveAttribute("inert");
+  const close = within(dlg).getByRole("button", { name: "Close" });
+  const last = await within(dlg).findByLabelText("Response text");
+  last.focus();
+  await user.tab();
+  expect(close).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(last).toHaveFocus();
+  await user.click(close);
+  expect(container).not.toHaveAttribute("inert");
+});
+
+test("audit log: Load more passes after=<last id> and appends rows", async () => {
+  const user = userEvent.setup();
+  const page1 = Array.from({ length: 200 }, (_, i) => ev(i + 1, "log", `row ${i + 1}`));
+  vi.mocked(api.getEvents).mockImplementation(async (_id, q = {}) => (q.after === 200 ? [ev(201, "log", "row 201")] : page1));
+  renderPage();
+  const section = (await screen.findByRole("heading", { name: "Audit log" })).closest("section")!;
+  await within(section).findByText("row 200");
+  await user.click(within(section).getByRole("button", { name: "Load more" }));
+  await within(section).findByText("row 201");
+  expect(vi.mocked(api.getEvents).mock.calls[1][1]).toMatchObject({ after: 200, limit: 200 });
+  expect(within(section).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+});
+
+test("audit log: new stream events offer a refresh instead of refetching every page", async () => {
+  const user = userEvent.setup();
+  const stream = { events: [] as Event[], metrics: null, connected: true };
+  vi.mocked(useRunStream).mockImplementation(() => stream);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = () => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/runs/r1/observability"]}>
+        <Routes><Route path="/runs/:id/observability" element={<Observability />} /></Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const { rerender } = render(tree());
+  const section = (await screen.findByRole("heading", { name: "Audit log" })).closest("section")!;
+  await within(section).findByText("gate failed");
+  const calls = vi.mocked(api.getEvents).mock.calls.length;
+  stream.events = [...events, ev(5, "log", "fresh one"), ev(6, "log", "fresh two")];
+  rerender(tree());
+  expect(await within(section).findByText(/2 new events/)).toBeInTheDocument();
+  expect(vi.mocked(api.getEvents).mock.calls.length).toBe(calls);
+  await user.click(within(section).getByRole("button", { name: "refresh" }));
+  await waitFor(() => expect(vi.mocked(api.getEvents).mock.calls.length).toBe(calls + 1));
+});

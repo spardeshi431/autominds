@@ -18,7 +18,11 @@ export function mmss(totalSeconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export const money = (n: number | null | undefined): string => (n == null ? dash : `$${n.toFixed(2)}`);
+/** Adaptive precision: $0.00 for zero, 2 decimals from one cent, 4 decimals for sub-cent amounts. */
+export function money(n: number | null | undefined): string {
+  if (n == null) return dash;
+  return `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+}
 export const num = (n: number | null | undefined): string => (n == null ? dash : compact(n));
 
 export function durationS(s: number): string {

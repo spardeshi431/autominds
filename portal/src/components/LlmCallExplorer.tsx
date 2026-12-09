@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getLlmCall, getLlmCalls } from "../api";
 import { clock, dash, money, num, prettyJson } from "../format";
@@ -24,28 +25,44 @@ function responseText(res: unknown): string {
   return c === undefined ? prettyJson(res) : asText(c);
 }
 
+const FOCUSABLE = "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
+
 function CallDrawer({ callId, onClose }: { callId: number; onClose: () => void }) {
   const q = useQuery({ queryKey: ["llm-call", callId], queryFn: () => getLlmCall(callId) });
-  const ref = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(document.activeElement as HTMLElement | null);
+  const close = useRef(onClose);
+  close.current = onClose;
+
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>("button")?.focus();
-    return () => opener?.focus?.();
+    // The page behind is inert while the drawer is open.
+    const inerted = [...document.body.children].filter((el) => el !== backdrop.current && !el.hasAttribute("inert"));
+    inerted.forEach((el) => el.setAttribute("inert", ""));
+    dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close.current(); return; }
+      if (e.key !== "Tab" || !dialog.current) return;
+      const f = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (!f.length) { e.preventDefault(); dialog.current.focus(); return; }
+      const first = f[0], last = f[f.length - 1], active = document.activeElement;
+      const inside = dialog.current.contains(active);
+      if (e.shiftKey && (!inside || active === first || active === dialog.current)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (!inside || active === last)) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    const back = opener.current;
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      inerted.forEach((el) => el.removeAttribute("inert"));
+      back?.focus?.();
+    };
   }, []);
-  const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") { e.stopPropagation(); onClose(); return; }
-    if (e.key !== "Tab") return;
-    const f = [...(ref.current?.querySelectorAll<HTMLElement>("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])") ?? [])];
-    if (!f.length) return;
-    const first = f[0], last = f[f.length - 1];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-  };
   const d = q.data;
   const msgs = d ? requestMessages(d.request) : null;
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
-      <div ref={ref} className="drawer" role="dialog" aria-modal="true" aria-label={`LLM call ${callId}`} onKeyDown={onKey} onClick={(e) => e.stopPropagation()}>
+    <div ref={backdrop} className="drawer-backdrop" onClick={onClose}>
+      <div ref={dialog} className="drawer" role="dialog" aria-modal="true" aria-label={`LLM call ${callId}`} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
         <div className="drawer-head">
           <h3>LLM call {callId}</h3>
           <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
@@ -57,10 +74,10 @@ function CallDrawer({ callId, onClose }: { callId: number; onClose: () => void }
             <p className="muted">{d.agent ?? dash} · {d.model_key ?? dash} · {d.status ?? dash}{d.error ? ` · ${d.error}` : ""}</p>
             <h4>Request</h4>
             {msgs ? msgs.map((m, i) => (
-              <div className="msg" key={i}><span className="msg-role">{m.role}</span><pre className="msg-body">{m.content}</pre></div>
+              <div className="msg" key={i}><span className="msg-role">{m.role}</span><pre className="msg-body" tabIndex={0}>{m.content}</pre></div>
             )) : <pre className="msg-body">{prettyJson(d.request)}</pre>}
             <h4>Response</h4>
-            <pre className="msg-body" aria-label="Response text">{responseText(d.response)}</pre>
+            <pre className="msg-body" aria-label="Response text" tabIndex={0}>{responseText(d.response)}</pre>
           </div>
         ) : null}
       </div>
@@ -120,7 +137,7 @@ export function LlmCallExplorer({ runId }: { runId: string }) {
           </tbody>
         </table>
       </div>
-      {open !== null ? <CallDrawer callId={open} onClose={() => setOpen(null)} /> : null}
+      {open !== null ? createPortal(<CallDrawer callId={open} onClose={() => setOpen(null)} />, document.body) : null}
     </div>
   );
 }

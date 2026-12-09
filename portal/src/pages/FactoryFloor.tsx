@@ -1,9 +1,10 @@
 import { useEffect, useRef } from "react";
 import { useParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { getRun } from "../api";
 import { useRunStream } from "../useRunStream";
-import { compact, dash, hms } from "../format";
+import { useStreamInvalidation } from "../useStreamInvalidation";
+import { compact, dash, hms, money } from "../format";
 import { Tile } from "../components/Tile";
 import { Badge } from "../components/Badge";
 import { StationStrip } from "../components/StationStrip";
@@ -58,25 +59,14 @@ function LiveLog({ events }: { events: Event[] }) {
 
 export default function FactoryFloor() {
   const { id = "" } = useParams();
-  const client = useQueryClient();
   const run = useQuery({ queryKey: ["run", id], queryFn: () => getRun(id) });
   const stream = useRunStream(id);
   const m = stream.metrics ?? run.data?.metrics ?? null;
 
-  const seen = useRef(0);
-  useEffect(() => { seen.current = 0; }, [id]);
-  useEffect(() => {
-    const fresh = stream.events.filter((e) => e.id > seen.current);
-    if (!fresh.length) return;
-    seen.current = fresh[fresh.length - 1].id;
-    if (fresh.some((e) => REFRESH.test(e.type))) {
-      void client.invalidateQueries({ queryKey: ["run", id] });
-      void client.invalidateQueries({ queryKey: ["questions", id] });
-    }
-    if (fresh.some((e) => e.type === "artifact.written")) {
-      void client.invalidateQueries({ queryKey: ["artifact", id] });
-    }
-  }, [stream.events, client, id]);
+  useStreamInvalidation(stream.events, [
+    { match: (e) => REFRESH.test(e.type), keys: [["run", id], ["questions", id]] },
+    { match: (e) => e.type === "artifact.written", keys: [["artifact", id]] },
+  ]);
 
   const detail = run.data;
   const status = detail?.run.status ?? null;
@@ -102,7 +92,7 @@ export default function FactoryFloor() {
         <Tile label="Tests" value={m ? `${m.tests_passing} of ${m.tests_total} passing` : dash} />
         <Tile label="Tests written" value={m ? m.tests_written : dash} />
         <Tile label="Commits" value={m ? <>{m.commits}{m.push_failing ? <> <Badge tone="warn">push failing</Badge></> : null}</> : dash} />
-        <Tile label="Cost" value={m ? `$${m.cost_usd.toFixed(2)}` : dash} />
+        <Tile label="Cost" value={m ? money(m.cost_usd) : dash} />
         <Tile label="Tokens" value={m ? compact(m.tokens_in + m.tokens_out) : dash} />
         <Tile label="Elapsed" value={m ? hms(m.elapsed_s) : dash} />
         <Tile label="Human inputs" value={m ? m.human_inputs : dash} />

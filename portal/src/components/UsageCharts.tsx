@@ -2,8 +2,9 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { getUsage } from "../api";
-import { agentColor, slotColor } from "../agents";
+import { agentColor, NEUTRAL_COLOR, sortAgents } from "../agents";
 import { compact, money } from "../format";
+import { OtherLegend } from "./OtherLegend";
 import type { UsageGroup, UsageRow } from "../types";
 
 const GROUPS: UsageGroup[] = ["agent", "model", "task"];
@@ -11,10 +12,8 @@ const label = (group: UsageGroup, key: string) => (group === "task" ? (key === "
 const ROW_H = 30;
 const axisTick = { fontSize: 12, fill: "var(--coditas-grey-1)" };
 
-function colorFor(group: UsageGroup, key: string, i: number): string {
-  if (group === "agent") return agentColor(key);
-  if (group === "model") return slotColor(i);
-  return "var(--series-1)";
+function colorFor(group: UsageGroup, key: string): string {
+  return group === "agent" ? agentColor(key) : NEUTRAL_COLOR;
 }
 
 function UsageTable({ rows, group }: { rows: UsageRow[]; group: UsageGroup }) {
@@ -42,9 +41,10 @@ function ChartCard({ title, rows, group, children, legend }: {
           {table ? "Show chart" : "Show table"}
         </button>
       </figcaption>
-      {rows.length === 0 ? <p className="muted">No LLM calls yet.</p> : table ? <UsageTable rows={rows} group={group} /> : (
+      {rows.length === 0 ? <p className="muted">No LLM calls yet.</p> : table ? <UsageTable rows={orderRows(rows, group)} group={group} /> : (
         <>
           {legend}
+          {group === "agent" ? <OtherLegend agents={rows.map((r) => r.key)} /> : null}
           <div className="chart-box" style={{ height: rows.length * ROW_H + 36 }}>
             <ResponsiveContainer width="100%" height="100%">{children as React.ReactElement}</ResponsiveContainer>
           </div>
@@ -54,9 +54,11 @@ function ChartCard({ title, rows, group, children, legend }: {
   );
 }
 
-type Datum = { name: string; key: string; color: string; in: number; out: number; cost: number };
-const toData = (rows: UsageRow[], group: UsageGroup): Datum[] =>
-  rows.map((r, i) => ({ name: label(group, r.key), key: r.key, color: colorFor(group, r.key, i), in: r.tokens_in, out: r.tokens_out, cost: r.cost_usd }));
+export type Datum = { name: string; key: string; color: string; in: number; out: number; cost: number };
+/** Chart rows; agent rows follow the fixed agent order (same as the cards). */
+export const orderRows = (rows: UsageRow[], group: UsageGroup): UsageRow[] => (group === "agent" ? sortAgents(rows, (r) => r.key) : rows);
+export const toData = (rows: UsageRow[], group: UsageGroup): Datum[] =>
+  orderRows(rows, group).map((r) => ({ name: label(group, r.key), key: r.key, color: colorFor(group, r.key), in: r.tokens_in, out: r.tokens_out, cost: r.cost_usd }));
 
 function Tip({ active, payload, kind }: { active?: boolean; payload?: { payload: Datum }[]; kind: "tokens" | "cost" }) {
   if (!active || !payload?.length) return null;
@@ -76,7 +78,7 @@ function Bars({ data, kind, stacked }: { data: Datum[]; kind: "tokens" | "cost";
   return (
     <BarChart data={data} layout="vertical" margin={{ top: 4, right: 24, bottom: 4, left: 0 }} barCategoryGap={8}>
       <CartesianGrid horizontal={false} stroke="var(--grid)" />
-      <XAxis type="number" tick={axisTick} stroke="var(--axis)" tickFormatter={(v: number) => (kind === "cost" ? `$${v.toFixed(3)}` : compact(v))} />
+      <XAxis type="number" tick={axisTick} stroke="var(--axis)" tickFormatter={(v: number) => (kind === "cost" ? money(v) : compact(v))} />
       <YAxis type="category" dataKey="name" width={nameWidth} tick={axisTick} stroke="var(--axis)" interval={0} />
       <Tooltip cursor={{ fill: "var(--coditas-grey-3)" }} content={<Tip kind={kind} />} />
       {stacked ? (

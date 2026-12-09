@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { getEvents } from "../api";
 import { clock, dash, prettyJson } from "../format";
 import type { Event, EventQuery } from "../types";
 
 export const AUDIT_PAGE = 200;
 
-export function AuditLog({ runId, agents }: { runId: string; agents: string[] }) {
+export function AuditLog({ runId, agents, streamEvents = [] }: { runId: string; agents: string[]; streamEvents?: Event[] }) {
+  const client = useQueryClient();
   const [type, setType] = useState("");
   const [agent, setAgent] = useState("");
   const [task, setTask] = useState("");
@@ -21,6 +22,12 @@ export function AuditLog({ runId, agents }: { runId: string; agents: string[] })
     getNextPageParam: (last: Event[]) => (last.length >= AUDIT_PAGE ? last[last.length - 1].id : undefined),
   });
   const rows = (q.data?.pages ?? []).flat();
+
+  // New events are never auto-refetched (that would re-request every loaded page): count the ones past the
+  // loaded tail that match the filters and let the user reset to a fresh first page.
+  const tail = rows.length ? rows[rows.length - 1].id : 0;
+  const fresh = !q.isSuccess || q.hasNextPage ? 0 : streamEvents.filter((e) =>
+    e.id > tail && (!type || e.type === type) && (!agent || e.actor === agent) && (!task || e.task_id === Number(task))).length;
 
   // Type options accumulate from everything seen so a filtered view keeps the full list.
   useEffect(() => {
@@ -58,6 +65,12 @@ export function AuditLog({ runId, agents }: { runId: string; agents: string[] })
         </label>
         <a className="btn btn-secondary" href={`/api/runs/${encodeURIComponent(runId)}/audit.json`} download>Export JSON</a>
       </div>
+      {fresh > 0 ? (
+        <p role="status">
+          {fresh} new {fresh === 1 ? "event" : "events"} —{" "}
+          <button type="button" className="link-btn" onClick={() => void client.resetQueries({ queryKey: ["events", runId] })}>refresh</button>
+        </p>
+      ) : null}
       {q.isError ? <p role="alert" className="form-error">{(q.error as Error).message}</p> : null}
       <p className="muted">{shown.length} of {rows.length} loaded entries</p>
       <div className="table-scroll audit-scroll">

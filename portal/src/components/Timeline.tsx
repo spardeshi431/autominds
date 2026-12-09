@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { agentColor, sortAgents } from "../agents";
 import { clock, durationS } from "../format";
+import { OtherLegend } from "./OtherLegend";
 import type { TimelineItem } from "../types";
 
 const STATUS: Record<string, { color: string; icon: string; label: string }> = {
@@ -36,6 +37,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
           <li key={s.label}><span className="tl-swatch" style={{ background: s.color }} aria-hidden="true" />{s.icon} {s.label}</li>
         ))}
       </ul>
+      <OtherLegend agents={lanes} />
       {lanes.map((agent) => (
         <div className="tl-lane" key={agent}>
           <span className="tl-label"><span className="tl-key" style={{ background: agentColor(agent) }} aria-hidden="true" />{agent}</span>

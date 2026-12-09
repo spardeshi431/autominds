@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -56,6 +56,8 @@ function renderFloor(stream: { events?: Event[]; metrics?: RunMetrics | null } =
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(floorTree(client));
 }
+
+afterEach(() => { vi.useRealTimers(); });
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -162,29 +164,38 @@ test("live log shows the last 200 events", async () => {
   expect(screen.getByText(/event 51$/)).toBeInTheDocument();
 });
 
-test("refetches the run when a task.status event arrives", async () => {
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(800); });
+
+test("refetches the run (debounced) when a task.status event arrives", async () => {
   const { rerender } = renderFloor({ events: [ev(1)] });
   await screen.findByText("parse csv");
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   const before = vi.mocked(api.getRun).mock.calls.length;
   vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), ev(2, "task.status")], metrics, connected: true });
   rerender(floorTree(client));
-  await waitFor(() => expect(vi.mocked(api.getRun).mock.calls.length).toBeGreaterThan(before));
+  expect(vi.mocked(api.getRun).mock.calls.length).toBe(before);
+  await settle();
+  await waitFor(() => expect(vi.mocked(api.getRun).mock.calls.length).toBe(before + 1));
+  vi.useRealTimers();
 });
 
 test("artifact.written refetches the open artifact; unrelated events do not refetch", async () => {
   const { rerender } = renderFloor({ events: [ev(1)] });
   await userEvent.click(await screen.findByRole("tab", { name: "spec.md" }));
   await screen.findByText("# Spec body");
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   const art = vi.mocked(api.getArtifact).mock.calls.length;
   const runCalls = vi.mocked(api.getRun).mock.calls.length;
   vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), ev(2, "hands.step"), ev(3, "llm.call")], metrics, connected: true });
   rerender(floorTree(client));
-  await new Promise((r) => setTimeout(r, 50));
+  await settle();
   expect(vi.mocked(api.getArtifact).mock.calls.length).toBe(art);
   expect(vi.mocked(api.getRun).mock.calls.length).toBe(runCalls);
   vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), ev(2, "hands.step"), ev(3, "llm.call"), ev(4, "artifact.written")], metrics, connected: true });
   rerender(floorTree(client));
+  await settle();
   await waitFor(() => expect(vi.mocked(api.getArtifact).mock.calls.length).toBeGreaterThan(art));
+  vi.useRealTimers();
 });
 
 test("clock tile shows freeze time as HH:MM in the timestamp's own offset", async () => {

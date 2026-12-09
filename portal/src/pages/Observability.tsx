@@ -1,8 +1,8 @@
-import { useEffect, useRef } from "react";
 import { useParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { getAgents, getTimeline } from "../api";
 import { useRunStream } from "../useRunStream";
+import { useStreamInvalidation } from "../useStreamInvalidation";
 import { sortAgents } from "../agents";
 import { AgentCard } from "../components/AgentCard";
 import { Timeline } from "../components/Timeline";
@@ -11,28 +11,20 @@ import { LlmCallExplorer } from "../components/LlmCallExplorer";
 import { AuditLog } from "../components/AuditLog";
 import { StatusPosts } from "../components/StatusPosts";
 
-// Which stream event types invalidate which query families (invalidate, never poll).
+// Which stream event types invalidate which query families (debounced; the audit log shows a refresh affordance instead).
 const AGENT_EVENTS = /^(llm\.call|hands\.step|station\.|task\.status)/;
 
 export default function Observability() {
   const { id = "" } = useParams();
-  const client = useQueryClient();
   const stream = useRunStream(id);
   const agents = useQuery({ queryKey: ["agents", id], queryFn: () => getAgents(id) });
   const timeline = useQuery({ queryKey: ["timeline", id], queryFn: () => getTimeline(id) });
 
-  const seen = useRef(0);
-  useEffect(() => { seen.current = 0; }, [id]);
-  useEffect(() => {
-    const fresh = stream.events.filter((e) => e.id > seen.current);
-    if (!fresh.length) return;
-    seen.current = fresh[fresh.length - 1].id;
-    const inv = (key: string) => void client.invalidateQueries({ queryKey: [key, id] });
-    inv("events");
-    if (fresh.some((e) => AGENT_EVENTS.test(e.type))) { inv("agents"); inv("timeline"); }
-    if (fresh.some((e) => e.type === "llm.call")) { inv("usage"); inv("llm-calls"); }
-    if (fresh.some((e) => e.type.startsWith("status"))) inv("status-posts");
-  }, [stream.events, client, id]);
+  useStreamInvalidation(stream.events, [
+    { match: (e) => AGENT_EVENTS.test(e.type), keys: [["agents", id], ["timeline", id]] },
+    { match: (e) => e.type === "llm.call", keys: [["usage", id], ["llm-calls", id]] },
+    { match: (e) => e.type.startsWith("status"), keys: [["status-posts", id]] },
+  ]);
 
   const cards = sortAgents(agents.data ?? [], (c) => c.agent);
 
@@ -64,7 +56,7 @@ export default function Observability() {
       </section>
       <section className="card" aria-labelledby="obs-audit">
         <h2 id="obs-audit">Audit log</h2>
-        <AuditLog runId={id} agents={cards.map((c) => c.agent)} />
+        <AuditLog runId={id} agents={cards.map((c) => c.agent)} streamEvents={stream.events} />
       </section>
       <section className="card" aria-labelledby="obs-posts">
         <h2 id="obs-posts">Status posts</h2>

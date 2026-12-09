@@ -22,3 +22,9 @@ export function agentColor(agent: string): string {
 export function slotColor(index: number): string {
   return index >= 0 && index < SERIES_SLOTS ? `var(--series-${index + 1})` : OTHER_COLOR;
 }
+
+/** Agents that fall into the shared neutral "Other" slot (more agents than palette slots). */
+export const isOther = (agent: string) => agentColor(agent) === OTHER_COLOR;
+
+/** Single neutral colour for non-agent charts (models, tasks): identity is carried by axis labels. */
+export const NEUTRAL_COLOR = "var(--series-neutral)";

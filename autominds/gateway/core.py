@@ -49,6 +49,18 @@ def _status_failure(status: int, text: str) -> _AttemptFailed:
                           status == 429 or status >= 500, status, payload)
 
 
+def _raw_lines(chunks: Iterator[bytes]) -> Iterator[bytes]:
+    """Re-frame a byte stream into lines split only on b"\\n", bytes preserved exactly."""
+    buf = b""
+    for chunk in chunks:
+        buf += chunk
+        while (i := buf.find(b"\n")) >= 0:
+            yield buf[:i + 1]
+            buf = buf[i + 1:]
+    if buf:
+        yield buf
+
+
 class Gateway:
     def __init__(self, cfg: ModelsConfig, db: DB, bus: EventBus,
                  http: httpx.Client | None = None, sleep: Callable[[float], None] = time.sleep):
@@ -97,7 +109,7 @@ class Gateway:
                 if resp.status_code != 200:
                     resp.read()
                     raise _status_failure(resp.status_code, resp.text)
-                lines = resp.iter_lines()
+                lines = _raw_lines(resp.iter_bytes())
                 return lines, next(lines, None)
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 stack.close()
@@ -109,28 +121,35 @@ class Gateway:
         with stack:
             key, model, provider, t0, (lines, first) = self._drive(
                 run_id, agent, task_id, body, True, attempt)
-            usage, parts, error = None, [], None
+            usage, parts, error, status = None, [], None, "ok"
             try:
                 line = first
                 while line is not None:
-                    if line.startswith("data:") and "[DONE]" not in line:
+                    text_line = line.rstrip(b"\r\n").decode("utf-8", "replace")
+                    if text_line.startswith("data:") and "[DONE]" not in text_line:
                         try:
-                            chunk = json.loads(line[5:])
+                            chunk = json.loads(text_line[5:])
                         except ValueError:
                             chunk = {}
                         usage = U.extract_usage(chunk) or usage
                         parts.append(U.delta_text(chunk))
-                    yield (line + "\n").encode()
+                    yield line
                     line = next(lines, None)
             except (httpx.TimeoutException, httpx.TransportError) as e:
-                error = f"{type(e).__name__}: {e}"
-            text = "".join(parts)
-            estimated = usage is None
-            p, c, provider_cost = usage or (U.estimate_tokens(U.prompt_text(body)),
-                                            U.estimate_tokens(text), None)
-            self._record(run_id, agent, task_id, key, model, provider, t0, p, c, estimated,
-                         provider_cost, "error" if error else "ok", error, True, body,
-                         {"content": text})
+                status, error = "error", f"{type(e).__name__}: {e}"
+                self.bus.emit(run_id, EventType.ERROR, agent,
+                              f"{key} stream failed mid-stream: {error}", task_id, model_key=key)
+                yield ("data: " + json.dumps({"error": {"message": error, "type": "upstream_error"}})
+                       + "\n\n").encode()
+            except GeneratorExit:
+                status, error = "error", "client closed stream"
+                raise
+            finally:
+                text = "".join(parts)
+                p, c, provider_cost = usage or (U.estimate_tokens(U.prompt_text(body)),
+                                                U.estimate_tokens(text), None)
+                self._record(run_id, agent, task_id, key, model, provider, t0, p, c, usage is None,
+                             provider_cost, status, error, True, body, {"content": text})
 
     # ---- shared retry / fallback driver -----------------------------------------------------
 

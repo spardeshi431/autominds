@@ -193,3 +193,51 @@ def test_auto_model_uses_ladder_head(gw_client):
 def test_models_endpoint_lists_allowed_only(gw_client):
     ids = [m["id"] for m in gw_client.get("/g/r1/developer/-/v1/models").json()["data"]]
     assert "qwen3.5-flash" not in ids and "qwen3-coder" in ids
+
+
+class _Closable(httpx.SyncByteStream):
+    def __init__(self, parts, fail=None):
+        self.parts, self.fail, self.closed = parts, fail, False
+
+    def __iter__(self):
+        yield from self.parts
+        if self.fail:
+            raise self.fail
+
+    def close(self):
+        self.closed = True
+
+
+@respx.mock
+def test_stream_closed_early_records_row(gw, db):
+    body = _Closable([f"data: {chunk('a')}\n\n".encode(), f"data: {chunk('b')}\n\n".encode()])
+    respx.post(URL).mock(return_value=httpx.Response(200, stream=body))
+    gen = gw.chat_stream("r1", "developer", None, {**BODY, "stream": True})
+    next(gen)
+    gen.close()
+    rows = db.query("SELECT status, error FROM llm_calls")
+    assert len(rows) == 1 and rows[0]["status"] == "error" and "closed" in rows[0]["error"]
+    assert body.closed
+
+
+@respx.mock
+def test_stream_midstream_failure_is_surfaced(gw_client, db):
+    first = f"data: {chunk('a')}\n\n".encode()
+    route = respx.post(URL).mock(return_value=httpx.Response(
+        200, stream=_Closable([first], fail=httpx.ReadError("boom"))))
+    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
+    assert r.content.startswith(first)
+    tail = r.content[len(first):].decode()
+    assert tail.startswith("data: ") and json.loads(tail[6:])["error"]["type"] == "upstream_error"
+    assert "[DONE]" not in r.text and route.call_count == 1
+    assert db.one("SELECT status FROM llm_calls")["status"] == "error"
+    assert "error" in [e["type"] for e in db.query("SELECT type FROM events")]
+
+
+@respx.mock
+def test_stream_preserves_u2028_framing(gw_client, db):
+    raw = f"data: {json.dumps({'choices': [{'delta': {'content': 'a\u2028b'}}]}, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode()
+    respx.post(URL).mock(return_value=httpx.Response(200, content=raw))
+    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
+    assert r.content == raw
+    assert json.loads(db.one("SELECT response_json FROM llm_calls")["response_json"])["content"] == "a\u2028b"

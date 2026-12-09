@@ -12,7 +12,7 @@ import { AuditLog } from "../components/AuditLog";
 import { StatusPosts } from "../components/StatusPosts";
 
 // Which stream event types invalidate which query families (debounced; the audit log shows a refresh affordance instead).
-const AGENT_EVENTS = /^(llm\.call|hands\.step|station\.|task\.status)/;
+const AGENT_EVENTS = /^(llm\.call|hands\.step|station\.|task\.status|human\.|retry|fallback|error)/;
 
 export default function Observability() {
   const { id = "" } = useParams();

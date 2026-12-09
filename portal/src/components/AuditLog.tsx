@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { getEvents } from "../api";
 import { clock, dash, prettyJson } from "../format";
 import type { Event, EventQuery } from "../types";
@@ -7,7 +7,6 @@ import type { Event, EventQuery } from "../types";
 export const AUDIT_PAGE = 200;
 
 export function AuditLog({ runId, agents, streamEvents = [] }: { runId: string; agents: string[]; streamEvents?: Event[] }) {
-  const client = useQueryClient();
   const [type, setType] = useState("");
   const [agent, setAgent] = useState("");
   const [task, setTask] = useState("");
@@ -19,14 +18,24 @@ export function AuditLog({ runId, agents, streamEvents = [] }: { runId: string; 
     queryKey: ["events", runId, filters],
     initialPageParam: 0,
     queryFn: ({ pageParam }) => getEvents(runId, { ...filters, after: pageParam, limit: AUDIT_PAGE }),
-    getNextPageParam: (last: Event[]) => (last.length >= AUDIT_PAGE ? last[last.length - 1].id : undefined),
+    // Always continue from the newest loaded id, even after a short page: fetching the next page then
+    // appends events that arrived since (the tail) without dropping the pages already loaded.
+    getNextPageParam: (_last: Event[], all: Event[][]) => all.flat().at(-1)?.id ?? 0,
   });
-  const rows = (q.data?.pages ?? []).flat();
+  const pages = q.data?.pages ?? [];
+  const rows = pages.flat();
+  const more = (pages.at(-1)?.length ?? 0) >= AUDIT_PAGE; // the last page was full: older rows may remain
+  const refresh = async () => {
+    for (let guard = 0; guard < 50; guard++) {
+      const r = await q.fetchNextPage();
+      if ((r.data?.pages.at(-1)?.length ?? 0) < AUDIT_PAGE) break;
+    }
+  };
 
   // New events are never auto-refetched (that would re-request every loaded page): count the ones past the
   // loaded tail that match the filters and let the user reset to a fresh first page.
   const tail = rows.length ? rows[rows.length - 1].id : 0;
-  const fresh = !q.isSuccess || q.hasNextPage ? 0 : streamEvents.filter((e) =>
+  const fresh = !q.isSuccess || more ? 0 : streamEvents.filter((e) =>
     e.id > tail && (!type || e.type === type) && (!agent || e.actor === agent) && (!task || e.task_id === Number(task))).length;
 
   // Type options accumulate from everything seen so a filtered view keeps the full list.
@@ -68,7 +77,7 @@ export function AuditLog({ runId, agents, streamEvents = [] }: { runId: string; 
       {fresh > 0 ? (
         <p role="status">
           {fresh} new {fresh === 1 ? "event" : "events"} —{" "}
-          <button type="button" className="link-btn" onClick={() => void client.resetQueries({ queryKey: ["events", runId] })}>refresh</button>
+          <button type="button" className="link-btn" disabled={q.isFetchingNextPage} onClick={() => void refresh()}>refresh</button>
         </p>
       ) : null}
       {q.isError ? <p role="alert" className="form-error">{(q.error as Error).message}</p> : null}
@@ -93,7 +102,7 @@ export function AuditLog({ runId, agents, streamEvents = [] }: { runId: string; 
           </tbody>
         </table>
       </div>
-      {q.hasNextPage ? (
+      {more ? (
         <button type="button" className="btn btn-secondary" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
           {q.isFetchingNextPage ? "Loading…" : "Load more"}
         </button>

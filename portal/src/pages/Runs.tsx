@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getRuns } from "../api";
 import { Badge, type BadgeTone } from "../components/Badge";
-import { dash, hms, money, num } from "../format";
+import { dash, dateTime, hms, money, num } from "../format";
 
 const TONES: Record<string, BadgeTone> = { running: "info", done: "ok", completed: "ok", failed: "error", aborted: "error", paused: "warn" };
 
@@ -30,7 +30,7 @@ export default function Runs() {
                   <td>{money(r.cost_usd)}</td>
                   <td>{num(r.tokens)}</td>
                   <td>{hms(r.duration_s)}</td>
-                  <td>{r.created_at ? r.created_at.replace("T", " ").slice(0, 16) : dash}</td>
+                  <td>{dateTime(r.created_at)}</td>
                   <td className="row-links">
                     <Link to={`/runs/${r.id}`}>Floor</Link>{" · "}
                     <Link to={`/runs/${r.id}/observability`}>Observability</Link>

@@ -13,16 +13,38 @@ function asText(v: unknown): string {
   return typeof v === "string" ? v : prettyJson(v);
 }
 
-function requestMessages(req: unknown): { role: string; content: string }[] | null {
-  const msgs = (req as { messages?: unknown } | null)?.messages;
-  if (!Array.isArray(msgs)) return null;
-  return msgs.map((m) => ({ role: String((m as { role?: unknown }).role ?? "?"), content: asText((m as { content?: unknown }).content ?? "") }));
+/** One line per tool call: `name(arguments)`, arguments pretty-printed when they are JSON. */
+function toolCallsText(tcs: unknown): string {
+  if (!Array.isArray(tcs)) return "";
+  return tcs.map((tc) => {
+    const t = tc as { id?: unknown; function?: { name?: unknown; arguments?: unknown }; name?: unknown; arguments?: unknown };
+    const fn = t.function ?? t;
+    let args = fn.arguments;
+    if (typeof args === "string") { try { args = prettyJson(JSON.parse(args)); } catch { /* keep the raw string */ } }
+    else if (args !== undefined) args = prettyJson(args);
+    return `${String(fn.name ?? "?")}(${args ?? ""})`;
+  }).join("\n");
 }
 
-function responseText(res: unknown): string {
-  const r = res as { choices?: { message?: { content?: unknown } }[]; content?: unknown } | null;
-  const c = r?.choices?.[0]?.message?.content ?? r?.content;
-  return c === undefined ? prettyJson(res) : asText(c);
+interface Msg { role: string; content: string; toolCalls: string }
+
+function requestMessages(req: unknown): Msg[] | null {
+  const msgs = (req as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(msgs)) return null;
+  return msgs.map((m) => {
+    const x = m as { role?: unknown; content?: unknown; tool_calls?: unknown };
+    return { role: String(x.role ?? "?"), content: x.content == null ? "" : asText(x.content), toolCalls: toolCallsText(x.tool_calls) };
+  });
+}
+
+/** Reply content plus its tool calls; handles both the OpenAI shape and the streamed {content, tool_calls} one. */
+function responseParts(res: unknown): { text: string; toolCalls: string } {
+  const r = res as { choices?: { message?: { content?: unknown; tool_calls?: unknown } }[]; content?: unknown; tool_calls?: unknown } | null;
+  const msg = r?.choices?.[0]?.message;
+  const c = msg?.content ?? r?.content;
+  const toolCalls = toolCallsText(msg?.tool_calls ?? r?.tool_calls);
+  if (c === undefined && !toolCalls) return { text: prettyJson(res), toolCalls };
+  return { text: c == null ? "" : asText(c), toolCalls };
 }
 
 const FOCUSABLE = "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
@@ -60,6 +82,7 @@ function CallDrawer({ callId, onClose }: { callId: number; onClose: () => void }
   }, []);
   const d = q.data;
   const msgs = d ? requestMessages(d.request) : null;
+  const reply = responseParts(d?.response);
   return (
     <div ref={backdrop} className="drawer-backdrop" onClick={onClose}>
       <div ref={dialog} className="drawer" role="dialog" aria-modal="true" aria-label={`LLM call ${callId}`} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
@@ -74,10 +97,15 @@ function CallDrawer({ callId, onClose }: { callId: number; onClose: () => void }
             <p className="muted">{d.agent ?? dash} · {d.model_key ?? dash} · {d.status ?? dash}{d.error ? ` · ${d.error}` : ""}</p>
             <h4>Request</h4>
             {msgs ? msgs.map((m, i) => (
-              <div className="msg" key={i}><span className="msg-role">{m.role}</span><pre className="msg-body" tabIndex={0}>{m.content}</pre></div>
+              <div className="msg" key={i}>
+                <span className="msg-role">{m.role}</span>
+                {m.content || !m.toolCalls ? <pre className="msg-body" tabIndex={0}>{m.content}</pre> : null}
+                {m.toolCalls ? <pre className="msg-body" aria-label="Tool calls" tabIndex={0}>{m.toolCalls}</pre> : null}
+              </div>
             )) : <pre className="msg-body">{prettyJson(d.request)}</pre>}
             <h4>Response</h4>
-            <pre className="msg-body" aria-label="Response text" tabIndex={0}>{responseText(d.response)}</pre>
+            <pre className="msg-body" aria-label="Response text" tabIndex={0}>{reply.text}</pre>
+            {reply.toolCalls ? <><h4>Tool calls</h4><pre className="msg-body" aria-label="Response tool calls" tabIndex={0}>{reply.toolCalls}</pre></> : null}
           </div>
         ) : null}
       </div>

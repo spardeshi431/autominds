@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -211,4 +211,36 @@ test("a done run renders every station as done with none current", async () => {
   const chips = screen.getAllByRole("listitem").filter((li) => li.classList.contains("strip-chip"));
   expect(chips).toHaveLength(11);
   expect(chips.every((c) => c.classList.contains("done"))).toBe(true);
+});
+
+test("'Stuck on' shows only for a real blocker, as a warning", async () => {
+  renderFloor({ metrics: { ...metrics, stuck_on: "nothing" } });
+  await screen.findByText("3 of 7 · cleaning costs");
+  expect(screen.queryByText(/Stuck on/)).toBeNull();
+  cleanup();
+  renderFloor({ metrics: { ...metrics, stuck_on: "task 3: gate failing" } });
+  const note = await screen.findByText("Stuck on: task 3: gate failing");
+  expect(note).toHaveClass("form-warn");
+  expect(note).not.toHaveClass("form-error");
+});
+
+test("live log keeps following once 200 lines are shown", async () => {
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(5000);
+  const first = Array.from({ length: 200 }, (_, i) => ev(i + 1));
+  const { rerender, container } = renderFloor({ events: first });
+  await screen.findByText(/event 200$/);
+  const log = container.querySelector(".log") as HTMLDivElement;
+  log.scrollTop = 0;
+  scroll.mockReturnValue(9000);
+  vi.mocked(useRunStream).mockReturnValue({ events: [...first, ev(201)], metrics, connected: true });
+  rerender(floorTree(client));
+  await screen.findByText(/event 201$/);
+  expect(log.scrollTop).toBe(9000);
+  scroll.mockRestore();
+});
+
+test("shows 'awaiting change requests' for the waiting state", async () => {
+  renderFloor({ metrics: { ...metrics, station: "awaiting_change_requests" } });
+  expect(await screen.findByText("awaiting change requests", { selector: ".badge" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
 });

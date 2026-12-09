@@ -198,3 +198,46 @@ test("audit log: new stream events offer a refresh instead of refetching every p
   await user.click(within(section).getByRole("button", { name: "refresh" }));
   await waitFor(() => expect(vi.mocked(api.getEvents).mock.calls.length).toBe(calls + 1));
 });
+
+test("llm call drawer renders tool calls in the request and in a streamed response", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.getLlmCall).mockResolvedValue({ ...detail,
+    request: { messages: [{ role: "user", content: "fix it" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read_file", arguments: "{\"path\":\"a.py\"}" } }] }] },
+    response: { content: "", tool_calls: [{ id: "c2", type: "function", function: { name: "write_file", arguments: "{\"path\":\"b.py\"}" } }] } });
+  renderPage();
+  await user.click(await screen.findByRole("button", { name: "Open call 7" }));
+  const dlg = await screen.findByRole("dialog");
+  const req = await within(dlg).findByLabelText("Tool calls");
+  expect(req.textContent).toContain("read_file(");
+  expect(req.textContent).toContain('"path": "a.py"');
+  const res = within(dlg).getByLabelText("Response tool calls");
+  expect(res.textContent).toContain("write_file(");
+  expect(res.textContent).toContain('"path": "b.py"');
+});
+
+test("audit log: refresh appends events from the tail and keeps the loaded pages", async () => {
+  const user = userEvent.setup();
+  const stream = { events: [] as Event[], metrics: null, connected: true };
+  vi.mocked(useRunStream).mockImplementation(() => stream);
+  const all = [...events];
+  vi.mocked(api.getEvents).mockImplementation(async (_id, q = {}) => all.filter((e) => e.id > (q.after ?? 0)));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = () => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/runs/r1/observability"]}>
+        <Routes><Route path="/runs/:id/observability" element={<Observability />} /></Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const { rerender } = render(tree());
+  const section = (await screen.findByRole("heading", { name: "Audit log" })).closest("section")!;
+  await within(section).findByText("gate failed");
+  all.push(ev(5, "log", "fresh one"));
+  stream.events = [...all];
+  rerender(tree());
+  await user.click(await within(section).findByRole("button", { name: "refresh" }));
+  await within(section).findByText("fresh one");
+  expect(within(section).getByText("run started")).toBeInTheDocument();
+  expect(vi.mocked(api.getEvents).mock.calls.at(-1)![1]).toMatchObject({ after: 4 });
+});

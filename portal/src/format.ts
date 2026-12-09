@@ -30,8 +30,24 @@ export function durationS(s: number): string {
   return s >= 3600 ? hms(s) : mmss(s);
 }
 
-// Time portion in the ISO string's own offset (no browser timezone conversion).
-export const clock = (iso: string | null | undefined): string => (iso ? (/[T ](\d{2}:\d{2}:\d{2})/.exec(iso)?.[1] ?? iso) : dash);
+const p2 = (n: number) => String(n).padStart(2, "0");
+/** Parse a backend ISO timestamp; one without an offset is UTC (the backend stores UTC). */
+function parseTs(iso: string): Date | null {
+  const d = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) || !/T\d/.test(iso) ? iso : `${iso}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** HH:MM:SS in the browser's local time zone (used everywhere a timestamp is shown). */
+export const clock = (iso: string | null | undefined): string => {
+  const d = iso ? parseTs(iso) : null;
+  return d ? `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}` : iso || dash;
+};
+
+/** YYYY-MM-DD HH:MM in the browser's local time zone. */
+export const dateTime = (iso: string | null | undefined): string => {
+  const d = iso ? parseTs(iso) : null;
+  return d ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}` : iso || dash;
+};
 
 export function prettyJson(v: unknown): string {
   try { return JSON.stringify(v, null, 2) ?? ""; } catch { return String(v); }

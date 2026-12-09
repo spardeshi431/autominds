@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRun } from "../api";
 import { useRunStream } from "../useRunStream";
 import { useStreamInvalidation } from "../useStreamInvalidation";
-import { compact, dash, hms, money } from "../format";
+import { clock, compact, dash, hms, money } from "../format";
 import { Tile } from "../components/Tile";
 import { Badge } from "../components/Badge";
 import { StationStrip } from "../components/StationStrip";
@@ -30,10 +30,12 @@ function LiveLog({ events }: { events: Event[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const shown = events.slice(-LOG_LINES);
+  // Follow by the newest event id: once 200 lines are shown the count no longer changes.
+  const lastId = shown.at(-1)?.id;
   useEffect(() => {
     const el = ref.current;
     if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [shown.length]);
+  }, [lastId]);
   return (
     <section className="card" aria-label="Live log">
       <h3>Live log</h3>
@@ -47,7 +49,7 @@ function LiveLog({ events }: { events: Event[] }) {
       >
         {shown.length === 0 ? <p className="muted">Waiting for events…</p> : shown.map((e) => (
           <div key={e.id} className="log-line">
-            <span className="log-ts">{new Date(e.ts).toLocaleTimeString([], { hour12: false })}</span>
+            <span className="log-ts">{clock(e.ts)}</span>
             <span className="log-type">{e.type}</span>
             <span>{e.actor ? `${e.actor}: ` : ""}{e.summary ?? ""}</span>
           </div>
@@ -70,6 +72,7 @@ export default function FactoryFloor() {
 
   const detail = run.data;
   const status = detail?.run.status ?? null;
+  const awaiting = status === "running" && (m?.station ?? detail?.run.current_station) === "awaiting_change_requests";
   const taskTile = m ? `${m.current_task_index} of ${m.tasks_total}${m.current_task_title ? ` · ${m.current_task_title}` : ""}` : dash;
 
   return (
@@ -77,13 +80,14 @@ export default function FactoryFloor() {
       <div className="floor-head">
         <h1>Factory Floor</h1>
         <code>{id}</code>
-        {status ? <Badge tone={status === "running" ? "info" : status === "done" ? "ok" : status === "paused" ? "warn" : status === "created" ? "neutral" : "error"}>{status}</Badge> : null}
+        {status ? <Badge tone={status === "running" ? "info" : status === "done" ? "ok" : status === "paused" ? "warn" : status === "created" ? "neutral" : "error"}>{awaiting ? "awaiting change requests" : status}</Badge> : null}
         <span className="conn">{stream.connected ? "live" : "reconnecting…"}</span>
       </div>
       {run.isError ? <p role="alert" className="form-error">{(run.error as Error).message}</p> : null}
 
       <StationStrip current={m ? (STATION_LABEL[m.station] ?? "") : ""} stations={STATIONS} allDone={status === "done"} />
-      {m?.stuck_on ? <p role="status" className="form-error">Stuck on: {m.stuck_on}</p> : null}
+      {m?.stuck_on && m.stuck_on !== "nothing" ? <p role="status" className="form-warn">Stuck on: {m.stuck_on}</p> : null}
+      {awaiting ? <p role="status" className="muted">Awaiting change requests until the wind-down. A change request sent now is still applied.</p> : null}
 
       <QuestionBanner runId={id} />
 

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from autominds.db import now_iso
 from autominds.events import EventType
+from autominds.hands.base import child_env
 from autominds.stations.base import RunContext
 from autominds.workspace.detect import Commands
 
@@ -28,6 +29,7 @@ ALIVE_WAIT_S = 10.0
 STOP_WAIT_S = 5.0
 COMPOSE_FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yaml", "compose.yml")
 LOG_TAIL = 2000
+GONE = "deploy process already gone"
 
 _PROCS: dict[str, subprocess.Popen] = {}  # run_id -> the detached run_cmd process
 
@@ -39,6 +41,7 @@ class DeployResult(BaseModel):
     detail: str
     pid: int | None = None
     host_port: int | None = None
+    starttime: int | None = None  # /proc/<pid>/stat field 22, guards against pid reuse
 
 
 def _project(ctx: RunContext) -> str:
@@ -107,19 +110,28 @@ def _deploy(ctx: RunContext, commands: Commands) -> DeployResult:
     notes: list[str] = []
     compose = next((f for f in COMPOSE_FILES if (ctx.workdir / f).exists()), None)
     dockerfile = (ctx.workdir / "Dockerfile").exists()
-    has_docker = shutil.which("docker") is not None
-    if (compose or dockerfile) and not has_docker:
+    if (compose or dockerfile) and shutil.which("docker") is None:
         notes.append("docker is not installed; skipped compose/Dockerfile")
-    elif compose:
-        return _compose(ctx, commands)
-    elif dockerfile:
-        return _dockerfile(ctx, commands)
+    elif compose or dockerfile:
+        res = _compose(ctx, commands) if compose else _dockerfile(ctx, commands)
+        if res.healthy:
+            return res
+        _docker_down(ctx, res.method)
+        if not commands.run:
+            return res
+        notes.append(f"{res.method} deploy failed and was cleaned up: {res.detail}")
     if commands.run:
         res = _run_cmd(ctx, commands)
         res.detail = "; ".join([*notes, res.detail])
         return res
     return DeployResult(method="none", url=None, healthy=False,
                         detail="; ".join([*notes, "nothing to run: no compose file, Dockerfile or run command"]))
+
+
+def _docker_down(ctx: RunContext, method: str) -> None:
+    cmd = (f"docker compose -p {_project(ctx)} down" if method == "compose"
+           else f"docker rm -f {_project(ctx)}")
+    _docker(ctx, cmd)
 
 
 def _http_result(method, port: int | None, ok: bool, detail: str, **extra) -> DeployResult:
@@ -160,7 +172,7 @@ def _dockerfile(ctx: RunContext, commands: Commands) -> DeployResult:
 
 def _run_cmd(ctx: RunContext, commands: Commands) -> DeployResult:
     port = _free_port(commands.port) if commands.port else None
-    env = os.environ | ({"PORT": str(port)} if port else {})
+    env = child_env({"PORT": str(port)} if port else {})
     log = ctx.art_dir.parent / "deploy.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     stop_deploy(ctx)  # a process left by an earlier attempt of this run
@@ -170,8 +182,10 @@ def _run_cmd(ctx: RunContext, commands: Commands) -> DeployResult:
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     _PROCS[ctx.run_id] = proc
+    started = _starttime(proc.pid)
     ctx.write_artifact("deploy.json", DeployResult(
-        method="run_cmd", url=None, healthy=False, detail="starting", pid=proc.pid, host_port=port))
+        method="run_cmd", url=None, healthy=False, detail="starting", pid=proc.pid, host_port=port,
+        starttime=started))
     alive = lambda: proc.poll() is None  # noqa: E731
     if port:
         ok, detail = _wait_healthy(f"http://127.0.0.1:{port}/", alive)
@@ -185,21 +199,49 @@ def _run_cmd(ctx: RunContext, commands: Commands) -> DeployResult:
                   cmd=commands.run, cwd=str(ctx.workdir), exit_code=code,
                   duration_ms=int((time.monotonic() - start) * 1000), timed_out=0,
                   output_tail=tail)
-    result = _http_result("run_cmd", port, ok, detail, pid=proc.pid)
+    result = _http_result("run_cmd", port, ok, detail, pid=proc.pid, starttime=started)
     if not ok:
         result.detail += f"; log tail: {tail.strip()[-LOG_TAIL:]}"
-        _kill(ctx.run_id, proc.pid)
+        _kill(ctx, proc.pid, started)
         result.detail += " (process stopped)" if code is None else ""
     return result
 
 
-def _kill(run_id: str, pid: int) -> None:
-    proc = _PROCS.pop(run_id, None)
+def _starttime(pid: int) -> int | None:
+    """Process start time in clock ticks since boot (/proc/<pid>/stat field 22); None off Linux."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _is_ours(pid: int, starttime: int | None) -> bool:
+    """False when the pid is gone, was reused, or is not a group leader we started."""
+    try:
+        if os.getpgid(pid) != pid:
+            return False
+    except ProcessLookupError:
+        return False
+    if Path("/proc").is_dir():
+        return starttime is not None and _starttime(pid) == starttime
+    return True
+
+
+def _kill(ctx: RunContext, pid: int, starttime: int | None) -> None:
+    proc = _PROCS.pop(ctx.run_id, None)
+    if proc is not None and proc.pid == pid:
+        if proc.poll() is not None:
+            ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT, GONE, pid=pid)
+            return
+    elif not _is_ours(pid, starttime):
+        ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT, GONE, pid=pid)
+        return
     try:
         os.killpg(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         pass
-    if proc is not None:
+    if proc is not None and proc.pid == pid:
         try:
             proc.wait(STOP_WAIT_S)
         except subprocess.TimeoutExpired:
@@ -211,9 +253,7 @@ def _kill(run_id: str, pid: int) -> None:
         return
     deadline = time.monotonic() + STOP_WAIT_S
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not _is_ours(pid, starttime):
             return
         time.sleep(0.05)
     try:
@@ -230,7 +270,7 @@ def stop_deploy(ctx: RunContext) -> None:
         return
     method = data.get("method")
     if method == "run_cmd" and data.get("pid"):
-        _kill(ctx.run_id, data["pid"])
+        _kill(ctx, data["pid"], data.get("starttime"))
     elif method == "compose":
         ctx.shell.run(ctx.run_id, AGENT, f"docker compose -p {_project(ctx)} down", ctx.workdir,
                       timeout_s=DOCKER_TIMEOUT_S)

@@ -565,3 +565,80 @@ def test_coverage_task_resume_never_adds_a_second(orch_env):
     done = [r["name"] for r in env.db.query(
         "SELECT name FROM stations WHERE run_id=? AND task_id IS NULL AND status='done'", (rid,))]
     assert done.count("final_qa") == 1 and done.count("final_qa_recheck") == 1
+
+
+def test_deploy_runs_from_the_target_branch(orch_env, monkeypatch):
+    env = orch_env
+    seen = {}
+    original = Orchestrator._coverage
+
+    def leave_on_task_branch(self, ctx, st, acceptance):
+        original(self, ctx, st, acceptance)
+        ctx.git.checkout_new("autominds/stray", st.target)
+        (ctx.workdir / "calc" / "stray.py").write_text("x = 1\n")
+        ctx.git.commit_all("stray")
+
+    def fake_deploy(ctx, commands):
+        seen["branch"] = ctx.git.current_branch()
+        seen["stray"] = (ctx.workdir / "calc" / "stray.py").exists()
+
+    monkeypatch.setattr(Orchestrator, "_coverage", leave_on_task_branch)
+    monkeypatch.setattr(orch_mod, "run_deploy", fake_deploy)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done"
+    assert seen == {"branch": "main", "stray": False}
+
+
+def _crash_at_coverage_row(env, monkeypatch):
+    original = orch_mod._task_row
+
+    def crashing(ctx, task):
+        if task.title.startswith("Coverage"):
+            monkeypatch.setattr(orch_mod, "_task_row", original)
+            raise SimulatedCrash("crash between plan write and tasks row")
+        original(ctx, task)
+
+    monkeypatch.setattr(orch_mod, "_task_row", crashing)
+
+
+def _half_written(orch_env, monkeypatch):
+    env = orch_env
+    mapping = [("AC-1", ["tests/test_ops.py::test_add"])]
+    plan, spec = _coverage_env(env, [mapping, mapping])
+    _crash_at_coverage_row(env, monkeypatch)
+    ops_test = {"tests/test_ops.py": "from calc.ops import add\n\n\ndef test_add():\n"
+                                     "    assert add(1, 2) == 3\n"}
+    cover = {"tests/test_cover.py": "def test_two():\n    assert 1 + 1 == 2\n"}
+    rid, status = env.run(plan, {(1, 0): ops_test, (2, 0): cover}, spec=spec,
+                          reviews=[APPROVE, APPROVE])
+    assert status == "failed" and sorted(_tasks(env, rid)) == [1]  # plan written, row missing
+    return rid
+
+
+def _finish_once(env, rid):
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert _tasks(env, rid)[2]["status"] == "merged"
+    assert [c["task_id"] for c in env.hands.calls].count(2) == 1
+    assert [e["summary"] for e in _events(env, rid, "decision")].count("coverage task added") == 1
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_coverage_resume_row_missing_from_tasks(orch_env, monkeypatch):
+    rid = _half_written(orch_env, monkeypatch)
+    _finish_once(orch_env, rid)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_coverage_resume_task_missing_from_plan(orch_env, monkeypatch):
+    env = orch_env
+    rid = _half_written(env, monkeypatch)
+    art = env.cfg.factory.runs_dir / rid / "artifacts"
+    plan = json.loads((art / "plan.json").read_text())
+    extra = plan["tasks"].pop()
+    plan["version"] -= 1
+    (art / "plan.json").write_text(json.dumps(plan))
+    env.db.insert("tasks", run_id=rid, id=extra["id"], title=extra["title"], kind=extra["kind"],
+                  goal=extra["goal"], spec_json=json.dumps(extra), status="pending")
+    _finish_once(env, rid)
+    assert [t["id"] for t in json.loads((art / "plan.json").read_text())["tasks"]] == [1, 2]

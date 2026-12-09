@@ -116,3 +116,75 @@ def test_docker_paths_use_audited_shell(ctx_factory, monkeypatch):
     assert any(c.startswith("docker run -d") and "-p " in c for _, c in seen)
     stop_deploy(ctx)
     assert any(c.startswith("docker rm -f") for _, c in seen)
+
+
+def _get(url):
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=5) as r:
+        return r.read().decode()
+
+
+def test_deployed_process_gets_no_api_keys(ctx_factory, monkeypatch):
+    _fast(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-secret")
+    ctx = ctx_factory(repo="webapp")
+    try:
+        res = run_deploy(ctx, Commands(stack="python", run=f"{sys.executable} server.py",
+                                       port=_free_port()))
+        env = json.loads(_get(res.url + "/env"))
+        assert "OPENROUTER_API_KEY" not in env and env["PORT"] == str(res.host_port)
+    finally:
+        stop_deploy(ctx)
+
+
+def test_stop_deploy_ignores_reused_pid(ctx_factory):
+    import os
+    ctx = ctx_factory(repo="pyrepo")
+    ctx.write_artifact("deploy.json", json.dumps({
+        "method": "run_cmd", "url": None, "healthy": True, "detail": "", "pid": os.getpid(),
+        "starttime": 1}))
+    stop_deploy(ctx)  # would SIGTERM this very test process if the guard failed
+    assert ctx.db.one("SELECT 1 AS x FROM events WHERE run_id=? AND type='decision' AND summary="
+                      "'deploy process already gone'", (ctx.run_id,))
+
+
+def test_stop_deploy_kills_matching_process_after_handle_loss(ctx_factory, monkeypatch):
+    _fast(monkeypatch)
+    ctx = ctx_factory(repo="webapp")
+    res = run_deploy(ctx, Commands(stack="python", run=f"{sys.executable} server.py",
+                                   port=_free_port()))
+    proc = deployer._PROCS.pop(ctx.run_id)  # as after a factory restart
+    try:
+        assert json.loads(ctx.read_artifact("deploy.json"))["starttime"]
+        stop_deploy(ctx)
+        proc.wait(5)
+        assert res.healthy and proc.returncode is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def test_docker_failure_cleans_up_and_falls_through_to_run_cmd(ctx_factory, monkeypatch):
+    _fast(monkeypatch)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker")
+    ctx = ctx_factory(repo="webapp")
+    from autominds.workspace.shell import CmdResult
+    real, seen = ctx.shell.run, []
+
+    def fake_run(run_id, agent, cmd, cwd, **kw):
+        if cmd.startswith("docker"):
+            seen.append(cmd)
+            return CmdResult(1 if "build" in cmd else 0, "network unreachable", 1, False)
+        return real(run_id, agent, cmd, cwd, **kw)
+
+    monkeypatch.setattr(ctx.shell, "run", fake_run)
+    (ctx.workdir / "Dockerfile").write_text("FROM scratch\n")
+    try:
+        res = run_deploy(ctx, Commands(stack="python", run=f"{sys.executable} server.py",
+                                       port=_free_port()))
+        assert res.method == "run_cmd" and res.healthy
+        assert "dockerfile deploy failed" in res.detail and "network unreachable" in res.detail
+        assert any(c.startswith("docker rm -f") for c in seen)
+    finally:
+        stop_deploy(ctx)

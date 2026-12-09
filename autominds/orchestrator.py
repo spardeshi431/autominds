@@ -300,7 +300,7 @@ class Orchestrator:
             ctx, "final_qa", lambda: run_final_qa(ctx, st.spec, commands, target),
             load=lambda: Acceptance.model_validate_json(ctx.read_artifact("acceptance.json")))
         self._coverage(ctx, st, acceptance)
-        self._station(ctx, "deploy", lambda: run_deploy(ctx, commands))
+        self._station(ctx, "deploy", lambda: self._deploy(ctx, commands, target))
         self._station(ctx, "report", lambda: run_report(ctx))
 
     # ---------------------------------------------------------------- coverage task
@@ -309,17 +309,35 @@ class Orchestrator:
         return ctx.db.one("SELECT * FROM tasks WHERE run_id=? AND title LIKE ? ORDER BY id LIMIT 1",
                           (ctx.run_id, COVERAGE_TITLE + "%"))
 
+    def _deploy(self, ctx: RunContext, commands: Commands, target: str) -> Any:
+        """Deploy the shipped code: a resume or a failed task can leave another branch checked out."""
+        ctx.git.reset_hard()
+        ctx.git.checkout(target)
+        return run_deploy(ctx, commands)
+
+    def _reconcile_coverage(self, ctx: RunContext, st: _RunState) -> dict | None:
+        """Heal a crash between the plan write and the tasks row: the coverage task must exist in
+        both, or it is silently never run. Returns the tasks row."""
+        row = self._coverage_row(ctx)
+        in_plan = next((t for t in st.plan.tasks if t.title.startswith(COVERAGE_TITLE)), None)
+        if row is not None and in_plan is None:
+            self._append_to_plan(ctx, st, PlanTask.model_validate_json(row["spec_json"]))
+        elif in_plan is not None and row is None:
+            _task_row(ctx, in_plan)
+            row = self._coverage_row(ctx)
+        return row
+
     def _coverage(self, ctx: RunContext, st: _RunState, acceptance: Acceptance) -> None:
         """After the first final QA: at most one `test` task for the uncovered ACs (ruling 4).
-        The decision event and the tasks row are the persistent markers, so a resume never adds
-        a second one; it only finishes the recheck."""
-        existing = self._coverage_row(ctx)
+        The plan entry, the tasks row and the decision event are persistent markers, so a resume
+        never adds a second one; it only finishes the task and the recheck."""
+        existing = self._reconcile_coverage(ctx, st)
         done = ctx.db.one("SELECT 1 FROM events WHERE run_id=? AND type=? AND summary=?",
                           (ctx.run_id, str(EventType.DECISION), COVERAGE_DECISION)) is not None
-        if existing is None and not done:
+        if existing is None:
             uncovered = [r.ac for r in acceptance.rows if r.status == "uncovered"]
             normal = ctx.clock is None or ctx.clock.phase() == "normal"
-            if (not acceptance.mapped or not uncovered or not normal
+            if (done or not acceptance.mapped or not uncovered or not normal
                     or self.budget_exhausted.get(ctx.run_id)):
                 return
             task = self._add_coverage_task(ctx, st, uncovered)
@@ -328,13 +346,20 @@ class Orchestrator:
         else:
             if not done:
                 self._decide_once(ctx, COVERAGE_DECISION, task_id=existing["id"])
-            task = next((t for t in st.plan.tasks if existing and t.id == existing["id"]), None)
-            if task is not None and existing["status"] in RUNNABLE:
+            task = next(t for t in st.plan.tasks if t.id == existing["id"])
+            if existing["status"] in RUNNABLE:
                 self._do_task(ctx, st, task)
         commands = st.scout.commands
         self._station(
             ctx, "final_qa_recheck", lambda: run_final_qa(ctx, st.spec, commands, st.target),
             load=lambda: None)
+
+    def _append_to_plan(self, ctx: RunContext, st: _RunState, task: PlanTask) -> None:
+        st.plan = st.plan.model_copy(update={"version": st.plan.version + 1,
+                                             "tasks": [*st.plan.tasks, task]})
+        ctx.write_artifact("plan.json", st.plan)
+        ctx.write_artifact(f"plan_v{st.plan.version}.json", st.plan)
+        ctx.write_artifact("plan.md", st.plan.to_markdown())
 
     def _add_coverage_task(self, ctx: RunContext, st: _RunState, ids: list[str]) -> PlanTask:
         tracked = ctx.shell.run(ctx.run_id, "orchestrator", "git ls-files", ctx.workdir).output
@@ -345,12 +370,8 @@ class Orchestrator:
                         goal=f"Add tests that verify {joined} as written in the spec",
                         acceptance=ids, contract_items=[], files=files,
                         tests_to_add=[f"test for {i}" for i in ids])
+        self._append_to_plan(ctx, st, task)  # plan first, then the row, then the decision
         _task_row(ctx, task)
-        st.plan = st.plan.model_copy(update={"version": st.plan.version + 1,
-                                             "tasks": [*st.plan.tasks, task]})
-        ctx.write_artifact("plan.json", st.plan)
-        ctx.write_artifact(f"plan_v{st.plan.version}.json", st.plan)
-        ctx.write_artifact("plan.md", st.plan.to_markdown())
         return task
 
     # ---------------------------------------------------------------- change requests

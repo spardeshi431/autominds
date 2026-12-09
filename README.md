@@ -45,7 +45,7 @@ The factory itself does not read `GIT_PUSH_TOKEN`; only the helper does. Check w
 ## Run it
 
 ```bash
-uv run autominds start        # watchdog + server + portal at http://localhost:8100
+uv run autominds start        # watchdog + server + portal at http://localhost:8100 (run it inside tmux or screen)
 ```
 
 Create the run in the portal (New Run: repo URL, problem statement, standards docs). Or headless:
@@ -62,12 +62,12 @@ Other commands:
 | command | purpose |
 |---|---|
 | `autominds serve [--port] [--host]` | server only, no watchdog. Default host 127.0.0.1; `--host 0.0.0.0` shares the portal on the LAN but exposes the gateway, which spends the provider keys, without authentication |
-| `autominds start [--port] [--host]` | `serve` under the watchdog, which restarts it if it dies and resumes in-progress runs |
+| `autominds start [--port] [--host]` | `serve` under the watchdog, which restarts it if it dies and resumes in-progress runs. Exit 3 (lock held or startup failure) is terminal: the watchdog stops instead of retrying. Run it inside tmux or screen |
 | `autominds resume RUN_ID` | resume a failed or paused run and follow it |
-| `autominds models test KEY` | one tiny chat through the gateway; prints latency and tokens |
+| `autominds models test KEY` | one tiny chat to exactly that model (one attempt, no fallback); prints latency and tokens, exits 1 on any failure |
 | `autominds status test RUN_ID` | post the status payload once, print it with the HTTP status |
 | `autominds probe [--keys a,b]` | capability checks per model; writes `config/models.suggested.yaml` |
-| `autominds bench [--problems GLOB] [--profile NAME] [--models PATH]` | run the bench problems (see `bench/README.md`) |
+| `autominds bench [--problems GLOB] [--profile NAME] [--models PATH]` | run the bench problems (see `bench/README.md`); forces status posts and intake adapters off |
 
 **One process per data dir.** AutoMinds takes a lock (`data/autominds.lock`). While a server is up, `serve`, `run`, `resume` and `bench` exit 3; use the portal or `POST /api/runs` instead.
 
@@ -76,11 +76,12 @@ Other commands:
 All in `config/` (override the directory with `AUTOMINDS_CONFIG`).
 
 - `models.yaml`: `competition_mode: true` refuses any model with `open_weight: false`; `providers` (base URL and API-key env var); `models` (id, family, prices per 1M tokens); `roles` (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each a ladder of model keys tried in order, escalating on failure. `autominds probe` writes `models.suggested.yaml`; copy the `roles:` you accept into `models.yaml`. Suggestions are also at `GET /api/probe/suggested`.
-- `factory.yaml`: port, `hands` (`opencode` or `miniswe`), `push`, command deny-list, `intake_adapters`, `limits` (fix attempts, review rounds, timeouts, plan size, token budget), and `clock`.
+- `factory.yaml`: port, `hands` (`opencode` or `miniswe`), `push`, command deny-list, `intake_adapters`, `await_change_requests`, `limits` (fix attempts, review rounds, timeouts, plan size, token budget), and `clock`.
   - `clock`: `date`, `checkpoint_at`, `freeze_at`, `tz`, `wind_down_min`, `final_min`. Phases apply only on `clock.date`: normal, then wind_down (freeze minus 30 min: no new tasks), then final (freeze minus 10 min: park in-flight work, final QA, report, push), then frozen. A run started with `--freeze/--checkpoint` uses those times instead, anchored to the run's start (first occurrence of HH:MM at or after it), which is how to rehearse on any day.
-  - `intake_adapters`: a list of `{type: poll_url, url: ...}` or `{type: watch_file, path: ...}` that feed change requests into the running run.
+  - `intake_adapters`: a list of `{type: poll_url, url: ..., extract: ...}` or `{type: watch_file, path: ...}` that feed change requests into the running run. `extract` is optional (`json:<dotted.key>` or `regex:<pattern>`); at most 3 adapter change requests are taken per run.
+  - `await_change_requests` (default `true`): after the report, a run with an active clock (event day, or `--freeze`/`--checkpoint` times) stays `running` in the state "awaiting change requests" until the wind-down, so a late change request is still applied (the final stations rerun). `false` ends the run right after the report.
 - `status.yaml`: `enabled`, `url`, `method`, `interval_s`, `headers`, `body_format`, `fields` (Jinja templates over `m.*` run metrics). Ships disabled; set `enabled: true` and `url` on the day and test with `autominds status test RUN_ID`.
-- `.env`: `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`. Variables already set in the environment are not overridden.
+- `.env`: `OPENROUTER_API_KEY`; `OPENCODE_API_KEY` only for models on the `opencode_zen` provider. Write `KEY=value` with no inline `# comment` after the value (comments on their own line). Variables already set in the environment are not overridden.
 
 ## How autonomy is measured
 
@@ -117,7 +118,7 @@ Full design: `docs/superpowers/specs/2026-12-09-autominds-factory-design.md`. Sa
 ```bash
 uv run pytest -q                  # backend tests
 cd portal && npx vitest run       # portal tests
-uv run python -m tests.seed       # seed demo data
+uv run python -m tests.seed --db /tmp/seed.db --runs /tmp/seed-runs   # seed demo data into scratch paths (never the real data/ and runs/)
 uv run autominds bench            # four bench problems (needs OPENROUTER_API_KEY)
 ```
 

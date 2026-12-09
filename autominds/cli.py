@@ -197,6 +197,27 @@ def models_test(key: str):
                f"tokens={row['prompt_tokens']}/{row['completion_tokens']}")
 
 
+@app.command()
+def probe(keys: str = typer.Option(None, "--keys", help="Comma-separated model keys (default: all allowed)")):
+    """Run the four capability checks per model and write config/models.suggested.yaml."""
+    from autominds.probe import run_probe
+    from autominds.probe.runner import suggest_ladders
+
+    cfg = _load()
+    db, bus = _open_db(cfg)
+    gw = Gateway(cfg.models, db, bus)
+    results = run_probe(gw, cfg.models, [k.strip() for k in keys.split(",") if k.strip()] if keys else None,
+                        config_dir=config_dir())
+    for r in results:
+        err = f"  ERROR {r['error']}" if r["error"] else ""
+        typer.echo(f"{r['model_key']:<20} {r['check_name']:<13} score={r['score']:.2f} "
+                   f"latency_ms={r['latency_ms']} tokens={r['tokens']}{err}")
+    if results:
+        typer.echo(f"wrote {config_dir() / 'models.suggested.yaml'} ({results[0]['run_id']})")
+        for role, ladder in suggest_ladders(results, cfg.models).items():
+            typer.echo(f"  {role}: {', '.join(ladder)}")
+
+
 @status_app.command("test")
 def status_test(run_id: str):
     """Post the status payload once and print it with the HTTP status."""

@@ -1,0 +1,130 @@
+import json
+
+import pytest
+import yaml
+
+from autominds.config import ModelsConfig
+from autominds.db import now_iso
+from autominds.probe import run_probe, suggest_ladders
+from autominds.probe.checks import REVIEW_DIFF, bugfix, json_plan, review_catch, summarize
+from tests.fakes import FakeLLM
+
+PLAN = {"version": 1, "tasks": [{
+    "id": 1, "title": "t", "kind": "feature", "goal": "g", "acceptance": ["a"], "contract_items": [],
+    "files": [], "tests_to_add": []}]}
+
+
+def llm(*replies):
+    return FakeLLM({"probe": list(replies)})
+
+
+def test_bugfix_check_scores_one_for_correct_fix():
+    fixed = "```python\ndef add(a, b):\n    return a + b\n```"
+    assert bugfix(llm(fixed), "m") == 1.0
+
+
+def test_bugfix_check_scores_zero_for_unfixed_or_broken():
+    assert bugfix(llm("```python\ndef add(a, b):\n    return a - b\n```"), "m") == 0.0
+    assert bugfix(llm("```python\ndef add(a, b) return\n```"), "m") == 0.0
+
+
+def test_json_plan_check_scores_one_for_valid_plan():
+    assert json_plan(llm("```json\n" + json.dumps(PLAN) + "\n```"), "m") == 1.0
+
+
+def test_json_plan_check_scores_zero_for_invalid():
+    assert json_plan(llm('{"tasks": [{"id": "x"}]}'), "m") == 0.0
+    assert json_plan(llm("sorry, no plan"), "m") == 0.0
+
+
+def test_review_catch_needs_a_must_item_about_the_off_by_one():
+    assert "range(1" in REVIEW_DIFF
+    hit = {"verdict": "changes_requested", "items": [
+        {"severity": "must", "file": "report.py", "text": "Off-by-one: range(1, ...) skips the first item"}]}
+    soft = {"verdict": "changes_requested", "items": [
+        {"severity": "should", "text": "off-by-one in loop"}]}
+    miss = {"verdict": "approve", "items": [{"severity": "must", "text": "rename variable"}]}
+    assert review_catch(llm(json.dumps(hit)), "m") == 1.0
+    assert review_catch(llm(json.dumps(soft)), "m") == 0.0
+    assert review_catch(llm(json.dumps(miss)), "m") == 0.0
+
+
+def test_summarize_scores_fraction_of_key_terms():
+    assert summarize(llm("A thread-safe cache with TTL; uses a lock."), "m") == pytest.approx(0.8)
+    assert summarize(llm("It does things."), "m") == 0.0
+
+
+CFG = {
+    "competition_mode": True,
+    "providers": {"p": {"base_url": "http://x"}},
+    "models": {
+        "qwen-a": {"provider": "p", "model_id": "a", "open_weight": True, "family": "qwen"},
+        "qwen-b": {"provider": "p", "model_id": "b", "open_weight": True, "family": "qwen"},
+        "glm": {"provider": "p", "model_id": "c", "open_weight": True, "family": "glm"},
+        "closed": {"provider": "p", "model_id": "d", "open_weight": False, "family": "x"},
+    },
+}
+
+
+def rows(**per_model):
+    return [dict(model_key=m, check_name=c, score=s, latency_ms=lat)
+            for m, (checks, lat) in per_model.items() for c, s in checks.items()]
+
+
+def test_suggest_ladders_orders_by_scores_and_splits_family():
+    models = ModelsConfig(**CFG)
+    res = rows(
+        **{"qwen-a": ({"bugfix": 1, "json_plan": 1, "review_catch": 1, "summarize": 0.2}, 900),
+           "qwen-b": ({"bugfix": 0, "json_plan": 1, "review_catch": 0.9, "summarize": 1}, 300),
+           "glm": ({"bugfix": 0, "json_plan": 0, "review_catch": 0.5, "summarize": 1}, 100),
+           "closed": ({"bugfix": 1, "json_plan": 1, "review_catch": 1, "summarize": 1}, 1)})
+    out = suggest_ladders(res, models)
+    assert out["developer"] == ["qwen-a", "qwen-b", "glm"]
+    assert out["planner"][:2] == ["qwen-a", "qwen-b"]
+    assert out["analyst"] == out["planner"]
+    # developer top is qwen, so reviewer top is the best non-qwen even though qwen scores higher
+    assert out["reviewer"][0] == "glm"
+    # summarize ties (qwen-b, glm at 1.0) are broken by lower latency
+    assert out["scout"][:2] == ["glm", "qwen-b"]
+    assert out["qa"] == out["reporter"] == out["scout"]
+    assert all("closed" not in v for v in out.values())
+
+
+class StubGateway:
+    """Serves chat() from a per-model reply, writing llm_calls like the real gateway."""
+
+    def __init__(self, db, models, replies):
+        self.db, self.cfg, self.replies = db, models, replies
+
+    def allowed_models(self):
+        return list(self.cfg.models)
+
+    def chat(self, run_id, agent, task_id, body):
+        key = body["model"]
+        reply = self.replies[key]
+        if isinstance(reply, Exception):
+            self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key=key, status="error",
+                           latency_ms=5, prompt_tokens=0, completion_tokens=0, ts_start=now_iso())
+            raise reply
+        self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key=key, status="ok",
+                       latency_ms=40, prompt_tokens=10, completion_tokens=5, ts_start=now_iso())
+        return {"choices": [{"message": {"content": reply}}]}
+
+
+def test_run_probe_records_rows_survives_failures_and_writes_suggestions(db, tmp_path):
+    models = ModelsConfig(**CFG)
+    gw = StubGateway(db, models, {"qwen-a": "A thread-safe cache with ttl and lock and evict.",
+                                  "glm": RuntimeError("boom")})
+    out = run_probe(gw, models, ["qwen-a", "glm"], config_dir=tmp_path)
+    assert len(out) == 8
+    assert len({r["run_id"] for r in out}) == 1 and out[0]["run_id"].startswith("probe-")
+    by = {(r["model_key"], r["check_name"]): r for r in out}
+    ok = by["qwen-a", "summarize"]
+    assert ok["score"] == 1.0 and ok["latency_ms"] == 40 and ok["tokens"] == 15
+    bad = by["glm", "summarize"]
+    assert bad["score"] == 0.0 and "boom" in bad["error"] and bad["latency_ms"] == 5
+    stored = db.query("SELECT * FROM probe_results WHERE run_id=?", (out[0]["run_id"],))
+    assert len(stored) == 8
+    doc = tmp_path / "models.suggested.yaml"
+    assert out[0]["run_id"] in doc.read_text().splitlines()[0]
+    assert set(yaml.safe_load(doc.read_text())) == {"roles"}

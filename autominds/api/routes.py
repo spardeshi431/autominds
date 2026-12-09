@@ -417,6 +417,17 @@ def probe_latest(request: Request):
         "ORDER BY id DESC LIMIT 1) ORDER BY id")
 
 
+@api_router.get("/probe/suggested")
+def probe_suggested(request: Request):
+    from autominds.probe.runner import suggest_ladders  # lazy: the probe module is optional
+
+    rows = probe_latest(request)
+    if not rows:
+        raise HTTPException(404, "no probe has run yet")
+    return {"run_id": rows[0]["run_id"],
+            "roles": suggest_ladders(rows, request.app.state.cfg.models)}
+
+
 _probe_lock = threading.Lock()  # held for the whole life of a running probe
 
 

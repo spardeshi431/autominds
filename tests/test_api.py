@@ -338,3 +338,16 @@ def test_probe_runs_once_at_a_time_and_reports_errors(client_seeded, monkeypatch
     else:
         pytest.fail("probe lock never released")
     release.set()
+
+
+def test_probe_suggested_404_then_ladders_from_latest_batch(client_seeded):
+    assert client_seeded.get("/api/probe/suggested").status_code == 404
+    db = client_seeded.db
+    for model, score in (("qwen3-coder", 1.0), ("glm-4.7", 0.5)):
+        for check in ("bugfix", "json_plan", "review_catch", "summarize"):
+            db.insert("probe_results", run_id="probe-9", model_key=model, check_name=check,
+                      score=score, latency_ms=10, tokens=1, ts="t")
+    body = client_seeded.get("/api/probe/suggested").json()
+    assert body["run_id"] == "probe-9"
+    assert body["roles"]["developer"] == ["qwen3-coder", "glm-4.7"]
+    assert body["roles"]["reviewer"] == ["glm-4.7", "qwen3-coder"]

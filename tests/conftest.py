@@ -77,3 +77,6 @@ def ctx_factory(tmp_path):
     yield factory
     for d in made:
         d.close()
+
+
+from tests.orch_helpers import orch_env  # noqa: E402,F401

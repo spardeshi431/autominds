@@ -26,12 +26,15 @@ from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
 from autominds.hands.base import Hands
 from autominds.hands.brief import build_brief
+from autominds.human import HumanBroker
+from autominds.intake import IntakeRunner, build_adapters, pending_change_requests
 from autominds.llm import LLM
-from autominds.stations.analyst import run_analyst
+from autominds.stations.analyst import _write as write_spec
+from autominds.stations.analyst import run_analyst, update_spec
 from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult, run_gate
 from autominds.stations.merge import run_merge
-from autominds.stations.planner import run_planner
+from autominds.stations.planner import replan, run_planner
 from autominds.stations.reviewer import run_reviewer
 from autominds.stations.scout import ScoutResult, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
@@ -112,6 +115,7 @@ class Orchestrator:
         self.gateway_url = gateway_url
         self.llm_factory = llm_factory
         self.now = now
+        self.human = HumanBroker(db, bus, cfg.factory.limits.question_timeout_s)
         self.budget_exhausted: dict[str, bool] = {}
         self._lock = threading.RLock()
         self._threads: dict[str, threading.Thread] = {}
@@ -206,9 +210,14 @@ class Orchestrator:
 
     def _run(self, run_id: str, resuming: bool) -> None:
         status, error, tb = "failed", "run thread ended without finishing", ""
+        intake: IntakeRunner | None = None
         try:
             row = self._run_row(run_id)
             ctx = self._context(row)
+            if self.cfg.factory.intake_adapters:
+                intake = IntakeRunner(build_adapters(self.cfg.factory.intake_adapters), self.db,
+                                      self.bus, run_id)
+                intake.start()
             self.bus.emit(run_id, EventType.RUN_STARTED, ACTOR,
                           "run resumed" if resuming else "run started", resumed=resuming)
             if resuming:
@@ -223,6 +232,8 @@ class Orchestrator:
             error, tb = f"{type(exc).__name__}: {exc}", traceback.format_exc()
             raise
         finally:
+            if intake is not None:
+                intake.stop()
             for agent in self.db.query("SELECT agent FROM agent_state WHERE run_id=?", (run_id,)):
                 self.bus.set_agent(run_id, agent["agent"], "idle")
             with self._lock:
@@ -252,7 +263,7 @@ class Orchestrator:
                else LLM(self.gateway, run_id, self.cfg.models))
         return RunContext(run_id=run_id, cfg=self.cfg, db=self.db, bus=self.bus, shell=shell,
                           git=Git(shell, run_id, workdir), llm=llm, workdir=workdir,
-                          art_dir=run_dir / "artifacts")
+                          art_dir=run_dir / "artifacts", human=self.human)
 
     # ---------------------------------------------------------------- run sequence
 
@@ -267,10 +278,17 @@ class Orchestrator:
         standards = self._station(ctx, "standards", lambda: run_standards(ctx, self._docs(ctx)),
                                   load=lambda: self._load_standards(ctx))
         context_md = ctx.read_artifact("context.md")[:CONTEXT_CHARS]
-        spec = self._station(ctx, "analyst", lambda: run_analyst(ctx, row["problem"], context_md),
+        spec = self._station(ctx, "analyst", lambda: self._analyse(ctx, row["problem"], context_md),
                              load=lambda: Spec.model_validate_json(ctx.read_artifact("spec.json")))
-        plan = self._station(ctx, "planner", lambda: self._plan(ctx, spec, context_md, scout),
+        planned: dict[str, Spec] = {}
+
+        def plan_fn() -> Plan:
+            planned["spec"] = self._apply_to_spec(ctx, spec)
+            return self._plan(ctx, planned["spec"], context_md, scout)
+
+        plan = self._station(ctx, "planner", plan_fn,
                              load=lambda: Plan.model_validate_json(ctx.read_artifact("plan.json")))
+        spec = planned.get("spec", spec)
         st = _RunState(target=target, scout=scout, standards=standards, spec=spec, plan=plan,
                        context_md=context_md, before=self._before(ctx, target, scout.baseline))
         self._task_loop(ctx, st)
@@ -283,6 +301,74 @@ class Orchestrator:
             hook = _optional(module, fn_name)
             if hook is not None:
                 self._station(ctx, name, lambda h=hook, a=args: h(ctx, *a))
+
+    # ---------------------------------------------------------------- change requests
+
+    def _analyse(self, ctx: RunContext, problem: str, context_md: str) -> Spec:
+        """Analyst station body: change requests received so far are part of the problem."""
+        crs = pending_change_requests(ctx.db, ctx.run_id)
+        text = problem + "".join(f"\n\n## Change request\n{c['text']}" for c in crs)
+        spec = run_analyst(ctx, text, context_md)
+        for c in crs:
+            self._cr_applied(ctx, c["id"], spec.version, None)
+        return spec
+
+    def _cr_applied(self, ctx: RunContext, cr_id: int, spec_version: int,
+                    plan_version: int | None) -> None:
+        ctx.db.update("change_requests", {"id": cr_id}, status="applied", applied_at=now_iso())
+        self.bus.emit(ctx.run_id, EventType.CHANGE_REQUEST_APPLIED, ACTOR,
+                      f"change request {cr_id} applied", cr_id=cr_id, spec_version=spec_version,
+                      plan_version=plan_version)
+
+    def _cr_failed(self, ctx: RunContext, cr_id: int, exc: Exception) -> None:
+        ctx.db.update("change_requests", {"id": cr_id}, status="failed")
+        self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                      f"change request {cr_id} could not be applied: {exc}",
+                      cr_id=cr_id, error=f"{type(exc).__name__}: {exc}")
+
+    def _specs_for(self, ctx: RunContext, spec: Spec) -> tuple[Spec, list[tuple[int, Spec]]]:
+        """update_spec once per pending change request, in id order. A failing one is marked
+        failed and skipped. Returns the final spec and the (cr_id, spec_after) of the successes."""
+        done: list[tuple[int, Spec]] = []
+        for cr in pending_change_requests(ctx.db, ctx.run_id):
+            try:
+                spec = update_spec(ctx, spec, cr["text"])
+            except Exception as exc:  # noqa: BLE001 - a bad change request never kills the run
+                self._cr_failed(ctx, cr["id"], exc)
+                continue
+            done.append((cr["id"], spec))
+        return spec, done
+
+    def _apply_to_spec(self, ctx: RunContext, spec: Spec) -> Spec:
+        """Before planning: the spec is updated, the planner then runs on it."""
+        spec, done = self._specs_for(ctx, spec)
+        for cr_id, after in done:
+            self._cr_applied(ctx, cr_id, after.version, None)
+        return spec
+
+    def _apply_change_requests(self, ctx: RunContext, st: _RunState) -> bool:
+        """At a safe point of the task loop: update_spec per pending change request, then one
+        replan. True when something was applied."""
+        if not pending_change_requests(ctx.db, ctx.run_id):
+            return False
+        old_spec = st.spec
+        new_spec, done = self._specs_for(ctx, old_spec)
+        if not done:
+            return False
+        merged = {i for i, r in self._task_rows(ctx).items() if r["status"] == "merged"}
+        try:
+            plan = replan(ctx, old_spec, new_spec, st.plan, merged,
+                          greenfield=st.scout.greenfield, repo_map=st.scout.repo_map)
+        except Exception as exc:  # noqa: BLE001 - continue on the old spec and plan
+            write_spec(ctx, old_spec)  # spec.json must keep matching plan.json
+            ctx.agent("planner", "idle")
+            for cr_id, _ in done:
+                self._cr_failed(ctx, cr_id, exc)
+            return False
+        st.spec, st.plan = new_spec, plan
+        for cr_id, after in done:
+            self._cr_applied(ctx, cr_id, after.version, plan.version)
+        return True
 
     def _scout(self, ctx: RunContext, repo_url: str | None, target: str) -> ScoutResult:
         if ctx.workdir.exists():  # a scout interrupted earlier left a partial clone
@@ -433,8 +519,11 @@ class Orchestrator:
     def _task_loop(self, ctx: RunContext, st: _RunState) -> None:
         while True:
             self._boundary(ctx)
+            self._apply_change_requests(ctx, st)
             task = self._next_task(ctx, st.plan, self._task_rows(ctx))
             if task is None:
+                if self._apply_change_requests(ctx, st):  # one arrived while the loop drained
+                    continue
                 break
             self._do_task(ctx, st, task)
         rows = self._task_rows(ctx)

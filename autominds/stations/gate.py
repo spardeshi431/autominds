@@ -18,6 +18,8 @@ from autominds.workspace.git import SCRATCH_EXCLUDES, Git
 from autominds.workspace.testdiff import TestChanges, analyze_test_changes, check_contract
 from autominds.workspace.testparse import TestResult, clear_reports, parse_test_output
 
+# a same-size rewrite within one second must never run a stale .pyc
+NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
 AGENT = "gate"
 LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
               "Pipfile.lock", "go.sum", "Cargo.lock"}
@@ -87,7 +89,7 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         """None means the command was denied by the shell deny-list."""
         try:
             return ctx.shell.run(ctx.run_id, AGENT, cmd, ctx.workdir, task_id=task.id,
-                                 timeout_s=limits.command_timeout_s)
+                                 timeout_s=limits.command_timeout_s, env=NO_BYTECODE)
         except CommandDenied:
             return None
 

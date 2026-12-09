@@ -62,6 +62,15 @@ def test_gate_passes_good_change(gate_env):
     assert (gate_env.ctx.art_dir / "gate_1.json").exists()
 
 
+def test_gate_runs_test_command_without_bytecode(gate_env):
+    _add_mul(gate_env)
+    gate_env.commands = _commands(test=f"{TEST_CMD}; echo BYTECODE=$PYTHONDONTWRITEBYTECODE")
+    gate_env.gate()
+    out = gate_env.ctx.db.one("SELECT output_tail FROM tool_commands WHERE run_id='run-test' "
+                              "AND cmd LIKE '%BYTECODE=%'")["output_tail"]
+    assert "BYTECODE=1" in out
+
+
 def test_gate_fails_on_new_failure(gate_env):
     (gate_env.repo / "calc" / "ops.py").write_text("def add(a, b):\n    return a - b - 1\n")
     r = gate_env.gate()

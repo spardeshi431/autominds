@@ -334,3 +334,46 @@ def test_freeze_between_gate_and_review_parks_task_and_leaves_target(orch_env, m
                             capture_output=True, text=True, check=True).stdout.splitlines()
     assert remote == ["initial"]
     assert env.db.query("SELECT 1 FROM commits WHERE run_id=? AND branch='main'", (rid,)) == []
+
+
+# ---------------------------------------------------------------- run-anchored times
+
+def _anchored(anchor, now, freeze, cfg_kw=None):
+    return FreezeClock(ClockCfg(freeze_at=freeze, checkpoint_at=None, date="2026-12-12", **(cfg_kw or {})),
+                       now=lambda: now, anchor=anchor)
+
+
+def test_anchored_freeze_across_midnight():
+    anchor = datetime(2026, 12, 10, 23, 30, tzinfo=TZ)
+    phases = {(10, 23, 31): "normal", (11, 0, 1): "wind_down", (11, 0, 21): "final",
+              (11, 0, 30): "frozen"}
+    for (d, h, m), want in phases.items():
+        clock = _anchored(anchor, datetime(2026, 12, d, h, m, tzinfo=TZ), "00:30")
+        assert clock.phase() == want, (d, h, m)  # date gate ignored with an anchor
+
+
+def test_anchored_freeze_same_day_is_not_pushed_a_day():
+    anchor = datetime(2026, 12, 10, 23, 0, tzinfo=TZ)
+    assert _anchored(anchor, datetime(2026, 12, 10, 23, 21, tzinfo=TZ), "23:50").phase() == "wind_down"
+    assert _anchored(anchor, datetime(2026, 12, 10, 23, 50, tzinfo=TZ), "23:50").phase() == "frozen"
+
+
+def test_anchored_checkpoint_resolves_at_or_after_anchor():
+    anchor = datetime(2026, 12, 10, 23, 30, tzinfo=TZ)
+    cfg = ClockCfg(freeze_at=None, checkpoint_at="00:10")
+    assert not FreezeClock(cfg, now=lambda: datetime(2026, 12, 10, 23, 59, tzinfo=TZ),
+                           anchor=anchor).checkpoint_due()
+    assert FreezeClock(cfg, now=lambda: datetime(2026, 12, 11, 0, 10, tzinfo=TZ),
+                       anchor=anchor).checkpoint_due()
+
+
+def test_run_created_at_2330_with_freeze_0030_is_not_frozen_at_2331(orch_env):
+    env = orch_env
+    env.t = {"now": datetime(2026, 12, 10, 23, 30, tzinfo=KOLKATA)}
+    env.orch.now = lambda: env.t["now"]
+    rid = env.orch.create_run("p", None, freeze_at="00:30")
+    env.t["now"] = datetime(2026, 12, 10, 23, 31, tzinfo=KOLKATA)
+    clock = env.orch._context(env.orch._run_row(rid)).clock
+    assert clock.phase() == "normal"
+    env.t["now"] = datetime(2026, 12, 11, 0, 31, tzinfo=KOLKATA)
+    assert clock.phase() == "frozen"

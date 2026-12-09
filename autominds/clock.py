@@ -12,10 +12,16 @@ Phase = Literal["normal", "wind_down", "final", "frozen"]
 
 
 class FreezeClock:
-    def __init__(self, cfg: ClockCfg, now: Callable[[], datetime]):
+    def __init__(self, cfg: ClockCfg, now: Callable[[], datetime], anchor: datetime | None = None):
+        """With `anchor` (a run's start), each HH:MM is its first occurrence at or after the
+        anchor, so rehearsals survive midnight; the `date` gate does not apply."""
         self.cfg = cfg
         self._now = now
         self._tz = ZoneInfo(cfg.tz)
+        self._anchor = None
+        if anchor is not None:
+            self._anchor = (anchor.replace(tzinfo=self._tz) if anchor.tzinfo is None
+                            else anchor.astimezone(self._tz))
         self._checkpoint_fired = False
 
     def now(self) -> datetime:
@@ -27,14 +33,17 @@ class FreezeClock:
 
     def _today_at(self, hhmm: str) -> datetime:
         hour, minute = (int(p) for p in hhmm.split(":"))
-        return datetime.combine(self.now().date(), time(hour, minute), tzinfo=self._tz)
+        if self._anchor is None:
+            return datetime.combine(self.now().date(), time(hour, minute), tzinfo=self._tz)
+        at = datetime.combine(self._anchor.date(), time(hour, minute), tzinfo=self._tz)
+        return at if at >= self._anchor else at + timedelta(days=1)
 
     def _freeze(self) -> datetime | None:
         return self._today_at(self.cfg.freeze_at) if self.cfg.freeze_at else None
 
     def _active(self) -> bool:
         """The freeze applies only on cfg.date (when set), so rehearsals on other days are normal."""
-        return self.cfg.date is None or self.now().date().isoformat() == self.cfg.date
+        return self._anchor is not None or self.cfg.date is None or self.now().date().isoformat() == self.cfg.date
 
     def phase(self) -> Phase:
         freeze = self._freeze()

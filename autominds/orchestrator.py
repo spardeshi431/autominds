@@ -14,7 +14,7 @@ import traceback
 from datetime import timedelta
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -151,7 +151,8 @@ class Orchestrator:
                 dest, n = inputs / f"{doc.stem}-{n}{doc.suffix}", n + 1
             shutil.copy2(doc, dest)
             copied.append(dest.name)
-        self.db.insert("runs", id=run_id, created_at=now_iso(), status="created",
+        self.db.insert("runs", id=run_id, created_at=self.now().astimezone(timezone.utc).isoformat(),
+                       status="created",
                        repo_url=repo_url, target_branch=target_branch, problem=problem,
                        workdir=str(self._run_dir(run_id) / "repo"), freeze_at=freeze_at,
                        checkpoint_at=checkpoint_at, human_inputs=0, external_inputs=0,
@@ -280,9 +281,9 @@ class Orchestrator:
         llm = (self.llm_factory(run_id) if self.llm_factory
                else LLM(self.gateway, run_id, self.cfg.models))
         overrides = {k: row[k] for k in ("freeze_at", "checkpoint_at") if row.get(k)}
-        if overrides:  # an explicit per-run time is for rehearsals: it ignores the event date
-            overrides["date"] = None
-        clock = FreezeClock(factory.clock.model_copy(update=overrides), now=self.now)
+        # an explicit per-run time is for rehearsals: anchored to the run's start, no event date
+        anchor = datetime.fromisoformat(row["created_at"]) if overrides else None
+        clock = FreezeClock(factory.clock.model_copy(update=overrides), now=self.now, anchor=anchor)
         return RunContext(run_id=run_id, cfg=self.cfg, db=self.db, bus=self.bus, shell=shell,
                           git=Git(shell, run_id, workdir), llm=llm, workdir=workdir,
                           art_dir=run_dir / "artifacts", human=self.human, clock=clock)

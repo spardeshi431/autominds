@@ -32,8 +32,16 @@ INSTALL_TIMEOUT_S = 900
 WAIT_SLACK_S = 600
 ABORT_WAIT_S = 30
 IDENT = ["-c", "user.name=AutoMinds Bench", "-c", "user.email=bench@local"]
-COPY_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "node_modules",
-                                     "target", "build")
+ROOT_ONLY_IGNORE = {".venv", "node_modules", "target", "build"}
+ANY_DEPTH_IGNORE = {".git", "__pycache__", ".pytest_cache"}
+
+
+def _copy_ignore(root: Path):
+    """Caches anywhere; build output dirs only at the repo root (a Java package may be `build`)."""
+    def ignore(src: str, names: list[str]) -> set[str]:
+        at_root = Path(src) == root
+        return {n for n in names if n in ANY_DEPTH_IGNORE or (at_root and n in ROOT_ONLY_IGNORE)}
+    return ignore
 
 
 class Problem(BaseModel):
@@ -104,7 +112,7 @@ def _prepare_repo(problem: Problem, base: Path) -> tuple[Path, str]:
     """Copy repo/ to `base/work` (git init + commit) and a bare clone `base/remote.git`.
     Returns (remote path, branch)."""
     work, remote = base / "work", base / "remote.git"
-    shutil.copytree(problem.repo_dir, work, ignore=COPY_IGNORE)
+    shutil.copytree(problem.repo_dir, work, ignore=_copy_ignore(problem.repo_dir))
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "--allow-empty", "-m", "bench: starting repo")
@@ -115,7 +123,10 @@ def _prepare_repo(problem: Problem, base: Path) -> tuple[Path, str]:
 
 def _freeze_at(app_state, minutes: float) -> str:
     tz = ZoneInfo(app_state.cfg.factory.clock.tz)
-    return (app_state.orchestrator.now().astimezone(tz) + timedelta(minutes=minutes)).strftime("%H:%M")
+    due = app_state.orchestrator.now().astimezone(tz) + timedelta(minutes=minutes)
+    if due.second or due.microsecond:  # round up: the freeze is never earlier than the budget
+        due = due.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    return due.strftime("%H:%M")
 
 
 def _note(app_state, run_id: str, text: str, **payload) -> None:

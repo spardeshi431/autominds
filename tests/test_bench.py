@@ -66,8 +66,45 @@ def test_bench_runs_problem_with_fakes(orch_env):
     tr = env.db.one("SELECT * FROM test_runs WHERE run_id=? AND phase='hidden'", (result.run_id,))
     assert tr["task_id"] is None and (tr["passed"], tr["total"]) == (1, 1)
     run_row = env.db.one("SELECT * FROM runs WHERE id=?", (result.run_id,))
-    assert run_row["checkpoint_at"] is None and run_row["freeze_at"] == "11:00"  # 10:00 + 60 min
+    assert run_row["checkpoint_at"] is None and run_row["freeze_at"] == "11:01"  # 10:00:xx + 60 min, rounded up
     assert (env.cfg.factory.runs_dir / "bench-src").is_dir()
+
+
+def test_bench_tokens_and_cost_sum_the_runs_llm_calls(orch_env):
+    env = orch_env
+    plan = _plan(_task(1))
+    env.llm.script.update({"scout": ["ctx"], "analyst": [_spec(plan)], "planner": [plan],
+                           "reviewer": [APPROVE]})
+    env.hands.script.update({(1, 0): MUL})
+    real = env.hands.run
+
+    def run(brief, *a, **kw):  # the run's llm_calls: two known rows (plus another run's, ignored)
+        rid = env.db.one("SELECT id FROM runs ORDER BY created_at DESC LIMIT 1")["id"]
+        for run_id, p, c, cost in ((rid, 100, 20, 0.25), (rid, 5, 7, 0.5), ("other", 999, 999, 9.0)):
+            env.db.insert("llm_calls", run_id=run_id, prompt_tokens=p, completion_tokens=c,
+                          cost_usd=cost)
+        return real(brief, *a, **kw)
+
+    env.hands.run = run
+    result = run_problem(_state(env), load_problem(_problem_dir(env.tmp, with_cr=False)))
+    assert result.tokens == 132 and result.cost_usd == 0.75
+    row = env.db.one("SELECT * FROM bench_results WHERE run_id=?", (result.run_id,))
+    assert row["tokens"] == 132 and row["cost_usd"] == 0.75
+
+
+def test_bench_copy_ignores_build_dirs_only_at_the_root(tmp_path):
+    from autominds.bench import _prepare_repo
+    pdir = _problem_dir(tmp_path)
+    repo = pdir / "repo"
+    (repo / "src/main/java/x/build").mkdir(parents=True)
+    (repo / "src/main/java/x/build/Foo.java").write_text("class Foo {}")
+    (repo / "target").mkdir()
+    (repo / "target/out.class").write_text("x")
+    (tmp_path / "base").mkdir()
+    remote, _ = _prepare_repo(load_problem(pdir), tmp_path / "base")
+    work = tmp_path / "base" / "work"
+    assert (work / "src/main/java/x/build/Foo.java").is_file()
+    assert not (work / "target").exists() and remote.is_dir()
 
 
 def test_bench_problem_without_change_request(orch_env):

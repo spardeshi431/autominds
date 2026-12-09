@@ -1,0 +1,111 @@
+import json
+
+from autominds.workspace.detect import detect_commands, is_greenfield
+
+
+def test_detect_python_pytest(tmp_path):
+    (tmp_path / "requirements.txt").write_text("flask\n")
+    (tmp_path / "tests").mkdir()
+    c = detect_commands(tmp_path)
+    assert c.stack == "python"
+    assert "pytest" in c.test and c.port == 8000
+    assert c.test_report == ".autominds/junit.xml"
+    assert "-r requirements.txt" in c.install
+    assert c.install.endswith("&& .venv/bin/pip install -q pytest")
+    assert c.lint is None and c.run is None
+
+
+def test_python_pyproject_ruff_and_fastapi(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\nline-length=100\n")
+    (tmp_path / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    c = detect_commands(tmp_path)
+    assert "-e '.[dev]' || .venv/bin/pip install -q -e ." in c.install
+    assert c.install.endswith("pytest && .venv/bin/pip install -q ruff")
+    assert c.lint == ".venv/bin/python -m ruff check ."
+    assert c.run == ".venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port {port}".replace("{port}", "8000")
+
+
+def test_python_flask_and_django(tmp_path):
+    (tmp_path / "requirements.txt").write_text("")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "main.py").write_text("app = Flask(__name__)")
+    assert detect_commands(tmp_path).run == ".venv/bin/python -m flask --app app/main.py run --port 8000"
+    (tmp_path / "manage.py").write_text("")
+    assert detect_commands(tmp_path).run == ".venv/bin/python manage.py runserver 127.0.0.1:8000"
+
+
+def test_python_requirements_prefers_plain(tmp_path):
+    (tmp_path / "requirements-dev.txt").write_text("")
+    (tmp_path / "requirements.txt").write_text("")
+    assert "-r requirements.txt" in detect_commands(tmp_path).install
+
+
+def test_detect_node_vitest(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({
+        "devDependencies": {"vitest": "1"},
+        "scripts": {"lint": "x", "build": "y", "start": "z"}}))
+    (tmp_path / "package-lock.json").write_text("{}")
+    c = detect_commands(tmp_path)
+    assert c.install == "npm ci" and "junit" in c.test
+    assert c.test.startswith("CI=1 npx vitest run")
+    assert c.lint == "npm run lint" and c.build == "npm run build" and c.run == "npm start"
+    assert c.port == 3000 and c.test_report == ".autominds/junit.xml"
+
+
+def test_detect_node_jest_and_plain(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"jest": "1"}}))
+    c = detect_commands(tmp_path)
+    assert c.install == "npm install && npm install --no-save --silent jest-junit"
+    assert "JEST_JUNIT_OUTPUT_DIR=.autominds" in c.test and c.lint is None
+    (tmp_path / "package.json").write_text("{}")
+    c = detect_commands(tmp_path)
+    assert c.test == "CI=1 npm test --silent" and c.test_report is None
+
+
+def test_detect_maven(tmp_path):
+    (tmp_path / "pom.xml").write_text("<project>spring-boot</project>")
+    c = detect_commands(tmp_path)
+    assert c.stack == "java-maven" and c.test == "mvn -q -B test" and c.port == 8080
+    assert c.run == "mvn -q spring-boot:run"
+    assert c.build == "mvn -q -B -DskipTests package"
+    assert c.test_report == "target/surefire-reports/*.xml"
+    (tmp_path / "mvnw").write_text("")
+    assert detect_commands(tmp_path).test == "./mvnw -q -B test"
+
+
+def test_detect_gradle_and_go(tmp_path):
+    (tmp_path / "build.gradle.kts").write_text("")
+    c = detect_commands(tmp_path)
+    assert c.stack == "java-gradle" and c.build == "./gradlew build -x test"
+    assert c.test_report == "build/test-results/test/*.xml"
+    g = tmp_path / "g"
+    g.mkdir()
+    (g / "go.mod").write_text("module x")
+    c = detect_commands(g)
+    assert c.stack == "go" and c.test == "go test ./... -json" and c.build == "go build ./..."
+
+
+def test_port_detection(tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "Dockerfile").write_text("FROM x\nEXPOSE 5000/tcp\n")
+    assert detect_commands(tmp_path).port == 5000
+    (tmp_path / "Dockerfile").unlink()
+    (tmp_path / ".env.example").write_text("PORT=4321\n")
+    assert detect_commands(tmp_path).port == 4321
+
+
+def test_detect_unknown_has_no_test(tmp_path):
+    c = detect_commands(tmp_path)
+    assert c.stack == "unknown" and c.test is None and c.install is None and c.port is None
+
+
+def test_is_greenfield(tmp_path):
+    (tmp_path / "README.md").write_text("x")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / ".autominds").mkdir()
+    (tmp_path / "LICENSE").write_text("x")
+    assert is_greenfield(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("x")
+    assert not is_greenfield(tmp_path)

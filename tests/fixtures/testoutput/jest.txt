@@ -1,0 +1,11 @@
+ PASS  src/sum.test.js
+ FAIL  src/mul.test.js
+  ● mul › multiplies
+
+    expect(received).toBe(expected) // Object.is equality
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       1 failed, 3 passed, 4 total
+Snapshots:   0 total
+Time:        1.234 s
+Ran all test suites.

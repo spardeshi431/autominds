@@ -1,0 +1,16 @@
+
+  Array
+    ✔ indexOf works
+    ✔ push works
+    1) pop works
+
+  Math
+    ✔ adds
+
+
+  3 passing (12ms)
+  1 failing
+
+  1) Array
+       pop works:
+     AssertionError: expected 1 to equal 2

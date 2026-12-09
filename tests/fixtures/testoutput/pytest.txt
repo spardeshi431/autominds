@@ -1,0 +1,17 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.2, pluggy-1.5.0
+rootdir: /work/repo
+collected 7 items
+
+tests/test_calc.py ..F..                                                 [ 71%]
+tests/test_io.py .F                                                      [100%]
+
+=================================== FAILURES ===================================
+___________________________________ test_div ___________________________________
+    def test_div():
+>       assert div(1, 0) == 0
+E       ZeroDivisionError: division by zero
+=========================== short test summary info ============================
+FAILED tests/test_calc.py::test_div - ZeroDivisionError: division by zero
+FAILED tests/test_io.py::test_read[a b] - assert 'a' == 'a b'
+========================= 2 failed, 5 passed in 0.12s ==========================

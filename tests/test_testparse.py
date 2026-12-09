@@ -1,0 +1,87 @@
+from pathlib import Path
+
+import pytest
+
+from autominds.workspace.testparse import clear_reports, parse_test_output
+
+FIX = Path(__file__).parent / "fixtures" / "testoutput"
+
+
+@pytest.mark.parametrize(
+    "fixture,expected,source",
+    [
+        ("pytest.txt", (5, 2, 0), "pytest"),
+        ("jest.txt", (3, 1, 0), "jest"),
+        ("vitest.txt", (4, 1, 0), "vitest"),
+        ("mocha.txt", (3, 1, 0), "mocha"),
+        ("go.jsonl", (2, 1, 0), "go"),
+    ],
+)
+def test_parse_summaries(fixture, expected, source):
+    r = parse_test_output((FIX / fixture).read_text(), 1)
+    assert (r.passed, r.failed, r.errors) == expected
+    assert r.parsed_from == source
+    assert r.total == r.passed + r.failed + r.errors + r.skipped
+
+
+def test_pytest_failing_ids():
+    r = parse_test_output((FIX / "pytest.txt").read_text(), 1)
+    assert r.failing == ["tests/test_calc.py::test_div", "tests/test_io.py::test_read[a b]"]
+
+
+def test_go_failing_ids():
+    r = parse_test_output((FIX / "go.jsonl").read_text(), 1)
+    assert r.failing == ["TestDiv"]
+
+
+def test_pytest_errors_and_skipped():
+    out = "FAILED t.py::a - x\nERROR t.py::b\n1 failed, 1 error, 2 skipped, 3 passed in 1s"
+    r = parse_test_output(out, 1)
+    assert (r.passed, r.failed, r.errors, r.skipped, r.total) == (3, 1, 1, 2, 7)
+    assert r.failing == ["t.py::a", "t.py::b"]
+
+
+def test_parse_junit_sums_files_and_lists_failing(tmp_path):
+    rep = tmp_path / "target" / "surefire-reports"
+    rep.mkdir(parents=True)
+    xml = (FIX / "junit.xml").read_text()
+    (rep / "a.xml").write_text(xml)
+    (rep / "b.xml").write_text(xml.replace("test_x", "test_y"))
+    (rep / "bad.xml").write_text("<not xml")
+    r = parse_test_output("garbage", 1, tmp_path, "target/surefire-reports/*.xml")
+    assert r.parsed_from == "junit"
+    assert (r.passed, r.failed, r.errors, r.skipped, r.total) == (2, 2, 0, 2, 6)
+    assert r.failing == ["tests/test_a.py::test_x", "tests/test_a.py::test_y"]
+
+
+def test_junit_error_and_empty_classname(tmp_path):
+    (tmp_path / "j.xml").write_text(
+        '<testsuite><testcase name="n1"><error/></testcase>'
+        '<testcase name="n2" file="f.py"><failure/></testcase></testsuite>'
+    )
+    r = parse_test_output("", 1, tmp_path, "j.xml")
+    assert (r.failed, r.errors) == (1, 1)
+    assert r.failing == ["n1", "f.py::n2"]
+
+
+def test_junit_unparseable_falls_back_to_regex(tmp_path):
+    (tmp_path / "j.xml").write_text("nope")
+    r = parse_test_output((FIX / "mocha.txt").read_text(), 1, tmp_path, "j.xml")
+    assert r.parsed_from == "mocha"
+
+
+def test_exit_code_fallback():
+    r = parse_test_output("nothing useful", 1)
+    assert (r.failed, r.total, r.parsed_from, r.exit_code) == (1, 1, "exit_code", 1)
+    r = parse_test_output("nothing useful", 0)
+    assert (r.passed, r.total, r.failed) == (1, 1, 0)
+
+
+def test_clear_reports(tmp_path):
+    (tmp_path / ".autominds").mkdir()
+    f = tmp_path / ".autominds" / "junit.xml"
+    f.write_text("<x/>")
+    clear_reports(tmp_path, ".autominds/junit.xml")
+    assert not f.exists()
+    clear_reports(tmp_path, None)
+    clear_reports(tmp_path, ".autominds/junit.xml")

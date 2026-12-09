@@ -183,15 +183,30 @@ def test_replan_stale_collides_with_new_id(ctx_factory):
 
 
 def test_replan_dependency_on_stale_is_remapped(ctx_factory):
-    # stale 3 -> 8 (after max(4, 7)); the new task 7 depends on it, so the remapped
-    # (forward) reference is reported to the planner rather than silently reordered.
+    # stale 3 and new 7 (depends on 3) are renumbered topologically: stale first.
+    out = _replan_with(ctx_factory, [*_base(), task(3, title="stale"), task(4, title="p4"),
+                                     task(7, title="new", depends_on=[3])])
+    t = {x.title: x for x in out.tasks}
+    assert t["stale"].id < t["new"].id and t["new"].depends_on == [t["stale"].id]
+    assert [x.id for x in out.tasks] == [1, 2, 4, 5, 6]
+
+
+def test_replan_reversed_new_task_ids_swap(ctx_factory):
+    out = _replan_with(ctx_factory, [*_base(), task(4, title="p4"),
+                                     task(5, title="a", depends_on=[6]),
+                                     task(6, title="b", depends_on=[2])])
+    t = {x.title: x for x in out.tasks}
+    assert t["b"].id == 5 and t["a"].id == 6 and t["a"].depends_on == [5]
+
+
+def test_replan_empty_plan_reasked(ctx_factory):
+    # nothing done, so an empty reply reaches validate_plan's min-tasks error
     ctx, rmap, old = _seed(ctx_factory, [], ids=(1, 2, 4))
-    bad = plan_of(*_base(), task(3, title="stale"), task(4, title="p4"),
-                  task(7, title="new", depends_on=[3]))
-    ctx.llm.script["planner"] = [bad, bad, bad]
-    with pytest.raises(PlanInvalid) as e:
-        replan(ctx, SPEC, SPEC.model_copy(deep=True), old, {1, 2}, repo_map=rmap)
-    assert any("task 7 depends on 8" in x for x in e.value.errors)
+    ctx.llm.script["planner"] = [plan_of(), plan_of(*_base(), task(4, title="p4"))]
+    out = replan(ctx, SPEC, SPEC.model_copy(deep=True), old, set(), repo_map=rmap)
+    assert [t.id for t in out.tasks] == [1, 2, 4]
+    assert len(ctx.llm.calls) == 2
+    assert "must be between" in ctx.llm.calls[1]["messages"][-1]["content"]
 
 
 def test_validate_unknown_references(tmp_path):

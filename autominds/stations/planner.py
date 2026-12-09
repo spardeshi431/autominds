@@ -142,6 +142,27 @@ def _spec_diff(old: Spec, new: Spec) -> str:
     return "\n".join(lines) or "(no change)"
 
 
+def _renumber_new(tasks: list[PlanTask], old_max: int) -> list[PlanTask]:
+    """Give tasks above old_max the ids old_max+1.. in stable topological order.
+
+    A cycle among them leaves every id unchanged, so validate_plan reports it.
+    """
+    new = {t.id: t for t in tasks if t.id > old_max}
+    order: list[int] = []
+    remaining = set(new)
+    while remaining:
+        ready = [i for i in sorted(remaining)
+                 if all(d not in remaining for d in new[i].depends_on)]
+        if not ready:
+            return tasks
+        order.append(ready[0])
+        remaining.discard(ready[0])
+    mapping = {old: old_max + 1 + n for n, old in enumerate(order)}
+    return [t.model_copy(update={"id": mapping.get(t.id, t.id),
+                                 "depends_on": [mapping.get(d, d) for d in t.depends_on]})
+            for t in tasks]
+
+
 def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int],
            greenfield: bool = False, repo_map: RepoMap | None = None) -> Plan:
     ctx.agent(AGENT, "working", "replanning")
@@ -157,7 +178,7 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
 
     def fixup(p: Plan) -> Plan:
         returned = [t for t in p.tasks if t.id not in done_ids]
-        nxt = max(old_max, *(t.id for t in p.tasks)) + 1
+        nxt = max([old_max, *(t.id for t in p.tasks)]) + 1
         remap: dict[int, int] = {}
         for t in returned:
             if t.id <= old_max and t.id not in old_pending:
@@ -166,6 +187,7 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
         kept = [t.model_copy(update={"id": remap.get(t.id, t.id),
                                      "depends_on": [remap.get(d, d) for d in t.depends_on]})
                 for t in returned]
+        kept = _renumber_new(kept, old_max)
         merged = [old_by_id[i] for i in sorted(done_ids) if i in old_by_id] + kept
         return Plan(version=plan.version + 1, tasks=sorted(merged, key=lambda t: t.id))
 

@@ -63,7 +63,8 @@ def test_json_retries_once_with_validation_error(fake_gateway):
     assert gw.requests[1]["model"] == "m1"
     msgs = gw.requests[1]["messages"]
     assert msgs[-2] == {"role": "assistant", "content": BAD}
-    assert "count" in msgs[-1]["content"]
+    assert "count: Field required" in msgs[-1]["content"]
+    assert "pydantic.dev" not in msgs[-1]["content"]
     assert gw.requests[0]["response_format"] == {"type": "json_object"}
     assert gw.requests[0]["temperature"] == 0.2
 
@@ -74,7 +75,7 @@ def test_json_escalates_to_next_model_then_raises(fake_gateway, db, bus):
         LLM(gw, "r1", _models()).json("analyst", [{"role": "user", "content": "go"}], Out)
     assert [r["model"] for r in gw.requests] == ["m1", "m1", "m2", "m2"]
     assert len(gw.requests[2]["messages"]) == 1  # escalation restarts from the original messages
-    assert ei.value.raw == BAD and "count" in ei.value.errors
+    assert ei.value.raw == BAD and ei.value.errors == ["count: Field required"]
     row = db.query("SELECT actor, payload_json FROM events WHERE type='escalation'")
     assert len(row) == 1 and row[0]["actor"] == "analyst"
     assert '"from": "m1"' in row[0]["payload_json"] and '"to": "m2"' in row[0]["payload_json"]
@@ -121,3 +122,13 @@ def test_empty_ladder_raises_clear_error(fake_gateway):
         with pytest.raises(LLMOutputError, match="no model available for role analyst") as ei:
             call()
         assert ei.value.raw == "" and ei.value.errors == ["no model available for role analyst"]
+
+
+def test_json_without_second_model_raises_after_two_calls(fake_gateway):
+    models = _models()
+    models.roles["analyst"] = ["m1"]
+    gw = fake_gateway(BAD, BAD)
+    with pytest.raises(LLMOutputError) as ei:
+        LLM(gw, "r1", models).json("analyst", [], Out)
+    assert len(gw.requests) == 2
+    assert ei.value.errors == ["count: Field required"]

@@ -20,10 +20,10 @@ _OPEN_TO_CLOSE = {"{": "}", "[": "]"}
 class LLMOutputError(Exception):
     """The model never produced output that parses and validates."""
 
-    def __init__(self, message: str, raw: str = "", errors: str = ""):
+    def __init__(self, message: str, raw: str = "", errors: list[str] | None = None):
         super().__init__(message)
         self.raw = raw
-        self.errors = errors
+        self.errors: list[str] = errors or []
 
 
 def _span_end(text: str, start: int) -> int | None:
@@ -105,23 +105,24 @@ class LLM:
         return self._call(agent, messages, task_id, key, max_tokens, temperature)
 
     def _attempt(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None,
-                 key: str, max_tokens: int) -> tuple[T | None, str, str]:
+                 key: str, max_tokens: int) -> tuple[T | None, str, list[str]]:
         """Up to two calls on one model, the second carrying the errors. -> (result, raw, errors)"""
         msgs = list(messages)
-        raw = errors = ""
+        raw = ""
+        errors: list[str] = []
         for n in range(2):
             raw = self._call(agent, msgs, task_id, key, max_tokens, 0.2, json_mode=True)
             try:
                 return schema.model_validate(extract_json(raw)), raw, ""
             except ValidationError as e:
-                errors = str(e)
+                errors = [f"{'.'.join(map(str, d['loc'])) or '(root)'}: {d['msg']}" for d in e.errors()]
             except ValueError as e:
-                errors = f"Reply is not valid JSON: {e}"
+                errors = [f"Reply is not valid JSON: {e}"]
             if n == 0:
                 msgs = msgs + [
                     {"role": "assistant", "content": raw},
                     {"role": "user", "content": (
-                        "Your previous reply was invalid:\n" + errors +
+                        "Your previous reply was invalid:\n" + "\n".join(errors) +
                         "\nReply again with only the corrected JSON, matching the required schema.")},
                 ]
         return None, raw, errors

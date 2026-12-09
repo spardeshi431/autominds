@@ -65,6 +65,16 @@ class ModelsConfig(BaseModel):
                     }
         return data
 
+    @model_validator(mode="after")
+    def _ladders_name_known_models(self):
+        """A typo in a role ladder would silently empty it on the day: fail at load instead."""
+        unknown = sorted({f"{role}: {k}" for role, keys in self.roles.items() for k in keys
+                          if k not in self.models})
+        if unknown:
+            raise ValueError("role ladders name unknown models (not in `models`): "
+                             + ", ".join(unknown))
+        return self
+
     def _allowed(self, model: ModelCfg) -> bool:
         return model.open_weight or not self.competition_mode
 

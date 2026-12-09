@@ -15,6 +15,7 @@ from autominds.stations.base import RunContext
 
 AGENT = "standards"
 DOC_CHARS = 30_000
+TOTAL_CHARS = 60_000  # all docs together: several large ones must not overflow the context
 _TOPICS = (
     ("ui", lambda t: t in {"ui", "brand", "frontend"}),
     ("api", lambda t: t in {"api", "rest", "backend"}),
@@ -70,7 +71,8 @@ def run_standards(ctx: RunContext, docs: list[Path]) -> StandardsResult:
         if cache.exists():
             checklist = cache.read_text(encoding="utf-8")
         else:
-            body = "\n\n".join(f"## {p.name}\n{t[:DOC_CHARS]}" for p, t in texts)
+            share = max(1000, min(DOC_CHARS, TOTAL_CHARS // max(1, len(texts))))
+            body = "\n\n".join(f"## {p.name}\n{t[:share]}" for p, t in texts)
             checklist = ctx.llm.text(
                 agent=AGENT, messages=[{"role": "user", "content": render("standards", docs=body)}])
             cache.parent.mkdir(parents=True, exist_ok=True)

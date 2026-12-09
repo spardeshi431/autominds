@@ -123,11 +123,13 @@ def redetect_commands(ctx: RunContext, task_id: int | None = None) -> Commands |
         ctx.agent(AGENT, "idle", "", task_id)
 
 
-def run_scout(ctx: RunContext, repo_url: str | None) -> ScoutResult:
+def run_scout(ctx: RunContext, repo_url: str | None, target: str | None = None) -> ScoutResult:
     cfg = ctx.cfg
     ctx.agent(AGENT, "working", "cloning repository")
     ctx.git.clone(repo_url)
     ctx.git.exclude(SCRATCH_EXCLUDES)
+    if target:  # the baseline belongs to the branch the factory will merge into
+        ctx.git.ensure_branch(target)
     greenfield = is_greenfield(ctx.workdir)
     readme, tree = _readme(ctx.workdir), _tree(ctx.workdir)
 

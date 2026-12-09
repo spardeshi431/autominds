@@ -11,6 +11,7 @@ import pytest
 from autominds import orchestrator as orch_mod
 from autominds.artifacts import (
     AcceptanceCriterion,
+    ContractItem,
     Plan,
     PlanTask,
     Review,
@@ -24,7 +25,7 @@ from autominds.llm import LLMOutputError
 from autominds.orchestrator import Orchestrator
 from autominds.stations import scout
 from autominds.workspace.detect import Commands
-from autominds.workspace.git import GitError
+from autominds.workspace.git import Git, GitError
 from tests.conftest import FIXTURES, REPO_ROOT, make_git_repo
 from tests.orch_helpers import (  # noqa: F401
     APPROVE, BROKEN_ADD, CHANGES, GOOD_ADD, MUL, SUB, TIMEOUT, _detect, _events, _plan, _spec,
@@ -713,3 +714,111 @@ def test_failure_outside_a_task_is_retried_automatically(orch_env):
     assert [e["summary"] for e in retries] == ["automatic retry 1/3"]
     assert env.db.one("SELECT human_inputs FROM runs WHERE id=?", (rid,))["human_inputs"] == 0
     assert not _events(env, rid, "run.failed") and _tasks(env, rid)[1]["status"] == "merged"
+
+
+# ---------------------------------------------------------------- promoted minors (P2)
+
+def test_recover_db_keeps_done_station_rows_and_expires_open_questions(orch_env):
+    """A2-T12b: only rows left `running` become failed; A1-M2: a crashed process's open
+    question is expired so status posts stop claiming 'waiting for answer'."""
+    env = orch_env
+    rid = env.orch.create_run("p", str(env.remote))
+    env.db.insert("tasks", run_id=rid, id=1, title="t", status="reviewing")
+    gate = env.db.insert("stations", run_id=rid, name="gate", task_id=1, status="done")
+    rev = env.db.insert("stations", run_id=rid, name="reviewer", task_id=1, status="running")
+    env.db.insert("human_questions", run_id=rid, asked_by="analyst", question="which db?",
+                  options_json="[]", default_answer="sqlite", status="open")
+    env.orch._recover_db(env.orch._context(env.orch._run_row(rid)))
+    st = {r["id"]: r["status"] for r in env.db.query("SELECT id, status FROM stations")}
+    assert (st[gate], st[rev]) == ("done", "failed")
+    assert env.db.one("SELECT status FROM human_questions")["status"] == "expired"
+    assert [e for e in _events(env, rid, "decision") if "expired" in e["summary"]]
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_resume_after_crash_between_merge_and_task_row(orch_env, monkeypatch):
+    """A2-M4: the merge is on the target but the row still says reviewing: never redo it."""
+    env = orch_env
+    real_push, state = Git.push, {"crashed": False}
+
+    def push(self, branch):
+        if not state["crashed"]:
+            state["crashed"] = True
+            raise SimulatedCrash("crash right after the merge")
+        return real_push(self, branch)
+
+    monkeypatch.setattr(Git, "push", push)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "failed" and _tasks(env, rid)[1]["status"] == "reviewing"
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    assert [(c["task_id"], c["attempt"]) for c in env.hands.calls] == [(1, 0)]
+    assert _remote_subjects(env).count("merge: task-1 task 1") == 1
+
+
+def test_resume_reset_removes_a_stale_index_lock(orch_env):
+    """A2-M2: a crash can leave .git/index.lock; the resume reset must not fail on it."""
+    env = orch_env
+    plan = _plan(_task(1))
+    rid = env.create(plan)
+    env.llm.script["analyst"] = [LLMOutputError("boom")] * 4
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "failed"
+    (env.cfg.factory.runs_dir / rid / "repo" / ".git" / "index.lock").write_text("")
+    env.llm.script["analyst"] = [_spec(plan)]
+    env.hands.script[(1, 0)] = MUL
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert any(d["summary"] == "removed stale .git/index.lock" for d in _events(env, rid, "decision"))
+
+
+def test_repo_map_is_rebuilt_after_each_merge(orch_env):
+    """A2-M9: later briefs and replans see the code the earlier tasks merged."""
+    env = orch_env
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "done"
+    brief2 = next(c["brief"] for c in env.hands.calls if c["task_id"] == 2)
+    assert "calc/mul.py" in (brief2.repo_map_excerpt or "") or "calc/mul.py" in (
+        env.cfg.factory.runs_dir / rid / "artifacts" / "repo_map.json").read_text()
+    assert "calc/sub.py" in (env.cfg.factory.runs_dir / rid / "artifacts" / "repo_map.json").read_text()
+
+
+def test_gate_rechecks_contract_items_of_merged_tasks(orch_env):
+    """A2-M7: a later task that deletes an earlier task's contract item fails its gate."""
+    env = orch_env
+    t1 = _task(1, files=(), new_files=("calc/mul.py",)).model_copy(update={"contract_items": ["C-1"]})
+    t2 = _task(2, deps=[1])
+    plan = _plan(t1, t2)
+    spec = _spec(plan).model_copy(update={"contract": [
+        ContractItem(id="C-1", kind="symbol", value="mul", ac=["AC-1"])]})
+    breaks = {"calc/mul.py": "def times(a, b):\n    return a * b\n",
+              "tests/test_mul.py": "from calc.mul import times\n\n\ndef test_mul():\n"
+                                   "    assert times(2, 3) == 6\n", **SUB}
+    rid, status = env.run(plan, {(1, 0): MUL, (2, 0): breaks, (2, 1): {**MUL, **SUB}}, spec=spec)
+    assert status == "done"
+    gate2 = env.db.query("SELECT status FROM stations WHERE run_id=? AND name='gate' AND task_id=2 "
+                         "ORDER BY id", (rid,))
+    assert [g["status"] for g in gate2] == ["done", "done"]
+    reasons = json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "gate_2.json").read_text())
+    assert reasons["passed"] is True
+    failed = [e for e in _events(env, rid, "gate.result") if e["task_id"] == 2]
+    assert failed[0]["payload"]["passed"] is False
+    assert any("C-1" in r and "merged" in r for r in failed[0]["payload"]["reasons"])
+    assert _tasks(env, rid)[2]["status"] == "merged"
+
+
+def test_final_qa_error_still_writes_the_report(orch_env, monkeypatch):
+    """A2-M6: an exception in final QA is recorded and the report is still written."""
+    env = orch_env
+
+    def boom(*a, **kw):
+        raise RuntimeError("qa exploded")
+
+    monkeypatch.setattr(orch_mod, "run_final_qa", boom)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done"
+    names = [s["name"] for s in env.db.query(
+        "SELECT name FROM stations WHERE run_id=? AND task_id IS NULL ORDER BY id", (rid,))]
+    assert names[-2:] == ["deploy", "report"]
+    assert any("final QA failed" in e["summary"] for e in _events(env, rid, "error"))

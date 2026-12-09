@@ -41,6 +41,7 @@ def test_brief_trims_files_and_failure(ctx_factory):
     text = b.render()
     assert "line399" in text and "line400" not in text
     assert "fix naming" in text and "NEVER touch git" in text
+    assert "at least one NEW test" in text  # A2-M8: the gate requires the test count to grow
 
 
 def test_brief_total_file_budget_and_missing_files(ctx_factory):

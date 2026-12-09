@@ -36,7 +36,8 @@ def run_merge(ctx: RunContext, task: PlanTask, target_branch: str) -> str:
                          sha=task_sha, branch=branch)
         merge_msg = f"merge: task-{task.id} {task.title}"
         merge_sha = git.merge_no_ff(branch, target_branch, merge_msg)
-        pushed = git.push(target_branch) if ctx.cfg.factory.push else False
+        # no remote at all (an `--empty` run) is not a failing push
+        pushed = git.push(target_branch) if ctx.cfg.factory.push and git.has_remote() else False
         ctx.db.insert("commits", run_id=ctx.run_id, task_id=task.id, sha=merge_sha,
                       message=merge_msg, branch=target_branch, pushed=int(pushed), ts=now_iso())
         ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id},

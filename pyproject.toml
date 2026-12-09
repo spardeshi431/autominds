@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "respx", "ruff"]
+dev = ["pytest", "requests", "respx", "ruff"]
 
 [project.scripts]
 autominds = "autominds.cli:app"

@@ -338,3 +338,41 @@ def test_single_model_call_never_falls_back(gw, db, bus, sleeps):
         gw.chat("r1", "developer", None, dict(BODY), fallback=False, retry=False)
     assert [r["model_key"] for r in db.query("SELECT model_key FROM llm_calls")] == ["qwen3-coder"]
     assert sleeps == [] and "fallback" not in [e["type"] for e in db.query("SELECT type FROM events")]
+
+
+@respx.mock
+def test_stream_asks_every_provider_for_usage(gw_client, db):
+    """A1-M3: streamed usage comes from the final chunk only when asked for."""
+    route = respx.post(URL).mock(return_value=sse(chunk("x"), "[DONE]"))
+    gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
+    assert json.loads(route.calls[0].request.content)["stream_options"] == {"include_usage": True}
+    gw_client.post("/g/r1/developer/-/v1/chat/completions",
+                   json={**BODY, "stream": True, "stream_options": {"include_usage": False}})
+    assert json.loads(route.calls[-1].request.content)["stream_options"] == {"include_usage": False}
+
+
+@respx.mock
+def test_client_routing_fields_are_stripped(gw, db):
+    """A1-M4: an agent cannot route to a closed model through OpenRouter's own fields."""
+    route = respx.post(URL).mock(return_value=ok())
+    gw.chat("r1", "developer", None, {**BODY, "models": ["openai/gpt-5"], "route": "fallback",
+                                      "provider": {"order": ["OpenAI"]}})
+    sent = json.loads(route.calls[0].request.content)
+    assert not {"models", "route", "provider"} & set(sent) and sent["model"] == "qwen/qwen3-coder"
+
+
+@respx.mock
+def test_ts_start_is_the_true_start(gw, db):
+    """A1-M12/T3: ts_start is when the call began, not when it was recorded."""
+    from datetime import datetime
+    import time as _time
+
+    def slow(request):
+        _time.sleep(0.3)
+        return ok()
+
+    respx.post(URL).mock(side_effect=slow)
+    before = datetime.now().astimezone()
+    gw.chat("r1", "developer", None, dict(BODY))
+    start = datetime.fromisoformat(db.one("SELECT ts_start FROM llm_calls")["ts_start"])
+    assert (start - before).total_seconds() < 0.2

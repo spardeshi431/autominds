@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -17,7 +18,7 @@ from pydantic import BaseModel
 
 from autominds.db import now_iso
 from autominds.events import EventType
-from autominds.hands.base import child_env
+from autominds.hands.base import build_cache_env, child_env
 from autominds.stations.base import RunContext
 from autominds.workspace.detect import Commands
 
@@ -170,15 +171,25 @@ def _dockerfile(ctx: RunContext, commands: Commands) -> DeployResult:
     return _http_result("dockerfile", port, ok, detail)
 
 
+def substitute_port(cmd: str, detected: int, port: int) -> str:
+    """Detected run commands name their port (`--port 8000`, `127.0.0.1:8000`, `PORT=8000`):
+    point them at the free port actually chosen."""
+    return re.sub(rf"(--port[ =]|:|\bPORT=){detected}(?!\d)", rf"\g<1>{port}", cmd)
+
+
 def _run_cmd(ctx: RunContext, commands: Commands) -> DeployResult:
     port = _free_port(commands.port) if commands.port else None
-    env = child_env({"PORT": str(port)} if port else {})
+    run = commands.run
+    if port and commands.port and port != commands.port:
+        run = substitute_port(run, commands.port, port)
+    env = child_env({"HOME": os.path.expanduser("~"), **build_cache_env(),
+                     **({"PORT": str(port), "SERVER_PORT": str(port)} if port else {})})
     log = ctx.art_dir.parent / "deploy.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     stop_deploy(ctx)  # a process left by an earlier attempt of this run
     start = time.monotonic()
     with open(log, "wb") as fh:
-        proc = subprocess.Popen(["bash", "-c", commands.run], cwd=ctx.workdir, env=env,
+        proc = subprocess.Popen(["bash", "-c", run], cwd=ctx.workdir, env=env,
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     _PROCS[ctx.run_id] = proc
@@ -196,7 +207,7 @@ def _run_cmd(ctx: RunContext, commands: Commands) -> DeployResult:
     tail = _log_tail(log)
     code = proc.poll()
     ctx.db.insert("tool_commands", run_id=ctx.run_id, agent=AGENT, task_id=None, ts=now_iso(),
-                  cmd=commands.run, cwd=str(ctx.workdir), exit_code=code,
+                  cmd=run, cwd=str(ctx.workdir), exit_code=code,
                   duration_ms=int((time.monotonic() - start) * 1000), timed_out=0,
                   output_tail=tail)
     result = _http_result("run_cmd", port, ok, detail, pid=proc.pid, starttime=started)

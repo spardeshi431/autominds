@@ -103,3 +103,19 @@ def test_scout_rejects_unsafe_test_report(ctx_factory, tmp_path):
     res = run_scout(ctx, url)
     assert res.commands.test_report is None
     assert ctx.db.one("SELECT 1 FROM events WHERE type='decision' AND actor='scout'")
+
+
+def test_scout_baseline_runs_on_the_target_branch(ctx_factory, fake_detect, tmp_path):
+    """A2-T12a: a non-default target's own tests are the baseline, not the default branch's."""
+    import subprocess
+    url = make_git_repo(FIXTURES / "pyrepo", tmp_path / "src")
+    ident = ["-c", "user.name=F", "-c", "user.email=f@local"]
+    subprocess.run(["git", "checkout", "-q", "-b", "release"], cwd=url, check=True)
+    (Path(url) / "tests" / "test_extra.py").write_text("def test_extra():\n    assert True\n")
+    subprocess.run(["git", "add", "-A"], cwd=url, check=True)
+    subprocess.run(["git", *ident, "commit", "-q", "-m", "extra"], cwd=url, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=url, check=True)
+    ctx = ctx_factory({"scout": ["ctx"]})
+    res = run_scout(ctx, url, target="release")
+    assert res.baseline.passed == 3
+    assert ctx.git.current_branch() == "release"

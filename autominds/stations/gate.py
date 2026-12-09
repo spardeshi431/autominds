@@ -70,6 +70,25 @@ def _scan_diff(diff: str) -> tuple[int, list[str]]:
     return lines, secrets
 
 
+def _merged_contract_items(ctx: RunContext, task: PlanTask) -> set[str]:
+    """Contract item ids delivered by merged tasks and not owned by any task still to do (a
+    change request may have changed them; their follow-up task checks them)."""
+    merged, open_ = set(), set()
+    for row in ctx.db.query("SELECT id, status, blocked_reason, spec_json FROM tasks "
+                            "WHERE run_id=?", (ctx.run_id,)):
+        if row["id"] == task.id or not row["spec_json"]:
+            continue
+        try:
+            items = set(json.loads(row["spec_json"]).get("contract_items") or [])
+        except ValueError:
+            continue
+        if row["status"] == "merged":
+            merged |= items
+        elif row["blocked_reason"] != "dropped by replan":
+            open_ |= items
+    return merged - open_
+
+
 def _describe(item: ContractItem) -> str:
     return f"{item.id} [{item.kind}] {item.value}"
 
@@ -157,15 +176,23 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         reasons.append("tests skipped: " + ", ".join(changes.skipped_added))
 
     wanted = set(task.contract_items)
+    earlier = _merged_contract_items(ctx, task) - wanted
     contract_errors: list[str] = []
     contract_missing = check_contract(ctx.workdir, [c for c in spec.contract if c.id in wanted],
                                       shell=ctx.shell, run_id=ctx.run_id, task_id=task.id,
                                       errors=contract_errors)
+    broken = check_contract(ctx.workdir, [c for c in spec.contract if c.id in earlier],
+                            shell=ctx.shell, run_id=ctx.run_id, task_id=task.id,
+                            errors=contract_errors)
     by_id = {c.id: c for c in spec.contract}
     reasons += [f"contract check error: {i}" for i in contract_errors]
     if contract_missing:
         reasons.append("contract items missing: " + "; ".join(
             _describe(by_id[i]) for i in contract_missing))
+    if broken:  # a later task must not silently break what an earlier one delivered
+        reasons.append("contract items of merged tasks missing: " + "; ".join(
+            _describe(by_id[i]) for i in broken))
+    contract_missing = contract_missing + broken
 
     if tests is not None and tests_added <= 0 and task.kind in TESTS_REQUIRED_KINDS:
         reasons.append("no new tests were added")

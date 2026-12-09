@@ -188,3 +188,32 @@ def test_docker_failure_cleans_up_and_falls_through_to_run_cmd(ctx_factory, monk
         assert any(c.startswith("docker rm -f") for c in seen)
     finally:
         stop_deploy(ctx)
+
+
+def test_run_command_gets_the_free_port_when_the_detected_one_is_taken(ctx_factory, monkeypatch):
+    """A2-M5: a rehearsal deploy still holding the detected port must not make this one fail."""
+    _fast(monkeypatch)
+    ctx = ctx_factory(repo="webapp")
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen()
+    taken = held.getsockname()[1]
+    try:
+        res = run_deploy(ctx, Commands(stack="python", port=taken,
+                                       run=f"PORT={taken} {sys.executable} server.py"))
+        assert res.healthy and res.host_port != taken, res.detail
+        row = ctx.db.one("SELECT cmd FROM tool_commands WHERE agent='deployer'")
+        assert f"PORT={res.host_port} " in row["cmd"]
+    finally:
+        stop_deploy(ctx)
+        held.close()
+
+
+def test_substitute_port_in_detected_run_commands():
+    from autominds.stations.deployer import substitute_port
+    assert substitute_port(".venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000",
+                           8000, 8123).endswith("--port 8123")
+    assert substitute_port(".venv/bin/python manage.py runserver 127.0.0.1:8000", 8000, 9) \
+        .endswith("127.0.0.1:9")
+    assert substitute_port("npm start", 3000, 3001) == "npm start"
+    assert substitute_port("serve --port=8080 --workers 18080", 8080, 81) == "serve --port=81 --workers 18080"

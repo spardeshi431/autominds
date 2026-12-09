@@ -441,3 +441,24 @@ def test_final_push_retries_until_it_lands(orch_env, monkeypatch):
     monkeypatch.setattr(Git, "push", lambda self, branch: calls.append(branch) or False)
     env.orch._final_push(ctx, "main")
     assert len(calls) == 1
+
+
+def test_change_request_in_the_wind_down_is_deferred_not_left_pending(orch_env):
+    """A2-M10: no new work starts in the wind-down; the request is marked so, with a reason."""
+    from autominds.intake import submit_change_request
+    env = orch_env
+    _set_time(env, 14, 0)
+    real = env.hands.run
+
+    def run(brief, *a, **kw):
+        result = real(brief, *a, **kw)
+        env.t["now"] = datetime(2026, 12, 12, 15, 5, tzinfo=KOLKATA)
+        submit_change_request(env.db, env.bus, brief.run_id, "late tweak", "portal")
+        return result
+
+    env.hands.run = run
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done"
+    assert env.db.one("SELECT status FROM change_requests")["status"] == "deferred"
+    assert [e for e in _events(env, rid, "decision") if "deferred" in e["summary"]
+            and e["payload"]["phase"] == "wind_down"]

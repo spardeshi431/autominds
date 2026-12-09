@@ -123,7 +123,7 @@ def _node(repo: Path) -> Commands:
         test = f"CI=1 npx vitest run --reporter=default --reporter=junit --outputFile={JUNIT}"
         report = JUNIT
     elif "jest" in deps:
-        test = ("JEST_JUNIT_OUTPUT_DIR=.autominds CI=1 npx jest --ci "
+        test = ("JEST_JUNIT_OUTPUT_DIR=.autominds CI=1 npx jest --ci --forceExit "
                 "--reporters=default --reporters=jest-junit")
         install += " && npm install --no-save --silent jest-junit"
         report = JUNIT
@@ -145,7 +145,7 @@ def _maven(repo: Path) -> Commands:
         stack="java-maven", test=f"{mvn} -q -B test",
         build=f"{mvn} -q -B -DskipTests package",
         run=f"{mvn} -q spring-boot:run" if boot else None,
-        port=_detect_port(repo, 8080), test_report="target/surefire-reports/*.xml",
+        port=_detect_port(repo, 8080), test_report="**/target/surefire-reports/*.xml",
     )
 
 
@@ -159,7 +159,7 @@ def detect_commands(repo: Path) -> Commands:
     if list(repo.glob("build.gradle*")):
         return Commands(
             stack="java-gradle", test="./gradlew test", build="./gradlew build -x test",
-            port=_detect_port(repo, 8080), test_report="build/test-results/test/*.xml",
+            port=_detect_port(repo, 8080), test_report="**/build/test-results/test/*.xml",
         )
     if (repo / "go.mod").exists():
         return Commands(

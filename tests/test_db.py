@@ -1,3 +1,4 @@
+import pytest
 import threading
 
 from autominds.db import now_iso
@@ -72,3 +73,17 @@ def test_migrate_adds_run_id_to_old_probe_results(tmp_path):
     d.migrate()
     assert "run_id" in {r["name"] for r in d.query("PRAGMA table_info(probe_results)")}
     d.close()
+
+
+def test_failed_write_leaves_no_open_transaction(db):
+    """A1-M1: a failing write must not hold the write lock for every other thread."""
+    import sqlite3
+    db.insert("runs", id="r1", created_at="t", status="created")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert("runs", id="r1", created_at="t", status="created")
+    assert not db._conn().in_transaction
+    with pytest.raises(sqlite3.OperationalError):
+        db.execute("UPDATE nope SET x=1")
+    assert not db._conn().in_transaction
+    db.update("runs", {"id": "r1"}, status="running")
+    assert db.one("SELECT status FROM runs")["status"] == "running"

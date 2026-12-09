@@ -5,14 +5,14 @@ import itertools
 import json
 import time
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Callable, Iterator
 
 import httpx
 
 from autominds.config import ModelCfg, ModelNotAllowed, ModelsConfig, ProviderCfg, UnknownModel
-from autominds.db import DB, now_iso
+from autominds.db import DB
 from autominds.events import EventBus, EventType
 from autominds.gateway import usage as U
 
@@ -20,6 +20,8 @@ UPSTREAM_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 RETRY_DELAYS = (2, 5, 15, 30)  # backoff on one model before falling back to the next
 MAX_WAIT_PER_MODEL_S = 120  # Retry-After included
 RETRY_STATUSES = frozenset({408, 409, 425, 429})  # plus every 5xx
+# OpenRouter routing a client could use to reach a model the gateway did not pick
+ROUTING_FIELDS = frozenset({"models", "route", "provider"})
 
 AGENT_ROLE = {r: r for r in (
     "scout", "standards", "analyst", "planner", "developer", "reviewer", "qa", "reporter", "probe",
@@ -244,9 +246,13 @@ class Gateway:
                 self._record(run_id, agent, task_id, key, None, None, time.monotonic(), 0, 0, False,
                              None, "error", msg, stream, body, None)
                 raise GatewayError(msg, status, {"error": {"message": msg, "type": "invalid_request_error"}})
-            payload = dict(body, model=model.model_id)
+            payload = {k: v for k, v in body.items() if k not in ROUTING_FIELDS}
+            payload["model"] = model.model_id
             if provider.usage_accounting:
                 payload["usage"] = {"include": True}
+            if stream:  # usage arrives in the final chunk only when asked for
+                payload["stream_options"] = {"include_usage": True,
+                                             **(body.get("stream_options") or {})}
             waited = 0.0
             for n in range(len(delays) + 1):
                 t0 = time.monotonic()
@@ -290,10 +296,12 @@ class Gateway:
 
     def _record(self, run_id, agent, task_id, key, model: ModelCfg | None, provider, t0,
                 prompt, completion, estimated, provider_cost, status, error, stream, body, response):
+        latency_s = time.monotonic() - t0
+        started = datetime.now(UTC) - timedelta(seconds=latency_s)  # when the call began
         call_id = self.db.insert(
             "llm_calls", run_id=run_id, agent=agent, task_id=task_id, model_key=key,
-            provider=provider.name if provider else None, ts_start=now_iso(),
-            latency_ms=int((time.monotonic() - t0) * 1000), prompt_tokens=prompt,
+            provider=provider.name if provider else None, ts_start=started.isoformat(),
+            latency_ms=int(latency_s * 1000), prompt_tokens=prompt,
             completion_tokens=completion, tokens_estimated=int(estimated),
             cost_usd=U.cost_usd(model, prompt, completion) if model and status == "ok" else 0.0,
             provider_cost_usd=provider_cost, status=status, error=error, stream=int(stream),

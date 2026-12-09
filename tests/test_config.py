@@ -55,3 +55,15 @@ def test_api_key_read_from_env_at_call_time(monkeypatch):
     assert provider.api_key() is None
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
     assert provider.api_key() == "sk-test"
+
+
+def test_role_ladder_keys_must_name_known_models(tmp_path):
+    """T1: a typo in a role ladder fails at load, instead of silently emptying the ladder."""
+    import shutil
+    conf = tmp_path / "conf"
+    shutil.copytree(REPO_CONFIG, conf)
+    text = (conf / "models.yaml").read_text()
+    (conf / "models.yaml").write_text(text.replace("developer: [qwen3-coder,",
+                                                   "developer: [qwen3-codr,", 1))
+    with pytest.raises(ValueError, match="qwen3-codr"):
+        load_config(conf)

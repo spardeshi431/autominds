@@ -68,7 +68,7 @@ def test_detect_maven(tmp_path):
     assert c.stack == "java-maven" and c.test == "mvn -q -B test" and c.port == 8080
     assert c.run == "mvn -q spring-boot:run"
     assert c.build == "mvn -q -B -DskipTests package"
-    assert c.test_report == "target/surefire-reports/*.xml"
+    assert c.test_report == "**/target/surefire-reports/*.xml"  # A1-M7: every module
     (tmp_path / "mvnw").write_text("")
     assert detect_commands(tmp_path).test == "./mvnw -q -B test"
 
@@ -77,7 +77,7 @@ def test_detect_gradle_and_go(tmp_path):
     (tmp_path / "build.gradle.kts").write_text("")
     c = detect_commands(tmp_path)
     assert c.stack == "java-gradle" and c.build == "./gradlew build -x test"
-    assert c.test_report == "build/test-results/test/*.xml"
+    assert c.test_report == "**/build/test-results/test/*.xml"  # A1-M7: every module
     g = tmp_path / "g"
     g.mkdir()
     (g / "go.mod").write_text("module x")
@@ -182,3 +182,18 @@ def test_python_poetry_lock_uses_poetry_in_project_venv(tmp_path):
     code, calls = _run_install(tmp_path, cmd, fail="poetry")  # poetry missing or failing
     assert code == 0 and calls[-1] == "python -m pip install -q pytest", calls
     assert os.path.isdir(tmp_path / ".venv")
+
+
+def test_jest_force_exits(tmp_path):
+    """A1-M6: an open handle must not hang the gate until the command timeout."""
+    (tmp_path / "package.json").write_text(json.dumps({"devDependencies": {"jest": "29"}}))
+    assert "--forceExit" in detect_commands(tmp_path).test
+
+
+def test_jvm_reports_found_in_every_module(tmp_path):
+    """A1-M7: multi-module builds write reports under each module."""
+    (tmp_path / "pom.xml").write_text("<project/>")
+    assert detect_commands(tmp_path).test_report == "**/target/surefire-reports/*.xml"
+    (tmp_path / "pom.xml").unlink()
+    (tmp_path / "build.gradle").write_text("")
+    assert detect_commands(tmp_path).test_report == "**/build/test-results/test/*.xml"

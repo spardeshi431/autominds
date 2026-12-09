@@ -51,3 +51,18 @@ def test_standards_skips_unreadable_pdf(ctx_factory, tmp_path):
     errs = ctx.db.query("SELECT actor, payload_json FROM events WHERE type='error'")
     assert len(errs) == 1 and errs[0]["actor"] == "standards"
     assert "bad.pdf" in errs[0]["payload_json"]
+
+
+def test_standards_input_is_capped_in_total(ctx_factory, tmp_path):
+    """A2-T7: several large docs must not overflow the model's context."""
+    from autominds.stations import standards
+    docs = []
+    for i in range(5):
+        p = tmp_path / f"doc{i}.md"
+        p.write_text(f"# Doc {i}\n" + "rule " * 20_000)
+        docs.append(p)
+    ctx = ctx_factory({"standards": ["1. rule"]})
+    run_standards(ctx, docs)
+    prompt = ctx.llm.calls[0]["messages"][0]["content"]
+    assert len(prompt) < standards.TOTAL_CHARS + 5_000
+    assert all(f"doc{i}.md" in prompt for i in range(5))  # every doc keeps a share

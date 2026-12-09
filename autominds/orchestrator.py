@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import shlex
 import shutil
 import threading
 import traceback
@@ -45,7 +46,7 @@ from autominds.stations.standards import SkillDoc, StandardsResult, run_standard
 from autominds.status_reporter import StatusReporter
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import Git, GitError
-from autominds.workspace.repomap import RepoMap
+from autominds.workspace.repomap import RepoMap, build_repo_map
 from autominds.workspace.shell import Shell
 from autominds.workspace.testdiff import is_test_file
 from autominds.workspace.testparse import TestResult
@@ -367,7 +368,7 @@ class Orchestrator:
                               load=lambda: self._load_scout(ctx),
                               detail=lambda r: json.dumps({"greenfield": r.greenfield}))
         if resuming:
-            ctx.git.reset_hard()
+            self._recover_workspace(ctx)  # a stale index.lock from the crash, then reset --hard
             ctx.git.checkout(target)
         standards = self._station(ctx, "standards", lambda: run_standards(ctx, self._docs(ctx)),
                                   load=lambda: self._load_standards(ctx))
@@ -715,7 +716,7 @@ class Orchestrator:
     def _scout(self, ctx: RunContext, repo_url: str | None, target: str) -> ScoutResult:
         if ctx.workdir.exists():  # a scout interrupted earlier left a partial clone
             shutil.rmtree(ctx.workdir)
-        result = run_scout(ctx, repo_url)
+        result = run_scout(ctx, repo_url, target)  # the baseline runs on the target branch
         ctx.git.ensure_branch(target)
         return result
 
@@ -752,19 +753,23 @@ class Orchestrator:
         return gate.tests or baseline
 
     def _recover_db(self, ctx: RunContext) -> None:
+        """After a crash or a failed step: stations left `running` were interrupted (rows that
+        finished keep their result), and a question nobody can answer any more is expired."""
         in_flight = [r["id"] for r in ctx.db.query(
             "SELECT id FROM tasks WHERE run_id=? AND status IN (?,?,?) ORDER BY id",
             (ctx.run_id, *IN_FLIGHT))]
-        now = now_iso()
-        for task_id in in_flight:
-            ctx.db.execute("UPDATE stations SET status='failed', ended_at=COALESCE(ended_at, ?), "
-                           "detail=COALESCE(detail, ?) WHERE run_id=? AND task_id=? "
-                           "AND status != 'failed'", (now, INTERRUPTED, ctx.run_id, task_id))
         ctx.db.execute("UPDATE stations SET status='failed', ended_at=?, detail=COALESCE(detail, ?) "
-                       "WHERE run_id=? AND status='running'", (now, INTERRUPTED, ctx.run_id))
+                       "WHERE run_id=? AND status='running'", (now_iso(), INTERRUPTED, ctx.run_id))
         if in_flight:
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
                           f"resume: tasks {in_flight} restart on a fresh branch", tasks=in_flight)
+        for q in ctx.db.query("SELECT id, question FROM human_questions WHERE run_id=? AND "
+                              "status='open'", (ctx.run_id,)):
+            ctx.db.update("human_questions", {"id": q["id"], "status": "open"}, status="expired",
+                          answered_at=now_iso())
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          f"question {q['id']} expired: asked before the restart",
+                          question_id=q["id"], question=q["question"])
 
     # ---------------------------------------------------------------- stations and boundaries
 
@@ -1067,9 +1072,37 @@ class Orchestrator:
         self._park(ctx, tr, st.target, reason)
         self._status(ctx, tr, "blocked", blocked_reason=reason)
 
+    def _merged_already(self, ctx: RunContext, st: _RunState, task: PlanTask) -> bool:
+        """A crash between the merge commit and the task row leaves the merge on the target:
+        record it instead of doing the task again."""
+        r = ctx.shell.run(ctx.run_id, ACTOR, f"git log --format=%H -1 --grep='^merge: task-"
+                          f"{task.id} ' {shlex.quote(st.target)}", ctx.workdir, trusted=True)
+        sha = r.output.strip() if r.exit_code == 0 else ""
+        if not sha:
+            return False
+        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, status="merged",
+                      merged_sha=sha)
+        if ctx.db.one("SELECT 1 FROM commits WHERE run_id=? AND sha=?", (ctx.run_id, sha)) is None:
+            ctx.db.insert("commits", run_id=ctx.run_id, task_id=task.id, sha=sha,
+                          message=f"merge: task-{task.id} {task.title}", branch=st.target,
+                          pushed=0, ts=now_iso())
+        self.bus.emit(ctx.run_id, EventType.TASK_STATUS, ACTOR, f"task {task.id}: merged",
+                      task_id=task.id, status="merged")
+        self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                      f"task {task.id} was already merged ({sha[:8]}); recorded after the restart",
+                      task_id=task.id, sha=sha)
+        try:
+            st.before = GateResult.model_validate_json(
+                ctx.read_artifact(f"gate_{task.id}.json")).tests or st.before
+        except (FileNotFoundError, ValueError):
+            pass
+        return True
+
     def _do_task(self, ctx: RunContext, st: _RunState, task: PlanTask) -> None:
         limits = self.cfg.factory.limits
         row = ctx.db.one("SELECT * FROM tasks WHERE run_id=? AND id=?", (ctx.run_id, task.id))
+        if row["status"] in IN_FLIGHT and self._merged_already(ctx, st, task):
+            return
         attempts, rounds = row["attempts"] or 0, row["review_rounds"] or 0
         starting_retry = row["status"] == "blocked"
         retry = starting_retry or (row["status"] in IN_FLIGHT and self._retried(ctx, task.id))
@@ -1207,4 +1240,13 @@ class Orchestrator:
             st.before = gate.tests
         if not st.scout.commands.test:  # greenfield: keep trying until the stack is known
             self._redetect(ctx, st, task.id)
+        self._refresh_repo_map(ctx, st)
         return "merged"
+
+    def _refresh_repo_map(self, ctx: RunContext, st: _RunState) -> None:
+        """Later briefs and replans see the merged code (a greenfield run starts empty)."""
+        try:
+            st.scout.repo_map = build_repo_map(ctx.workdir)
+            ctx.write_artifact("repo_map.json", st.scout.repo_map)
+        except Exception as exc:  # noqa: BLE001 - a stale map is better than a failed task
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"repo map refresh failed: {exc}")

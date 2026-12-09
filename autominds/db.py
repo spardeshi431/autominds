@@ -120,28 +120,31 @@ class DB:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         conn.commit()
 
+    # every write is its own transaction: committed, or rolled back when it fails, so a failed
+    # write never leaves the write lock held for the other threads
     def execute(self, sql: str, params: tuple | dict = ()) -> None:
         conn = self._conn()
-        conn.execute(sql, params)
-        conn.commit()
+        with conn:
+            conn.execute(sql, params)
 
     def insert(self, table: str, **cols) -> int:
         names = ", ".join(cols)
         marks = ", ".join("?" for _ in cols)
         conn = self._conn()
-        cur = conn.execute(f"INSERT INTO {table} ({names}) VALUES ({marks})", tuple(cols.values()))
-        conn.commit()
+        with conn:
+            cur = conn.execute(f"INSERT INTO {table} ({names}) VALUES ({marks})",
+                               tuple(cols.values()))
         return cur.lastrowid
 
     def update(self, table: str, where: dict, **cols) -> int:
         set_sql = ", ".join(f"{k}=?" for k in cols)
         where_sql = " AND ".join(f"{k}=?" for k in where)
         conn = self._conn()
-        cur = conn.execute(
-            f"UPDATE {table} SET {set_sql} WHERE {where_sql}",
-            (*cols.values(), *where.values()),
-        )
-        conn.commit()
+        with conn:
+            cur = conn.execute(
+                f"UPDATE {table} SET {set_sql} WHERE {where_sql}",
+                (*cols.values(), *where.values()),
+            )
         return cur.rowcount
 
     def query(self, sql: str, params: tuple | dict = ()) -> list[dict]:

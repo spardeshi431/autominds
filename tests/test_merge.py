@@ -65,3 +65,14 @@ def test_merge_nothing_to_merge(ctx_factory):
     t = ctx.db.query("SELECT status, merged_sha FROM tasks")[0]
     assert t["status"] == "merged" and t["merged_sha"] == head
     assert any("nothing to merge" in e["summary"] for e in ctx.db.query("SELECT summary FROM events"))
+
+
+def test_merge_without_any_remote_does_not_mark_push_failing(ctx_factory):
+    """A2-M13 (changes test_merge_without_remote_continues): an `--empty` run has no remote at
+    all; that is not a failing push."""
+    ctx = ctx_factory()
+    ctx.git.clone(None)
+    ctx.cfg.factory.push = True
+    run_merge(ctx, _setup(ctx), "main")
+    assert ctx.db.query("SELECT push_failing FROM runs")[0]["push_failing"] in (0, None)
+    assert not ctx.db.query("SELECT 1 FROM events WHERE type='git.push_failed'")

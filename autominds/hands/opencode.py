@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from autominds.config import ModelNotAllowed, ModelsConfig, UnknownModel
 from autominds.events import EventBus, EventType
-from autominds.hands.base import HandsResult, gateway_base, run_streaming
+from autominds.hands.base import HandsResult, child_env, gateway_base, run_streaming
 from autominds.hands.brief import TaskBrief
 from autominds.stations.standards import _read_doc
 
@@ -85,11 +84,14 @@ class OpenCodeHands:
         config = self._write_config(hands_dir, gateway_base(gateway_url, run_id, n))
         self._install_skills(brief, home)
         transcript = hands_dir / f"task-{n}-{attempt}.jsonl"
-        env = os.environ | {
+        npm_cache = (self.data_dir / "npm-cache").resolve()
+        npm_cache.mkdir(parents=True, exist_ok=True)
+        env = child_env({
             "OPENCODE_CONFIG": str(config), "HOME": str(home),
             "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(cache),
-        }
+            "npm_config_cache": str(npm_cache),
+        })
         tail = [*self.command, "run", "--pure", "--auto", "-m", f"autominds/{model_key}",
                 "--format", "json", "--title", f"task-{n}", "--dir", str(workdir)]
         argv = [*tail, brief.render()]

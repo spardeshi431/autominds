@@ -1,4 +1,5 @@
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -19,8 +20,8 @@ def cfg():
     return load_config(REPO / "config")
 
 
-def _brief(skills=None):
-    return TaskBrief(run_id="run-1", task_id=2, title="T", goal="g", acceptance=["AC-1: a"],
+def _brief(skills=None, goal="g"):
+    return TaskBrief(run_id="run-1", task_id=2, title="T", goal=goal, acceptance=["AC-1: a"],
                      contract=[], files={}, repo_map_excerpt="", standards_rules=[],
                      skills=skills or [], test_cmd="pytest", failure=None, review_items=[])
 
@@ -31,9 +32,8 @@ def _oc(tmp_path, bus, cfg):
 
 
 def _run(tmp_path, bus, cfg, monkeypatch, timeout=30, sleep=None, brief=None):
-    monkeypatch.setenv("FAKE_OPENCODE_DUMP", str(tmp_path / "dump.json"))
     if sleep:
-        monkeypatch.setenv("FAKE_OPENCODE_SLEEP", str(sleep))
+        brief = _brief(goal=f"sleep:{sleep}")
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     res = _oc(tmp_path, bus, cfg).run(brief or _brief(), work, "qwen3-coder",
@@ -51,7 +51,7 @@ def test_opencode_config_outside_repo_and_isolated_env(tmp_path, bus, cfg, monke
                                "apiKey": "local"}
     assert "qwen3-coder" in prov["models"]
     assert conf["autoupdate"] is False and conf["share"] == "disabled"
-    dump = json.loads((tmp_path / "dump.json").read_text())
+    dump = json.loads((tmp_path / "runs/run-1/hands/dump.json").read_text())
     env = dump["env"]
     assert env["OPENCODE_CONFIG"] == str(hands / "opencode.json")
     assert env["HOME"] == str(hands / "home") != str(Path.home())
@@ -120,13 +120,12 @@ def test_miniswe_hands_runs_runner_with_isolated_home(tmp_path, bus, cfg, monkey
                   f"sys.argv = [{str(fake)!r}] + sys.argv[1:]\n"
                   f"runpy.run_path({str(fake)!r}, run_name='__main__')\n")
     py.chmod(py.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("FAKE_MINISWE_DUMP", str(tmp_path / "dump.json"))
     work = tmp_path / "work"
     work.mkdir()
     hands = MiniSweHands(bus, tmp_path / "runs", cfg.models, python=str(py))
     res = hands.run(_brief(), work, "qwen3-coder", "http://gw", 30, 2)
     d = tmp_path / "runs/run-1/hands"
-    dump = json.loads((tmp_path / "dump.json").read_text())
+    dump = json.loads((tmp_path / "runs/run-1/hands/dump.json").read_text())
     assert dump["argv"] == ["-m", "autominds.hands.miniswe_runner",
                             str(d / "task-2-2.brief.json"), str(d / "task-2-2.traj.json")]
     assert dump["env"]["HOME"] == str(d / "home") != str(Path.home())
@@ -147,3 +146,48 @@ def test_miniswe_runner_loads_default_templates():
 def test_make_hands(bus, cfg):
     assert make_hands("opencode", bus, cfg).name == "opencode"
     assert make_hands("miniswe", bus, cfg).name == "miniswe"
+
+
+def test_opencode_env_is_allow_listed(tmp_path, bus, cfg, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
+    monkeypatch.setenv("OPENCODE_API_KEY", "secret2")
+    _run(tmp_path, bus, cfg, monkeypatch)
+    env = json.loads((tmp_path / "runs/run-1/hands/dump.json").read_text())["env"]
+    assert "OPENROUTER_API_KEY" not in env and "OPENCODE_API_KEY" not in env
+    assert env["npm_config_cache"].endswith("npm-cache")
+    assert not [k for k in env if k.endswith("_API_KEY")]
+
+
+def test_run_streaming_kills_background_children_and_returns(tmp_path, bus, cfg, monkeypatch):
+    import time
+    t0 = time.monotonic()
+    res, _ = _run(tmp_path, bus, cfg, monkeypatch, brief=_brief(goal="bgchild"))
+    assert time.monotonic() - t0 < 5
+    assert res.ok
+    pid = int((tmp_path / "runs/run-1/hands/child.pid").read_text())
+    for _ in range(50):  # the killed child may linger briefly as a zombie
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_run_streaming_survives_failing_on_line(tmp_path, bus):
+    from autominds.hands.base import run_streaming
+    seen = []
+
+    def boom(line):
+        seen.append(line)
+        if len(seen) == 1:
+            raise RuntimeError("bad handler")
+
+    code, timed_out = run_streaming(
+        bus, "run-1", 1, [sys.executable, "-c", "print('a');print('b');print('c')"], "cmd",
+        tmp_path, {"PATH": os.environ["PATH"]}, 30, boom)
+    assert (code, timed_out) == (0, False)
+    assert seen == ["a", "b", "c"]
+    errs = bus.db.query("SELECT summary FROM events WHERE type='error'")
+    assert len(errs) == 1 and "bad handler" in errs[0]["summary"]

@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
 from autominds.config import ModelsConfig
 from autominds.events import EventBus
-from autominds.hands.base import HandsResult, gateway_base, run_streaming
+from autominds.hands.base import HandsResult, child_env, gateway_base, run_streaming
 from autominds.hands.brief import TaskBrief
 
 TAIL_LINES = 5
@@ -38,8 +37,8 @@ class MiniSweHands:
             "timeout_s": timeout_s,
         }, indent=2), encoding="utf-8")
         argv = [self.python, "-m", "autominds.hands.miniswe_runner", str(brief_path), str(traj)]
-        env = os.environ | {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
-                            "XDG_DATA_HOME": str(home / ".local" / "share")}
+        env = child_env({"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+                         "XDG_DATA_HOME": str(home / ".local" / "share")})
         self.bus.set_agent(run_id, "developer", "working", step="mini-swe-agent running",
                            task_id=n, model_key=model_key)
         lines: list[str] = []

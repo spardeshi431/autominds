@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from autominds.db import now_iso
-from autominds.events import EventBus
+from autominds.events import EventBus, EventType
 
 if TYPE_CHECKING:
     from autominds.hands.brief import TaskBrief
@@ -41,10 +41,25 @@ def gateway_base(gateway_url: str, run_id: str, task_id: int) -> str:
     return f"{gateway_url}/g/{run_id}/developer/{task_id}/v1"
 
 
+ENV_ALLOWLIST = ("PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "NODE_OPTIONS")
+
+
+def child_env(extra: dict[str, str]) -> dict[str, str]:
+    """Allow-listed parent env plus `extra`; no API keys ever reach the agent."""
+    return {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ} | extra
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_streaming(bus: EventBus, run_id: str, task_id: int, argv: list[str], shown_cmd: str,
                   cwd: Path, env: dict[str, str], timeout_s: int,
                   on_line: Callable[[str], None]) -> tuple[int, bool]:
-    """Run argv, feeding stdout lines to on_line; kill the process group on timeout.
+    """Run argv, feeding stdout lines to on_line; the process group is killed on every exit.
 
     Writes exactly one tool_commands row (brief text already masked in `shown_cmd`).
     Returns (exit_code, timed_out); the exit code is 124 on timeout.
@@ -55,34 +70,44 @@ def run_streaming(bus: EventBus, run_id: str, task_id: int, argv: list[str], sho
         stderr=subprocess.STDOUT, start_new_session=True, text=True, errors="replace",
     )
     tail: list[str] = []
+    failures: list[Exception] = []
 
     def pump() -> None:
         for line in proc.stdout:
             tail.append(line)
             if line.strip():
-                on_line(line.rstrip("\n"))
+                try:
+                    on_line(line.rstrip("\n"))
+                except Exception as e:  # keep draining so the child never blocks on the pipe
+                    failures.append(e)
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
     timed_out = False
+    code = 124
     try:
         proc.wait(timeout=timeout_s)
         code = proc.returncode
     except subprocess.TimeoutExpired:
         timed_out = True
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    finally:
+        _kill_group(proc)
         proc.wait()
-        code = 124
-    reader.join(DRAIN_TIMEOUT_S)
-    # if still alive, a detached grandchild holds the pipe; give up on it
-    proc.stdout.close()
+        reader.join(DRAIN_TIMEOUT_S)
+    reader_stuck = reader.is_alive()
+    if not reader_stuck:
+        proc.stdout.close()
     bus.db.insert(
         "tool_commands", run_id=run_id, agent="developer", task_id=task_id, ts=now_iso(),
         cmd=shown_cmd, cwd=str(cwd), exit_code=code,
         duration_ms=int((time.monotonic() - start) * 1000), timed_out=int(timed_out),
         output_tail="".join(tail)[-TAIL_CHARS:],
     )
+    if reader_stuck:
+        bus.emit(run_id, EventType.ERROR, "developer", "hands output reader did not finish",
+                 task_id=task_id)
+    if failures:
+        bus.emit(run_id, EventType.ERROR, "developer",
+                 f"hands line handler failed: {failures[0]!r}", task_id=task_id,
+                 failures=len(failures))
     return code, timed_out

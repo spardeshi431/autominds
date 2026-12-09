@@ -20,10 +20,12 @@ cd portal && npm ci && npm run build && cd ..   # required: the build output aut
 cp .env.example .env                            # then fill in the keys
 ```
 
+Run all commands from the repo root: `.env` is read from the current directory.
+
 Without the portal build, `/` returns `{"name": "AutoMinds", "portal": "not built"}`.
 
 The first coding-agent run downloads OpenCode (`npx -y opencode-ai@1.19.6`); the npm cache is shared at `data/npm-cache`.
-The fallback agent is mini-swe-agent (`hands:` in `config/factory.yaml`).
+The fallback agent is mini-swe-agent: set `hands: miniswe` in `config/factory.yaml` (default `hands: opencode`).
 
 ### Git push credentials
 
@@ -33,6 +35,7 @@ Never put a token in the repo URL: the URL is stored in the database and shown i
 2. An HTTPS remote plus a credential helper that reads `GIT_PUSH_TOKEN` from the environment:
 
 ```bash
+# Only needed for a manual `git push --dry-run` in your shell; the factory loads .env itself.
 set -a; . ./.env; set +a
 git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$GIT_PUSH_TOKEN"; }; f'
 ```
@@ -52,7 +55,7 @@ uv run autominds run --repo URL --problem problem.md [--standards std.md]... [--
 uv run autominds run --empty --problem problem.md        # greenfield
 ```
 
-`run` exits 0 when the run is done, 1 on any other end state, 2 on bad arguments, 3 when another AutoMinds process holds the lock, 4 when the run is paused.
+`run` exits 0 when the run is done, 1 on any other end state, 2 on bad arguments, 3 when another AutoMinds process holds the lock, 4 when the run is paused, 130 when interrupted with Ctrl-C (the run is paused). `resume` exits 2 for an unknown run id.
 
 Other commands:
 
@@ -73,7 +76,7 @@ Other commands:
 All in `config/` (override the directory with `AUTOMINDS_CONFIG`).
 
 - `models.yaml`: `competition_mode: true` refuses any model with `open_weight: false`; `providers` (base URL and API-key env var); `models` (id, family, prices per 1M tokens); `roles` (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each a ladder of model keys tried in order, escalating on failure. `autominds probe` writes `models.suggested.yaml`; copy the `roles:` you accept into `models.yaml`. Suggestions are also at `GET /api/probe/suggested`.
-- `factory.yaml`: port, `hands` (`opencode` or the mini-swe-agent fallback), `push`, command deny-list, `intake_adapters`, `limits` (fix attempts, review rounds, timeouts, plan size, token budget), and `clock`.
+- `factory.yaml`: port, `hands` (`opencode` or `miniswe`), `push`, command deny-list, `intake_adapters`, `limits` (fix attempts, review rounds, timeouts, plan size, token budget), and `clock`.
   - `clock`: `date`, `checkpoint_at`, `freeze_at`, `tz`, `wind_down_min`, `final_min`. Phases apply only on `clock.date`: normal, then wind_down (freeze minus 30 min: no new tasks), then final (freeze minus 10 min: park in-flight work, final QA, report, push), then frozen. A run started with `--freeze/--checkpoint` uses those times instead, anchored to the run's start (first occurrence of HH:MM at or after it), which is how to rehearse on any day.
   - `intake_adapters`: a list of `{type: poll_url, url: ...}` or `{type: watch_file, path: ...}` that feed change requests into the running run.
 - `status.yaml`: `enabled`, `url`, `method`, `interval_s`, `headers`, `body_format`, `fields` (Jinja templates over `m.*` run metrics). Ships disabled; set `enabled: true` and `url` on the day and test with `autominds status test RUN_ID`.

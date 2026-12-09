@@ -6,9 +6,9 @@ Run every command from the repo root. `autominds` below means `uv run autominds`
 
 - [ ] `uv sync`, then `cd portal && npm ci && npm run build` (without the build the portal shows "not built").
 - [ ] `.env` exists with `OPENROUTER_API_KEY` and `OPENCODE_API_KEY` set (a variable already exported in the shell wins over `.env`).
-- [ ] `autominds models test KEY` succeeds for every model key in `config/models.yaml` (prints latency and tokens).
+- [ ] `autominds models test KEY` succeeds for every **open-weight** model key in `config/models.yaml` (prints latency and tokens). A model with `open_weight: false` is refused by design in competition mode (exit 1), so do not test it.
 - [ ] `config/factory.yaml` `clock.date` is `"2026-12-12"`, `tz` is `Asia/Kolkata`, `checkpoint_at` 13:30, `freeze_at` 15:30 (or whatever the organizers announce).
-- [ ] `status.yaml` is pointed at the organizers' URL and `autominds status test RUN_ID` returns a 2xx (needs an existing run id; the dry-run or a bench run works).
+- [ ] `status.yaml` is pointed at the organizers' URL and `autominds status test RUN_ID` succeeds (HTTP < 400). It needs an existing run id: start `autominds start`, then read the id from the portal's Runs page or `curl -s localhost:8100/api/runs` (newest first, field `id`). `status test` does not take the lock, so it can run while the server is up.
 - [ ] Push works: in a clone of the fork, `git push --dry-run` succeeds (SSH remote, or `GIT_PUSH_TOKEN` plus the credential helper from the README; never a token in the URL).
 - [ ] Java targets: the machine can download Maven. If `wget` fails TLS, either fix its CA config or pre-warm once with the wget-to-curl shim and `./mvnw -v` (see `bench/README.md`, "mvnw download and wget/TLS"). Hands share `~/.m2`, `~/.gradle` and `~/.cache/pip` while HOME stays isolated.
 - [ ] First OpenCode run needs network (`npx -y opencode-ai@1.19.6` downloads once; cache in `data/npm-cache`).
@@ -31,14 +31,14 @@ Collect: the endpoints (model provider URLs, status endpoint), the status payloa
 
 1. `config/models.yaml`: add the providers and models the organizers give; set `competition_mode: true` (it refuses `open_weight: false` models).
 2. `config/status.yaml`: set `enabled: true`, `url`, and the `fields` to match the format. Test: `autominds status test RUN_ID`.
-3. `autominds probe` (about 10 minutes). Review `config/models.suggested.yaml`, copy the `roles:` you accept into `config/models.yaml`. (Also visible at `GET /api/probe/suggested`.)
+3. `autominds probe` (expected about 10 minutes for 5 models; not yet measured live). Review `config/models.suggested.yaml`, copy the `roles:` you accept into `config/models.yaml`. (Also visible at `GET /api/probe/suggested`.)
 4. Clock: confirm the `clock` block in `factory.yaml`. If the organizers give a URL or file for change requests, add to `intake_adapters`:
    ```yaml
    intake_adapters:
      - {type: poll_url, url: "https://..."}
      - {type: watch_file, path: "/path/to/change_request.txt"}
    ```
-5. Dry run on `py-todo-api` (10 minutes) with Saturday's models: `autominds bench --problems 'bench/problems/py-todo-api'` (needs no other AutoMinds process; it takes the lock). Its run is also a run id you can use for `status test`.
+5. Dry run on `py-todo-api` (10 minutes) with Saturday's models: `autominds bench --problems 'bench/problems/py-todo-api'` (needs no other AutoMinds process; it takes the lock). Bench prints no run id; to get one for `status test`, use the portal Runs page or `GET /api/runs` while a server is up.
 
 ### 10:30 Start
 
@@ -58,7 +58,7 @@ Check that the checkpoint event appears on the run's event feed and that the rem
 
 ### 15:00 Wind-down
 
-Check that the wind-down event appeared. No new tasks start; in-flight work gets one last gate attempt.
+Check that the wind-down event appeared. No new tasks start; in-flight work gets one last attempt with no escalation, and the task is blocked after that attempt.
 
 ### 15:20 Final phase (automatic)
 
@@ -75,6 +75,7 @@ Freeze. Confirm the final push on the remote; do not touch the run afterward.
 | A model is down or slow | `autominds models test KEY`. Run `autominds probe --keys a,b` and apply the reordered ladder from `models.suggested.yaml` to `models.yaml`; the gateway also falls back down the ladder itself. Restart after editing config; a manual restart that resumes runs is recorded as an intervention. |
 | Push is failing | Check the token and remote: `git push --dry-run` in `runs/<run_id>/repo`; confirm `GIT_PUSH_TOKEN` is exported where `autominds start` was launched and the credential helper is set; or switch to an SSH remote. |
 | Run failed or paused | `autominds resume RUN_ID` (exit 4 from `run` means paused). If a server is already up (lock held), use the portal's resume button instead. Resuming is counted as a human intervention. |
+| `autominds start` loops with "watchdog: server exited with 3; restart ..." | Another AutoMinds process holds the lock, so each child exits 3 and the watchdog retries (up to 20 consecutive restarts). Check for a stray process first: `pgrep -af autominds`, stop it, then start again. |
 | Exit code 3 / "lock held" | Another AutoMinds process owns `data/autominds.lock`. Use its portal, or stop it first. |
 | Portal shows `{"name": "AutoMinds", "portal": "not built"}` | `cd portal && npm ci && npm run build`, then restart. |
 | `status test` prints HTTP 4xx/5xx or no code | Check `url`, `headers`, `method`, `body_format`, and the printed payload against the organizers' format. |

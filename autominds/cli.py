@@ -1,0 +1,188 @@
+"""`autominds` command line: serve, start (watchdog), run, resume, models test, status test."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import typer
+import uvicorn
+
+from autominds.app import config_dir, create_app, load_dotenv
+from autominds.config import AppConfig, load_config
+from autominds.db import DB
+from autominds.events import EventBus
+from autominds.gateway.core import Gateway, GatewayError
+from autominds.status_reporter import StatusReporter
+from autominds.watchdog import Watchdog
+
+app = typer.Typer(add_completion=False, no_args_is_help=True)
+models_app = typer.Typer(no_args_is_help=True)
+status_app = typer.Typer(no_args_is_help=True)
+app.add_typer(models_app, name="models")
+app.add_typer(status_app, name="status")
+
+SHOWN = ("station.", "task.status", "gate.result", "review.verdict", "git.merge", "run.")
+TERMINAL = ("done", "failed", "aborted")
+
+
+def _load(port: int | None = None) -> AppConfig:
+    load_dotenv()
+    cfg = load_config(config_dir())
+    if port is not None:
+        cfg.factory.port = port
+    return cfg
+
+
+def _open_db(cfg: AppConfig) -> tuple[DB, EventBus]:
+    cfg.factory.data_dir.mkdir(parents=True, exist_ok=True)
+    db = DB(cfg.factory.data_dir / "autominds.db")
+    db.migrate()
+    return db, EventBus(db, cfg.factory.runs_dir)
+
+
+def _start_server(cfg: AppConfig):
+    fastapi_app = create_app(cfg)
+    server = uvicorn.Server(uvicorn.Config(fastapi_app, host="127.0.0.1", port=cfg.factory.port,
+                                           log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    deadline = time.monotonic() + 15
+    while not server.started:
+        if time.monotonic() > deadline:
+            typer.echo("server did not start within 15s", err=True)
+            raise typer.Exit(1)
+        time.sleep(0.05)
+    return fastapi_app, server
+
+
+def _follow(fastapi_app, run_id: str) -> int:
+    orch, db = fastapi_app.state.orchestrator, fastapi_app.state.db
+    last = 0
+
+    def drain() -> None:
+        nonlocal last
+        for ev in db.query("SELECT id, ts, type, summary FROM events WHERE run_id=? AND id>? "
+                           "ORDER BY id", (run_id, last)):
+            last = ev["id"]
+            if ev["type"].startswith(SHOWN):
+                ts = datetime.fromisoformat(ev["ts"]).astimezone().strftime("%H:%M:%S")
+                typer.echo(f"{ts} {ev['type']} {ev['summary']}")
+
+    try:
+        while True:
+            status = db.one("SELECT status FROM runs WHERE id=?", (run_id,))["status"]
+            drain()
+            if status in TERMINAL:
+                return 0 if status == "done" else 1
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        orch.pause(run_id)
+        orch.wait(run_id, 30)
+        drain()
+        return 130
+
+
+@app.command()
+def serve(port: int = typer.Option(None, "--port", help="Bind port (default from config)")):
+    """Run the AutoMinds server (gateway, API, portal)."""
+    cfg = _load(port)
+    uvicorn.run(create_app(cfg), host="0.0.0.0", port=cfg.factory.port)
+
+
+@app.command()
+def start(port: int = typer.Option(None, "--port")):
+    """Run the server under the watchdog, restarting it if it dies."""
+    cmd = [sys.executable, "-m", "autominds.cli", "serve"]
+    if port is not None:
+        cmd += ["--port", str(port)]
+    raise typer.Exit(Watchdog(cmd).run())
+
+
+@app.command()
+def run(
+    repo: str = typer.Option(None, "--repo", help="Repository URL"),
+    empty: bool = typer.Option(False, "--empty", help="Start from an empty repository"),
+    problem: Path = typer.Option(..., "--problem", help="Problem statement file"),  # noqa: B008
+    standards: list[Path] = typer.Option([], "--standards", help="Standards document (repeatable)"),  # noqa: B008
+    branch: str = typer.Option("main", "--branch"),
+    freeze: str = typer.Option(None, "--freeze", help="HH:MM"),
+    checkpoint: str = typer.Option(None, "--checkpoint", help="HH:MM"),
+    port: int = typer.Option(None, "--port"),
+):
+    """Create and run a run in-process, printing progress."""
+    if bool(repo) == empty:
+        typer.echo("give exactly one of --repo or --empty", err=True)
+        raise typer.Exit(2)
+    cfg = _load(port)
+    fastapi_app, server = _start_server(cfg)
+    orch = fastapi_app.state.orchestrator
+    try:
+        run_id = orch.create_run(problem.read_text(encoding="utf-8"), None if empty else repo,
+                                 branch, list(standards), freeze, checkpoint)
+    except ValueError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"run {run_id}")
+    orch.start(run_id)
+    code = _follow(fastapi_app, run_id)
+    server.should_exit = True
+    raise typer.Exit(code)
+
+
+@app.command()
+def resume(run_id: str, port: int = typer.Option(None, "--port")):
+    """Resume a failed or paused run and follow it."""
+    cfg = _load(port)
+    fastapi_app, server = _start_server(cfg)
+    orch, db = fastapi_app.state.orchestrator, fastapi_app.state.db
+    row = db.one("SELECT status FROM runs WHERE id=?", (run_id,))
+    if row is None:
+        typer.echo(f"unknown run {run_id}", err=True)
+        raise typer.Exit(2)
+    if row["status"] != "running":  # startup recovery may already have resumed it
+        try:
+            orch.resume(run_id)
+        except Exception as e:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from e
+    code = _follow(fastapi_app, run_id)
+    server.should_exit = True
+    raise typer.Exit(code)
+
+
+@models_app.command("test")
+def models_test(key: str):
+    """One tiny chat through the gateway; prints latency and tokens."""
+    cfg = _load()
+    db, bus = _open_db(cfg)
+    gw = Gateway(cfg.models, db, bus)
+    try:
+        gw.chat("cli-test", "probe", None, {"model": key, "max_tokens": 8,
+                                            "messages": [{"role": "user", "content": "Reply with: ok"}]})
+    except GatewayError as e:
+        typer.echo(f"model={key} error: {e}", err=True)
+        raise typer.Exit(1) from e
+    row = db.one("SELECT latency_ms, prompt_tokens, completion_tokens FROM llm_calls "
+                 "WHERE run_id='cli-test' ORDER BY id DESC LIMIT 1")
+    typer.echo(f"model={key} latency_ms={row['latency_ms']} "
+               f"tokens={row['prompt_tokens']}/{row['completion_tokens']}")
+
+
+@status_app.command("test")
+def status_test(run_id: str):
+    """Post the status payload once and print it with the HTTP status."""
+    cfg = _load()
+    db, bus = _open_db(cfg)
+    rep = StatusReporter(cfg.status, db, bus, run_id)
+    typer.echo(json.dumps(rep.build_payload(), indent=2))
+    code = rep.post_once()
+    typer.echo(f"HTTP {code}")
+    if code is None or code >= 400:
+        raise typer.Exit(1)
+
+
+if __name__ == "__main__":
+    app()

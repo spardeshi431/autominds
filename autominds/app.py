@@ -1,6 +1,7 @@
 """App assembly: gateway at /g, API at /api, portal static files at /."""
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -39,6 +40,23 @@ def load_dotenv(path: Path = Path(".env")) -> None:
             os.environ.setdefault(key, value)
 
 
+def acquire_instance_lock(data_dir: Path):
+    """Exclusive, process-lifetime lock on data_dir/autominds.lock; its fd, or None if already held."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(data_dir / "autominds.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd  # a raw fd: held until the process exits (os.close releases it)
+
+
+def lock_held_message(data_dir: Path) -> str:
+    return (f"another AutoMinds process is using {data_dir} \u2014 "
+            "use the portal or POST /api/runs")
+
+
 def config_dir() -> Path:
     return Path(os.environ.get("AUTOMINDS_CONFIG", "config"))
 
@@ -73,7 +91,7 @@ def recover_and_resume(orch: Orchestrator) -> list[str]:
     return resumed
 
 
-def create_app(cfg: AppConfig | None = None) -> FastAPI:
+def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None) -> FastAPI:
     if cfg is None:
         load_dotenv()
         cfg = load_config(config_dir())
@@ -86,14 +104,22 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     orch = Orchestrator(cfg, db, bus, gateway, make_hands(cfg.factory.hands, bus, cfg),
                         gateway_url=f"http://127.0.0.1:{cfg.factory.port}")
 
+    if recover and lock is None:
+        lock = acquire_instance_lock(cfg.factory.data_dir)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        recover_and_resume(orch)
+        if recover and lock is not None:
+            recover_and_resume(orch)
+        elif recover:
+            log.warning("another AutoMinds process holds the lock on %s; skipping run recovery",
+                        cfg.factory.data_dir)
         yield
 
     app = FastAPI(title="AutoMinds", lifespan=lifespan)
     app.state.cfg, app.state.db, app.state.bus = cfg, db, bus
     app.state.gateway, app.state.orchestrator = gateway, orch
+    app.state.lock = lock
     app.include_router(gateway_router)
     try:
         from autominds.api import api_router

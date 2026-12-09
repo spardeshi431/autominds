@@ -1,4 +1,7 @@
+import signal
 import sys
+import threading
+import time
 
 from autominds.watchdog import Watchdog
 
@@ -31,3 +34,39 @@ def test_watchdog_gives_up(tmp_path):
     code = Watchdog(cmd, max_restarts=2, sleep=lambda s: None).run()
     assert code != 0
     assert len(log.read_text().split()) == 3
+
+
+def test_stop_during_backoff_prevents_relaunch(tmp_path):
+    cmd, log = _child(tmp_path, 999)
+    holder = {}
+    wd = Watchdog(cmd, sleep=lambda s: holder["wd"].stop())
+    holder["wd"] = wd
+    assert wd.run() != 0
+    assert len(log.read_text().split()) == 1
+
+
+def test_sigterm_ignoring_child_is_killed_after_grace(tmp_path):
+    ready = tmp_path / "ready"
+    script = tmp_path / "stubborn.py"
+    script.write_text("import signal, time, pathlib, sys\n"
+                      "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                      f"pathlib.Path({str(ready)!r}).write_text('x')\n"
+                      "time.sleep(60)\n")
+    wd = Watchdog([sys.executable, str(script)], grace_s=0.5, sleep=lambda s: None)
+    result = []
+    t = threading.Thread(target=lambda: result.append(wd.run()))
+    t.start()
+    deadline = time.monotonic() + 10
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    wd.stop()
+    t.join(10)
+    assert not t.is_alive() and result == [-signal.SIGKILL]
+
+
+def test_stable_runs_reset_the_restart_budget(tmp_path):
+    cmd, log = _child(tmp_path, 5)
+    ticks = iter(range(0, 10**6, 1000))  # every launch "ran" 1000s
+    wd = Watchdog(cmd, max_restarts=2, stable_s=300, clock=lambda: next(ticks), sleep=lambda s: None)
+    assert wd.run() == 0
+    assert log.read_text().split() == ["-", "1", "2", "3", "4", "5"]

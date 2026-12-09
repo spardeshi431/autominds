@@ -11,7 +11,13 @@ from pathlib import Path
 import typer
 import uvicorn
 
-from autominds.app import config_dir, create_app, load_dotenv
+from autominds.app import (
+    acquire_instance_lock,
+    config_dir,
+    create_app,
+    load_dotenv,
+    lock_held_message,
+)
 from autominds.config import AppConfig, load_config
 from autominds.db import DB
 from autominds.events import EventBus
@@ -27,6 +33,7 @@ app.add_typer(status_app, name="status")
 
 SHOWN = ("station.", "task.status", "gate.result", "review.verdict", "git.merge", "run.")
 TERMINAL = ("done", "failed", "aborted")
+EXIT_LOCKED, EXIT_PAUSED = 3, 4
 
 
 def _load(port: int | None = None) -> AppConfig:
@@ -44,8 +51,16 @@ def _open_db(cfg: AppConfig) -> tuple[DB, EventBus]:
     return db, EventBus(db, cfg.factory.runs_dir)
 
 
-def _start_server(cfg: AppConfig):
-    fastapi_app = create_app(cfg)
+def _lock_or_exit(cfg: AppConfig):
+    lock = acquire_instance_lock(cfg.factory.data_dir)
+    if lock is None:
+        typer.echo(lock_held_message(cfg.factory.data_dir), err=True)
+        raise typer.Exit(EXIT_LOCKED)
+    return lock
+
+
+def _start_server(cfg: AppConfig, lock):
+    fastapi_app = create_app(cfg, recover=False, lock=lock)
     server = uvicorn.Server(uvicorn.Config(fastapi_app, host="127.0.0.1", port=cfg.factory.port,
                                            log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
@@ -75,6 +90,10 @@ def _follow(fastapi_app, run_id: str) -> int:
         while True:
             status = db.one("SELECT status FROM runs WHERE id=?", (run_id,))["status"]
             drain()
+            if status == "paused":
+                drain()
+                typer.echo(f"run {run_id} paused \u2014 continue with: autominds resume {run_id}")
+                return EXIT_PAUSED
             if status in TERMINAL:
                 return 0 if status == "done" else 1
             time.sleep(0.5)
@@ -86,16 +105,19 @@ def _follow(fastapi_app, run_id: str) -> int:
 
 
 @app.command()
-def serve(port: int = typer.Option(None, "--port", help="Bind port (default from config)")):
+def serve(port: int = typer.Option(None, "--port", help="Bind port (default from config)"),
+          host: str = typer.Option("127.0.0.1", "--host", help="Bind address; 0.0.0.0 exposes the gateway to the LAN")):
     """Run the AutoMinds server (gateway, API, portal)."""
     cfg = _load(port)
-    uvicorn.run(create_app(cfg), host="0.0.0.0", port=cfg.factory.port)
+    lock = _lock_or_exit(cfg)
+    uvicorn.run(create_app(cfg, lock=lock), host=host, port=cfg.factory.port)
 
 
 @app.command()
-def start(port: int = typer.Option(None, "--port")):
+def start(port: int = typer.Option(None, "--port"),
+          host: str = typer.Option("127.0.0.1", "--host")):
     """Run the server under the watchdog, restarting it if it dies."""
-    cmd = [sys.executable, "-m", "autominds.cli", "serve"]
+    cmd = [sys.executable, "-m", "autominds.cli", "serve", "--host", host]
     if port is not None:
         cmd += ["--port", str(port)]
     raise typer.Exit(Watchdog(cmd).run())
@@ -117,7 +139,8 @@ def run(
         typer.echo("give exactly one of --repo or --empty", err=True)
         raise typer.Exit(2)
     cfg = _load(port)
-    fastapi_app, server = _start_server(cfg)
+    lock = _lock_or_exit(cfg)
+    fastapi_app, server = _start_server(cfg, lock)
     orch = fastapi_app.state.orchestrator
     try:
         run_id = orch.create_run(problem.read_text(encoding="utf-8"), None if empty else repo,
@@ -136,18 +159,19 @@ def run(
 def resume(run_id: str, port: int = typer.Option(None, "--port")):
     """Resume a failed or paused run and follow it."""
     cfg = _load(port)
-    fastapi_app, server = _start_server(cfg)
+    lock = _lock_or_exit(cfg)
+    fastapi_app, server = _start_server(cfg, lock)
     orch, db = fastapi_app.state.orchestrator, fastapi_app.state.db
     row = db.one("SELECT status FROM runs WHERE id=?", (run_id,))
     if row is None:
         typer.echo(f"unknown run {run_id}", err=True)
         raise typer.Exit(2)
-    if row["status"] != "running":  # startup recovery may already have resumed it
-        try:
-            orch.resume(run_id)
-        except Exception as e:
-            typer.echo(str(e), err=True)
-            raise typer.Exit(2) from e
+    orch.recover_stale()  # safe under the lock: a leftover `running` row has no live owner
+    try:
+        orch.resume(run_id)
+    except Exception as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from e
     code = _follow(fastapi_app, run_id)
     server.should_exit = True
     raise typer.Exit(code)

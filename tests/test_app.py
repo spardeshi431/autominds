@@ -90,3 +90,73 @@ def test_dotenv_does_not_override(tmp_path, monkeypatch):
     assert os.environ["AM_KEEP"] == "shell"
     assert os.environ["AM_NEW"] == "quoted value" and os.environ["AM_EXP"] == "1"
     monkeypatch.delenv("AM_NEW"); monkeypatch.delenv("AM_EXP")
+
+
+def test_instance_lock_is_exclusive_and_released(tmp_path):
+    from autominds.app import acquire_instance_lock
+    first = acquire_instance_lock(tmp_path)
+    assert first is not None
+    assert acquire_instance_lock(tmp_path) is None
+    os.close(first)
+    again = acquire_instance_lock(tmp_path)
+    assert again is not None
+    os.close(again)
+
+
+def test_instance_lock_excludes_other_process(tmp_path):
+    import subprocess
+    import sys
+
+    from autominds.app import acquire_instance_lock
+    first = acquire_instance_lock(tmp_path)
+    code = ("import sys; from pathlib import Path; from autominds.app import acquire_instance_lock;"
+            "sys.exit(0 if acquire_instance_lock(Path(sys.argv[1])) is None else 1)")
+    assert subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=False).returncode == 0
+    os.close(first)
+
+
+def test_lifespan_without_lock_does_not_recover(tmp_cfg, monkeypatch):
+    from autominds.app import acquire_instance_lock
+    held = acquire_instance_lock(tmp_cfg.factory.data_dir)
+    calls = []
+    monkeypatch.setattr(Orchestrator, "recover_stale", lambda self: calls.append("recover") or [])
+    monkeypatch.setattr(Orchestrator, "resume", lambda self, rid: calls.append("resume"))
+    app = create_app(tmp_cfg)
+    assert app.state.lock is None
+    with TestClient(app) as c:
+        assert c.get("/g/r/-/-/v1/models").status_code == 200
+    assert calls == []
+    os.close(held)
+
+
+@pytest.fixture
+def cli_env(tmp_path, monkeypatch):
+    import shutil
+    conf = tmp_path / "conf"
+    shutil.copytree(REPO_ROOT / "config", conf)
+    f = conf / "factory.yaml"
+    f.write_text(f.read_text().replace("data_dir: data", f"data_dir: {tmp_path / 'data'}", 1)
+                 .replace("runs_dir: runs", f"runs_dir: {tmp_path / 'runs'}", 1))
+    monkeypatch.setenv("AUTOMINDS_CONFIG", str(conf))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path / "data"
+
+
+def test_cli_run_with_lock_held_exits_3(cli_env, tmp_path):
+    from typer.testing import CliRunner
+
+    from autominds.app import acquire_instance_lock
+    from autominds.cli import app as cli
+    held = acquire_instance_lock(cli_env)
+    (tmp_path / "p.md").write_text("problem")
+    res = CliRunner().invoke(cli, ["run", "--empty", "--problem", str(tmp_path / "p.md")])
+    os.close(held)
+    assert res.exit_code == 3
+    assert "another AutoMinds process" in res.output
+
+
+def test_follow_treats_paused_as_terminal(tmp_cfg):
+    from autominds.cli import _follow
+    app = create_app(tmp_cfg, recover=False)
+    app.state.db.insert("runs", id="r-p", created_at="2026-12-12T00:00:00", status="paused")
+    assert _follow(app, "r-p") == 4

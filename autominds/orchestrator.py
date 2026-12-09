@@ -280,14 +280,17 @@ class Orchestrator:
         context_md = ctx.read_artifact("context.md")[:CONTEXT_CHARS]
         spec = self._station(ctx, "analyst", lambda: self._analyse(ctx, row["problem"], context_md),
                              load=lambda: Spec.model_validate_json(ctx.read_artifact("spec.json")))
+        self._finish_applying(ctx, spec_version=1)  # the analyst station is recorded done
         planned: dict[str, Spec] = {}
 
         def plan_fn() -> Plan:
-            planned["spec"] = self._apply_to_spec(ctx, spec)
+            planned["spec"] = self._update_specs(ctx, spec)
             return self._plan(ctx, planned["spec"], context_md, scout)
 
         plan = self._station(ctx, "planner", plan_fn,
                              load=lambda: Plan.model_validate_json(ctx.read_artifact("plan.json")))
+        if "spec" in planned:  # the planner ran here, on a spec holding these requests
+            self._finish_applying(ctx, above=1)
         spec = planned.get("spec", spec)
         st = _RunState(target=target, scout=scout, standards=standards, spec=spec, plan=plan,
                        context_md=context_md, before=self._before(ctx, target, scout.baseline))
@@ -304,14 +307,28 @@ class Orchestrator:
 
     # ---------------------------------------------------------------- change requests
 
+    def _crs(self, ctx: RunContext, *statuses: str) -> list[dict]:
+        marks = ",".join("?" for _ in statuses)
+        return ctx.db.query(f"SELECT * FROM change_requests WHERE run_id=? AND status IN ({marks}) "
+                            "ORDER BY id", (ctx.run_id, *statuses))
+
     def _analyse(self, ctx: RunContext, problem: str, context_md: str) -> Spec:
-        """Analyst station body: change requests received so far are part of the problem."""
-        crs = pending_change_requests(ctx.db, ctx.run_id)
-        text = problem + "".join(f"\n\n## Change request\n{c['text']}" for c in crs)
-        spec = run_analyst(ctx, text, context_md)
+        """Analyst station body: change requests received so far are part of the problem. They
+        stay `applying` until the station is recorded done, so a crash re-folds them in."""
+        crs = self._crs(ctx, "pending", "applying")
         for c in crs:
-            self._cr_applied(ctx, c["id"], spec.version, None)
-        return spec
+            ctx.db.update("change_requests", {"id": c["id"]}, status="applying", spec_version=1)
+        text = problem + "".join(f"\n\n## Change request\n{c['text']}" for c in crs)
+        return run_analyst(ctx, text, context_md)
+
+    def _finish_applying(self, ctx: RunContext, spec_version: int | None = None,
+                         plan_version: int | None = None, above: int = 0) -> None:
+        """Mark `applying` requests applied (those with spec_version > `above`, or == given)."""
+        for c in self._crs(ctx, "applying"):
+            v = c["spec_version"] or 1
+            if (spec_version is not None and v == spec_version) or (
+                    spec_version is None and v > above):
+                self._cr_applied(ctx, c["id"], v, plan_version)
 
     def _cr_applied(self, ctx: RunContext, cr_id: int, spec_version: int,
                     plan_version: int | None) -> None:
@@ -326,48 +343,49 @@ class Orchestrator:
                       f"change request {cr_id} could not be applied: {exc}",
                       cr_id=cr_id, error=f"{type(exc).__name__}: {exc}")
 
-    def _specs_for(self, ctx: RunContext, spec: Spec) -> tuple[Spec, list[tuple[int, Spec]]]:
-        """update_spec once per pending change request, in id order. A failing one is marked
-        failed and skipped. Returns the final spec and the (cr_id, spec_after) of the successes."""
-        done: list[tuple[int, Spec]] = []
-        for cr in pending_change_requests(ctx.db, ctx.run_id):
+    def _update_specs(self, ctx: RunContext, spec: Spec) -> Spec:
+        """update_spec once per `pending` request, in id order, marking each `applying` with its
+        spec version. A failing one is marked failed and skipped. `applying` ones are already in
+        the loaded spec."""
+        for cr in self._crs(ctx, "pending"):
             try:
                 spec = update_spec(ctx, spec, cr["text"])
             except Exception as exc:  # noqa: BLE001 - a bad change request never kills the run
                 self._cr_failed(ctx, cr["id"], exc)
                 continue
-            done.append((cr["id"], spec))
-        return spec, done
-
-    def _apply_to_spec(self, ctx: RunContext, spec: Spec) -> Spec:
-        """Before planning: the spec is updated, the planner then runs on it."""
-        spec, done = self._specs_for(ctx, spec)
-        for cr_id, after in done:
-            self._cr_applied(ctx, cr_id, after.version, None)
+            ctx.db.update("change_requests", {"id": cr["id"]}, status="applying",
+                          spec_version=spec.version)
         return spec
 
     def _apply_change_requests(self, ctx: RunContext, st: _RunState) -> bool:
         """At a safe point of the task loop: update_spec per pending change request, then one
-        replan. True when something was applied."""
-        if not pending_change_requests(ctx.db, ctx.run_id):
+        replan covering every `applying` one. True when something was applied."""
+        if not self._crs(ctx, "pending", "applying"):
             return False
-        old_spec = st.spec
-        new_spec, done = self._specs_for(ctx, old_spec)
-        if not done:
+        loaded = st.spec
+        new_spec = self._update_specs(ctx, loaded)
+        applying = self._crs(ctx, "applying")
+        if not applying:
             return False
+        first = min(c["spec_version"] for c in applying)
+        old_spec = loaded
+        try:
+            old_spec = Spec.model_validate_json(ctx.read_artifact(f"spec_v{first - 1}.json"))
+        except (FileNotFoundError, ValueError):
+            pass
         merged = {i for i, r in self._task_rows(ctx).items() if r["status"] == "merged"}
         try:
             plan = replan(ctx, old_spec, new_spec, st.plan, merged,
                           greenfield=st.scout.greenfield, repo_map=st.scout.repo_map)
         except Exception as exc:  # noqa: BLE001 - continue on the old spec and plan
             write_spec(ctx, old_spec)  # spec.json must keep matching plan.json
+            st.spec = old_spec
             ctx.agent("planner", "idle")
-            for cr_id, _ in done:
-                self._cr_failed(ctx, cr_id, exc)
+            for c in applying:
+                self._cr_failed(ctx, c["id"], exc)
             return False
         st.spec, st.plan = new_spec, plan
-        for cr_id, after in done:
-            self._cr_applied(ctx, cr_id, after.version, plan.version)
+        self._finish_applying(ctx, plan_version=plan.version, above=0)
         return True
 
     def _scout(self, ctx: RunContext, repo_url: str | None, target: str) -> ScoutResult:

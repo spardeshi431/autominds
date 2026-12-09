@@ -14,6 +14,9 @@ from autominds.intake import (
     pending_change_requests,
     submit_change_request,
 )
+from autominds import orchestrator as orch_mod
+from autominds.artifacts import Ambiguity
+from tests.fakes_hands import SimulatedCrash
 from tests.orch_helpers import APPROVE, MUL, SUB, _events, _plan, _spec, _task, _tasks
 
 JOIN_S = 10
@@ -218,18 +221,131 @@ def test_cr_before_analyst_is_folded_into_problem(orch_env):
     assert not _events(env, rid, "replan")
 
 
-def test_intake_adapter_runs_with_the_run(orch_env, tmp_path):
+def test_adapter_text_folds_in_and_is_not_reingested(orch_env, tmp_path):
     env = orch_env
     path = tmp_path / "cr.txt"
     path.write_text("from adapter")
-    env.cfg.factory.intake_adapters = [{"type": "watch_file", "path": str(path)}]
-    rid = env.create(_plan(_task(1)))
+    plan = _plan(_task(1))
+    rid = env.create(plan)
+    adapters = [{"type": "watch_file", "path": str(path)}]
+    from autominds.intake import build_adapters
+    IntakeRunner(build_adapters(adapters), env.db, env.bus, rid).poll_once()
+    env.cfg.factory.intake_adapters = adapters  # the run's own runner re-reads the same file
     env.hands.script.update({(1, 0): MUL})
-    env.llm.script["analyst"] += [_spec(_plan(_task(1)))]
-    # the adapter's first poll races the run; whichever stage sees it, it ends up handled
     env.orch.start(rid)
     assert env.orch.wait(rid, timeout_s=120) == "done"
-    crs = env.db.query("SELECT source FROM change_requests WHERE run_id=?", (rid,))
-    assert [c["source"] for c in crs] == ["adapter"]
+    crs = env.db.query("SELECT source, status FROM change_requests WHERE run_id=?", (rid,))
+    assert [(c["source"], c["status"]) for c in crs] == [("adapter", "applied")]
+    prompt = next(c for c in env.llm.calls if c["agent"] == "analyst")["messages"][0]["content"]
+    assert "## Change request\nfrom adapter" in prompt
     assert env.db.one("SELECT external_inputs FROM runs WHERE id=?", (rid,))["external_inputs"] == 1
-    assert env.orch.human.default_timeout_s == env.cfg.factory.limits.question_timeout_s
+
+
+def test_restarted_runner_skips_stored_text_of_any_status(db, bus, tmp_path):
+    rid = _run(db)
+    path = tmp_path / "cr.txt"
+    path.write_text("same text\n")
+    for status in ("pending", "failed"):
+        first = IntakeRunner([WatchFileAdapter(path)], db, bus, rid)
+        first.poll_once()
+        db.execute("UPDATE change_requests SET status=?", (status,))
+        again = IntakeRunner([WatchFileAdapter(path)], db, bus, rid)  # fresh adapter state
+        again.poll_once()
+        assert len(db.query("SELECT 1 FROM change_requests")) == 1
+        db.execute("DELETE FROM change_requests")
+        db.execute("UPDATE runs SET external_inputs=0")
+    first = IntakeRunner([WatchFileAdapter(path)], db, bus, rid)
+    first.poll_once()
+    IntakeRunner([WatchFileAdapter(path)], db, bus, rid).poll_once()
+    assert db.one("SELECT external_inputs AS n FROM runs")["n"] == 1
+
+
+def _crash_once(monkeypatch, name):
+    real, state = getattr(orch_mod, name), {"left": 1}
+
+    def wrapper(*a, **kw):
+        if state["left"]:
+            state["left"] -= 1
+            raise SimulatedCrash(f"crash in {name}")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(orch_mod, name, wrapper)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_crash_between_update_spec_and_replan_resumes_once(orch_env, monkeypatch):
+    env = orch_env
+    state = _submit_during(env, 1, "also add sub")
+    rid = env.create(_plan(_task(1), _task(2, deps=[1])))
+    state["rid"] = rid
+    env.llm.script["analyst"] += [_spec(_plan_v2())]
+    env.llm.script["planner"] += [_plan_v2()]
+    env.llm.script["reviewer"] += [APPROVE]
+    env.hands.script.update({(1, 0): MUL, (2, 0): NEG, (3, 0): SUB})
+    _crash_once(monkeypatch, "replan")
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "failed"
+    cr = env.db.one("SELECT status, spec_version FROM change_requests")
+    assert (cr["status"], cr["spec_version"]) == ("applying", 2)
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "done"
+    art = env.cfg.factory.runs_dir / rid / "artifacts"
+    assert json.loads((art / "spec.json").read_text())["version"] == 2
+    assert [c["status"] for c in env.db.query("SELECT status FROM change_requests")] == ["applied"]
+    assert len(_events(env, rid, "change_request.applied")) == 1
+    assert sum(1 for c in env.llm.calls if c["agent"] == "analyst") == 2  # analyst + one update
+    assert {t["status"] for t in _tasks(env, rid).values()} == {"merged"}
+    assert len(_tasks(env, rid)) == 3
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_crash_in_analyst_refolds_change_request(orch_env, monkeypatch):
+    env = orch_env
+    rid = env.create(_plan(_task(1)))
+    submit_change_request(env.db, env.bus, rid, "use postgres", "api")
+    env.hands.script.update({(1, 0): MUL})
+    _crash_once(monkeypatch, "run_analyst")
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "failed"
+    assert env.db.one("SELECT status, spec_version FROM change_requests") == {
+        "status": "applying", "spec_version": 1}
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "done"
+    prompt = next(c for c in env.llm.calls if c["agent"] == "analyst")["messages"][0]["content"]
+    assert "## Change request\nuse postgres" in prompt
+    assert env.db.one("SELECT status FROM change_requests")["status"] == "applied"
+
+
+def test_cr_during_last_task_is_applied_when_loop_drains(orch_env):
+    env = orch_env
+    state = _submit_during(env, 2, "also add sub")
+    rid = env.create(_plan(_task(1), _task(2, deps=[1])))
+    state["rid"] = rid
+    env.llm.script["analyst"] += [_spec(_plan_v2())]
+    env.llm.script["planner"] += [_plan_v2()]
+    env.llm.script["reviewer"] += [APPROVE]
+    env.hands.script.update({(1, 0): MUL, (2, 0): NEG, (3, 0): SUB})
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "done"
+    assert {t["status"] for t in _tasks(env, rid).values()} == {"merged"}
+    assert len(_tasks(env, rid)) == 3
+    merged3 = next(e["id"] for e in _events(env, rid, "task.status")
+                   if e["task_id"] == 3 and e["payload"]["status"] == "merged")
+    assert all(e["id"] > merged3 for e in _events(env, rid, "station.enter")
+               if e["payload"]["station"] in ("final_qa", "deploy", "report"))
+
+
+def test_blocking_ambiguity_times_out_in_real_run(orch_env):
+    env = orch_env
+    env.orch.human.default_timeout_s = 1
+    plan = _plan(_task(1))
+    spec = _spec(plan).model_copy(update={"ambiguities": [
+        Ambiguity(question="Which DB?", blocking=True, default="sqlite", options=["sqlite", "pg"])]})
+    rid = env.create(plan, spec=spec)
+    env.hands.script.update({(1, 0): MUL})
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=120) == "done"
+    q = env.db.one("SELECT * FROM human_questions WHERE run_id=?", (rid,))
+    assert q["status"] == "timed_out" and q["answer"] == "sqlite"
+    assert env.db.one("SELECT human_inputs FROM runs WHERE id=?", (rid,))["human_inputs"] == 0
+    assert _events(env, rid, "human.timeout")

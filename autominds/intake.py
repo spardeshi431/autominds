@@ -94,10 +94,16 @@ class IntakeRunner(threading.Thread):
             self.poll_once()
             self._stop_event.wait(self.interval_s)
 
+    def _stored(self) -> set[str]:
+        return {r["text"].strip() for r in self.db.query(
+            "SELECT text FROM change_requests WHERE run_id=?", (self.run_id,))}
+
     def poll_once(self) -> None:
         for n, adapter in enumerate(self.adapters):
             try:
                 for text in adapter.poll():
+                    if text.strip() in self._stored():  # re-read after a resume or restart
+                        continue
                     submit_change_request(self.db, self.bus, self.run_id, text, "adapter")
             except Exception as exc:  # noqa: BLE001 - one bad adapter must not stop intake
                 now = time.monotonic()

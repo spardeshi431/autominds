@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS human_questions(
 );
 CREATE TABLE IF NOT EXISTS change_requests(
     id INTEGER PRIMARY KEY, run_id TEXT, text TEXT, source TEXT, status TEXT,
-    received_at TEXT, applied_at TEXT
+    received_at TEXT, applied_at TEXT, spec_version INT
 );
 CREATE TABLE IF NOT EXISTS status_posts(
     id INTEGER PRIMARY KEY, run_id TEXT, ts TEXT, url TEXT, payload_json TEXT,
@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS probe_results(
     tokens INT, ts TEXT
 );
 """
+
+
+ADDED_COLUMNS = [("change_requests", "spec_version", "INT")]
 
 
 class DB:
@@ -112,6 +115,9 @@ class DB:
     def migrate(self) -> None:
         conn = self._conn()
         conn.executescript(SCHEMA)
+        for table, column, decl in ADDED_COLUMNS:  # columns added after a database was created
+            if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         conn.commit()
 
     def execute(self, sql: str, params: tuple | dict = ()) -> None:

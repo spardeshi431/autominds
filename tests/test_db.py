@@ -36,3 +36,22 @@ def test_db_usable_from_threads(db):
     for t in threads:
         t.join()
     assert db.one("SELECT COUNT(*) AS c FROM events")["c"] == 200
+
+
+def test_migrate_adds_spec_version_to_old_change_requests(tmp_path):
+    import sqlite3
+
+    from autominds.db import DB
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE change_requests(id INTEGER PRIMARY KEY, run_id TEXT, text TEXT, "
+                 "source TEXT, status TEXT, received_at TEXT, applied_at TEXT)")
+    conn.execute("INSERT INTO change_requests(run_id, text) VALUES ('r', 'kept')")
+    conn.commit()
+    conn.close()
+    d = DB(path)
+    d.migrate()
+    d.migrate()  # idempotent
+    row = d.one("SELECT text, spec_version FROM change_requests")
+    d.close()
+    assert row == {"text": "kept", "spec_version": None}

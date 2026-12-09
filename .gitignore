@@ -1,1 +1,11 @@
 .superpowers/
+runs/
+data/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+autominds/static/
+portal/node_modules/
+.env

@@ -1,0 +1,59 @@
+competition_mode: true
+
+providers:
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    usage_accounting: true
+  opencode_zen:
+    base_url: https://opencode.ai/zen/v1
+    api_key_env: OPENCODE_API_KEY
+
+# Prices are USD per 1M tokens (OpenRouter, 2026-12-09).
+models:
+  qwen3-coder:
+    provider: openrouter
+    model_id: qwen/qwen3-coder
+    open_weight: true
+    family: qwen
+    price_in_per_m: 0.30
+    price_out_per_m: 1.00
+  deepseek-v3.2:
+    provider: openrouter
+    model_id: deepseek/deepseek-v3.2
+    open_weight: true
+    family: deepseek
+    price_in_per_m: 0.28
+    price_out_per_m: 0.42
+  glm-4.7:
+    provider: openrouter
+    model_id: z-ai/glm-4.7
+    open_weight: true
+    family: glm
+    price_in_per_m: 0.40
+    price_out_per_m: 1.75
+  gpt-oss-120b:
+    provider: openrouter
+    model_id: openai/gpt-oss-120b
+    open_weight: true
+    family: gpt-oss
+    price_in_per_m: 0.09
+    price_out_per_m: 0.36
+  qwen3.5-flash:
+    provider: openrouter
+    model_id: qwen/qwen3.5-flash-02-23
+    open_weight: false
+    family: qwen
+    price_in_per_m: 0.07
+    price_out_per_m: 0.26
+
+roles:
+  scout: [gpt-oss-120b, deepseek-v3.2]
+  standards: [gpt-oss-120b, deepseek-v3.2]
+  analyst: [gpt-oss-120b, deepseek-v3.2]
+  planner: [deepseek-v3.2, glm-4.7]
+  developer: [qwen3-coder, deepseek-v3.2]
+  reviewer: [glm-4.7, deepseek-v3.2]
+  qa: [gpt-oss-120b, deepseek-v3.2]
+  reporter: [gpt-oss-120b, deepseek-v3.2]
+  probe: [gpt-oss-120b, deepseek-v3.2]

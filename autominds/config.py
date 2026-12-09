@@ -1,0 +1,148 @@
+"""Typed configuration loaded from config/*.yaml."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, model_validator
+
+
+class ModelNotAllowed(Exception):
+    """A closed-weight model was requested while competition_mode is on."""
+
+
+class UnknownModel(KeyError):
+    """The requested model key is not defined in models.yaml."""
+
+
+class ProviderCfg(BaseModel):
+    name: str
+    base_url: str
+    api_key_env: str | None = None
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+    usage_accounting: bool = False
+
+    def api_key(self) -> str | None:
+        if not self.api_key_env:
+            return None
+        return os.environ.get(self.api_key_env)
+
+
+class ModelCfg(BaseModel):
+    key: str
+    provider: str
+    model_id: str
+    open_weight: bool
+    family: str
+    price_in_per_m: float = 0.0
+    price_out_per_m: float = 0.0
+    context: int = 32768
+    json_mode: bool = True
+
+
+class ModelsConfig(BaseModel):
+    competition_mode: bool = True
+    providers: dict[str, ProviderCfg]
+    models: dict[str, ModelCfg]
+    roles: dict[str, list[str]] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_keys(cls, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            for section, field in (("providers", "name"), ("models", "key")):
+                items = data.get(section)
+                if isinstance(items, dict):
+                    data[section] = {
+                        k: ({field: k, **v} if isinstance(v, dict) else v)
+                        for k, v in items.items()
+                    }
+        return data
+
+    def _allowed(self, model: ModelCfg) -> bool:
+        return model.open_weight or not self.competition_mode
+
+    def resolve(self, model_key: str) -> tuple[ModelCfg, ProviderCfg]:
+        model = self.models.get(model_key)
+        if model is None:
+            raise UnknownModel(model_key)
+        if not self._allowed(model):
+            raise ModelNotAllowed(
+                f"{model_key} is not open-weight and competition_mode is on"
+            )
+        provider = self.providers.get(model.provider)
+        if provider is None:
+            raise UnknownModel(f"{model_key}: unknown provider {model.provider}")
+        return model, provider
+
+    def ladder(self, role: str) -> list[str]:
+        return [
+            key
+            for key in self.roles.get(role, [])
+            if key in self.models and self._allowed(self.models[key])
+        ]
+
+
+class Limits(BaseModel):
+    max_fix_attempts: int = 3
+    max_review_rounds: int = 2
+    question_timeout_s: int = 180
+    command_timeout_s: int = 900
+    hands_timeout_s: int = 1200
+    plan_min_tasks: int = 1
+    plan_max_tasks: int = 8
+    max_diff_lines: int = 3000
+    run_token_budget: int = 5_000_000
+
+
+class ClockCfg(BaseModel):
+    checkpoint_at: str = "13:30"
+    freeze_at: str = "15:30"
+    tz: str = "Asia/Kolkata"
+    wind_down_min: int = 30
+    final_min: int = 10
+
+
+class FactoryConfig(BaseModel):
+    data_dir: Path = Path("data")
+    runs_dir: Path = Path("runs")
+    port: int = 8100
+    hands: Literal["opencode", "miniswe"] = "opencode"
+    push: bool = True
+    deny_patterns: list[str]
+    intake_adapters: list[dict] = Field(default_factory=list)
+    limits: Limits = Field(default_factory=Limits)
+    clock: ClockCfg = Field(default_factory=ClockCfg)
+
+
+class StatusCfg(BaseModel):
+    enabled: bool = False
+    url: str = ""
+    method: str = "POST"
+    interval_s: int = 180
+    headers: dict[str, str] = Field(default_factory=dict)
+    body_format: Literal["json", "form"] = "json"
+    fields: dict[str, str]
+
+
+class AppConfig(BaseModel):
+    models: ModelsConfig
+    factory: FactoryConfig
+    status: StatusCfg
+
+
+def _read(path: Path) -> dict:
+    return yaml.safe_load(path.read_text()) or {}
+
+
+def load_config(config_dir: Path = Path("config")) -> AppConfig:
+    config_dir = Path(config_dir)
+    return AppConfig(
+        models=ModelsConfig(**_read(config_dir / "models.yaml")),
+        factory=FactoryConfig(**_read(config_dir / "factory.yaml")),
+        status=StatusCfg(**_read(config_dir / "status.yaml")),
+    )

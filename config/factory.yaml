@@ -1,0 +1,33 @@
+data_dir: data
+runs_dir: runs
+port: 8100
+hands: opencode
+push: true
+
+deny_patterns:
+  - '\bsudo\b'
+  - 'rm\s+-rf\s+/(\s|$)'
+  - 'git\s+push\s+.*--force'
+  - '\bmkfs\b'
+  - ':\(\)\s*\{'
+  - 'curl[^|]*\|\s*(ba)?sh'
+
+intake_adapters: []
+
+limits:
+  max_fix_attempts: 3
+  max_review_rounds: 2
+  question_timeout_s: 180
+  command_timeout_s: 900
+  hands_timeout_s: 1200
+  plan_min_tasks: 1
+  plan_max_tasks: 8
+  max_diff_lines: 3000
+  run_token_budget: 5000000
+
+clock:
+  checkpoint_at: "13:30"
+  freeze_at: "15:30"
+  tz: Asia/Kolkata
+  wind_down_min: 30
+  final_min: 10

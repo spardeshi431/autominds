@@ -1,0 +1,7 @@
+enabled: false
+url: ""
+method: POST
+interval_s: 180
+headers: {}
+body_format: json
+fields: {}

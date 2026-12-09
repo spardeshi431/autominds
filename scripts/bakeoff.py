@@ -29,7 +29,7 @@ from autominds.stations.base import RunContext
 from autominds.workspace.git import Git
 from autominds.workspace.repomap import build_repo_map
 from autominds.workspace.shell import Shell
-from autominds.workspace.testparse import parse_test_output
+from autominds.workspace.testparse import clear_reports, parse_test_output
 
 HEADER = ("hands,model,repeat,ok,hidden_passed,hidden_total,llm_calls,tokens_in,tokens_out,"
           "cost_usd,duration_s")
@@ -58,6 +58,23 @@ def repo_test_setup(repo: Path) -> tuple[str | None, str | None]:
         return ("python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt",
                 ".venv/bin/python -m pytest -q")
     return None, None
+
+
+def report_glob_for(workdir: Path) -> str | None:
+    """JUnit report glob for build tools whose console output is too quiet to parse."""
+    if (workdir / "pom.xml").is_file():
+        return "target/surefire-reports/*.xml"
+    if any(workdir.glob("build.gradle*")):
+        return "build/test-results/test/*.xml"
+    return None
+
+
+def parse_hidden(workdir: Path, output: str, exit_code: int) -> tuple[int, int]:
+    """(passed, total) of the hidden run; (0, 0) when nothing could be parsed."""
+    parsed = parse_test_output(output, exit_code, workdir, report_glob_for(workdir))
+    if parsed.parsed_from == "exit_code":
+        return 0, 0
+    return parsed.passed, parsed.total
 
 
 def start_gateway(cfg: AppConfig):
@@ -93,7 +110,7 @@ def run_once(app, cfg: AppConfig, prob_dir: Path, meta: dict, hands_name: str, m
     if setup:
         res = shell.run(run_id, "bakeoff", setup, workdir, timeout_s=SETUP_TIMEOUT_S, trusted=True)
         if res.exit_code != 0:
-            log(f"setup failed ({res.exit_code}): {res.output[-500:]}")
+            log(f"SETUP FAILED ({res.exit_code}): {setup}\n{res.output[-500:]}")
 
     problem = (prob_dir / meta["problem_file"]).read_text(encoding="utf-8")
     first = next((ln.lstrip("# ").strip() for ln in problem.splitlines() if ln.strip()), meta["name"])
@@ -109,27 +126,29 @@ def run_once(app, cfg: AppConfig, prob_dir: Path, meta: dict, hands_name: str, m
     gateway_url = f"http://127.0.0.1:{cfg.factory.port}"
     log(f"[{run_id}] running {hands_name} with {model}")
     start = time.monotonic()
-    result = hands.run(brief, workdir, model, gateway_url, HANDS_TIMEOUT_S, 1)
+    try:
+        result = hands.run(brief, workdir, model, gateway_url, HANDS_TIMEOUT_S, 1)
+        ok, steps, error = result.ok, result.steps, result.error
+    except Exception as e:  # noqa: BLE001 - a crashed hands is a data point, not a reason to lose rows
+        ok, steps, error = False, 0, f"{type(e).__name__}: {e}"
     duration = time.monotonic() - start
-    log(f"[{run_id}] hands ok={result.ok} steps={result.steps} error={result.error}")
+    log(f"[{run_id}] hands ok={ok} steps={steps} error={error}")
 
     dest = workdir / meta["hidden_copy_to"]
     shutil.copytree(prob_dir / meta["hidden_tests_dir"], dest, dirs_exist_ok=True)
+    clear_reports(workdir, report_glob_for(workdir))
     hidden = shell.run(run_id, "bakeoff", meta["hidden_cmd"], workdir, timeout_s=HIDDEN_TIMEOUT_S,
                        trusted=True)
-    parsed = parse_test_output(hidden.output, hidden.exit_code)
-    if parsed.parsed_from == "exit_code":
-        passed = total = 0
+    passed, total = parse_hidden(workdir, hidden.output, hidden.exit_code)
+    if total == 0:
         log(f"[{run_id}] hidden output unparsable (exit {hidden.exit_code}):\n"
             f"{hidden.output[-1500:]}")
-    else:
-        passed, total = parsed.passed, parsed.total
 
     row = db.one("SELECT COUNT(*) AS n, COALESCE(SUM(prompt_tokens),0) AS tin, "
                  "COALESCE(SUM(completion_tokens),0) AS tout, COALESCE(SUM(cost_usd),0) AS cost "
                  "FROM llm_calls WHERE run_id=?", (run_id,))
     db.update("runs", {"id": run_id}, status="done")
-    return (f"{hands_name},{model},{n},{result.ok},{passed},{total},{row['n']},{row['tin']},"
+    return (f"{hands_name},{model},{n},{ok},{passed},{total},{row['n']},{row['tin']},"
             f"{row['tout']},{row['cost']:.6f},{duration:.1f}")
 
 
@@ -151,22 +170,19 @@ def main(argv: list[str] | None = None) -> int:
     cfg.factory.port = free_port()
     cfg.factory.hands = args.hands
     app, server = start_gateway(cfg)
-    rows = []
+    if args.out and not args.out.exists():
+        args.out.write_text(HEADER + "\n", encoding="utf-8")
     try:
         print(HEADER, flush=True)
         for n in range(1, args.repeat + 1):
             row = run_once(app, cfg, prob_dir, meta, args.hands, args.model, n, tmp)
-            rows.append(row)
             print(row, flush=True)
+            if args.out:
+                with args.out.open("a", encoding="utf-8") as f:
+                    f.write(row + "\n")
     finally:
         server.should_exit = True
         shutil.rmtree(tmp, ignore_errors=True)
-    if args.out:
-        new = not args.out.exists()
-        with args.out.open("a", encoding="utf-8") as f:
-            if new:
-                f.write(HEADER + "\n")
-            f.write("\n".join(rows) + "\n")
     return 0
 
 

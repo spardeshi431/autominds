@@ -101,6 +101,9 @@ def test_secrets_roundtrip_mode_0600_and_env(tmp_path, monkeypatch):
     assert os.environ[name] == "sk-secret-5678"
     assert os.environ["OTHER_VAR"] == "keep"
     assert key_hint(name) == "…5678"
+    monkeypatch.setenv(name, "short")
+    assert key_hint(name) == "…set"
+    monkeypatch.setenv(name, "sk-secret-5678")
     monkeypatch.delenv(name)
     assert key_hint(name) is None
 

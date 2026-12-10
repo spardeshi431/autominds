@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from pydantic import ValidationError
@@ -32,8 +32,10 @@ from autominds.intake import submit_change_request
 from autominds.ladders import (LADDER_EXPLAINER, ROLE_DESCRIPTIONS, ROLES, AutoLadders,
                                auto_ladders, guess_family)
 from autominds.metrics import compute_metrics
-from autominds.modelset import (delete_overlay, key_hint, overlay_path, provider_env_name,
-                                save_secret, write_overlay)
+from autominds.modelset import (commit_overlay, delete_overlay, key_hint, overlay_path,
+                                provider_env_name, restore_secrets, save_secret, snapshot_secrets,
+                                stage_overlay)
+from autominds.probe.runner import LADDER_LEN
 from autominds.orchestrator import STATION_AGENT
 
 api_router = APIRouter(prefix="/api")
@@ -502,21 +504,64 @@ def model_set(request: Request):
     return _model_set_view(request)
 
 
-@api_router.post("/model-set/discover")
-def model_set_discover(body: S.DiscoverRequest):
-    key = body.api_key or (os.environ.get(provider_env_name(body.provider))
-                           if body.provider else None)
-    url = body.base_url.rstrip("/") + "/models"
-    host = urlsplit(url).netloc or body.base_url
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
+DISCOVER_DEADLINE_S, DISCOVER_MAX_BYTES = 10.0, 1_000_000
+
+
+def _norm_url(url: str) -> str:
+    parts = urlsplit(url.strip())
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"),
+                       parts.query, "")) 
+
+
+def _fetch_models(url: str, headers: dict, host: str) -> bytes:
+    deadline = time.monotonic() + DISCOVER_DEADLINE_S
     try:
-        resp = httpx.get(url, headers=headers, timeout=10.0)
+        with httpx.Client(timeout=httpx.Timeout(DISCOVER_DEADLINE_S), follow_redirects=False) as c:
+            with c.stream("GET", url, headers=headers) as resp:
+                if 300 <= resp.status_code < 400:
+                    raise HTTPException(502, "provider redirected")
+                if resp.status_code // 100 != 2:
+                    raise HTTPException(502, f"provider returned HTTP {resp.status_code}")
+                chunks, size = [], 0
+                for chunk in resp.iter_bytes():
+                    size += len(chunk)
+                    if size > DISCOVER_MAX_BYTES:
+                        raise HTTPException(502, "response was too large")
+                    if time.monotonic() > deadline:
+                        raise HTTPException(502, f"{host} took too long to answer")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+    except httpx.InvalidURL:
+        raise HTTPException(422, "base URL is not valid") from None
+    except httpx.UnsupportedProtocol:
+        raise HTTPException(422, "base URL must start with http:// or https://") from None
+    except httpx.TimeoutException:
+        raise HTTPException(502, f"{host} took too long to answer") from None
     except httpx.HTTPError:
         raise HTTPException(502, f"could not reach {host}") from None
-    if resp.status_code // 100 != 2:
-        raise HTTPException(502, f"provider returned HTTP {resp.status_code}")
+
+
+@api_router.post("/model-set/discover")
+def model_set_discover(body: S.DiscoverRequest, request: Request):
     try:
-        data = resp.json()
+        parts = urlsplit(body.base_url.strip())
+        host = parts.netloc or body.base_url
+        _norm_url(body.base_url)
+    except ValueError:
+        raise HTTPException(422, "base URL is not valid") from None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise HTTPException(422, "base URL must start with http:// or https://")
+    key = body.api_key
+    if not key and body.provider:
+        provider = request.app.state.cfg.models.providers.get(body.provider)
+        if provider is None or _norm_url(provider.base_url) != _norm_url(body.base_url):
+            raise HTTPException(422, "enter the API key to discover models at a new URL")
+        key = os.environ.get(provider_env_name(body.provider))
+    url = body.base_url.rstrip("/") + "/models"
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    raw = _fetch_models(url, headers, host)
+    try:
+        data = json.loads(raw)
     except ValueError:
         raise HTTPException(502, "response was not JSON") from None
     items = data.get("data") if isinstance(data, dict) else None
@@ -538,6 +583,9 @@ def _candidate(draft: S.ModelSetDraft, current: ModelsConfig, data_dir: Path,
     keys = [m.key for m in draft.models]
     if len(set(keys)) != len(keys):
         bad("duplicate model keys")
+    envs = [provider_env_name(n) for n in names]
+    if len(set(envs)) != len(envs):
+        bad("provider names collide (they map to the same key name): use clearly different names")
     for p in draft.providers:
         if not p.name.strip() or not p.base_url.strip():
             bad("every provider needs a name and a base URL")
@@ -562,18 +610,18 @@ def _candidate(draft: S.ModelSetDraft, current: ModelsConfig, data_dir: Path,
     allowed = {k for k, m in cand.models.items() if cand._allowed(m)}
     if not allowed:
         bad("no usable models: connect at least one open-weight model")
-    if draft.roles is None:
-        roles = auto_ladders(cand, probe_rows).roles
-    else:
-        roles = draft.roles
-        for role, ladder in roles.items():
-            if role not in ROLES:
-                bad(f"unknown role {role}")
-            for k in ladder:
-                if k not in cand.models:
-                    bad(f"role {role} names unknown model {k}")
-                if k not in allowed:
-                    bad(f"role {role} names closed model {k}")
+    given = draft.roles or {}
+    for role, ladder in given.items():
+        if role not in ROLES:
+            bad(f"unknown role {role}")
+        for k in ladder:
+            if k not in cand.models:
+                bad(f"role {role} names unknown model {k}")
+            if k not in allowed:
+                bad(f"role {role} names closed model {k}")
+    auto = auto_ladders(cand, probe_rows).roles
+    roles = {r: (list(dict.fromkeys(given[r]))[:LADDER_LEN] if given.get(r) else auto[r])
+             for r in ROLES}
     return cand.model_copy(update={"roles": roles})
 
 
@@ -593,10 +641,21 @@ def model_set_put(draft: S.ModelSetDraft, request: Request):
     state = request.app.state
     data_dir = state.cfg.factory.data_dir
     cand = _candidate(draft, state.cfg.models, data_dir, _latest_probe_rows(state.db))
-    for p in draft.providers:
-        if p.api_key:
-            save_secret(data_dir, provider_env_name(p.name), p.api_key)
-    write_overlay(data_dir, cand)
+    staged, snapshot = None, snapshot_secrets(data_dir)
+    try:
+        staged = stage_overlay(data_dir, cand)
+        for p in draft.providers:
+            if p.api_key:
+                save_secret(data_dir, provider_env_name(p.name), p.api_key)
+        commit_overlay(data_dir, staged)
+    except OSError:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+        try:
+            restore_secrets(data_dir, snapshot)
+        except OSError:
+            pass
+        raise HTTPException(500, "could not save the model set") from None
     state.cfg.models.replace_with(cand)
     state.bus.emit("system", EventType.DECISION, "api", "model set updated",
                    providers=len(cand.providers), models=len(cand.models))
@@ -606,7 +665,11 @@ def model_set_put(draft: S.ModelSetDraft, request: Request):
 @api_router.delete("/model-set", response_model=S.ModelSetView)
 def model_set_delete(request: Request):
     state = request.app.state
+    try:
+        base = load_config(config_dir()).models
+    except Exception:  # noqa: BLE001 - any unreadable config leaves everything untouched
+        raise HTTPException(500, "could not read config/models.yaml; model set left unchanged") from None
     delete_overlay(state.cfg.factory.data_dir)
-    state.cfg.models.replace_with(load_config(config_dir()).models)
+    state.cfg.models.replace_with(base)
     state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config")
     return _model_set_view(request)

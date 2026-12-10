@@ -1,4 +1,4 @@
-import json
+import os
 
 import httpx
 import pytest
@@ -17,7 +17,13 @@ BASE = "https://llm.example.test/v1"
 @pytest.fixture(autouse=True)
 def _config_dir(monkeypatch):
     monkeypatch.setenv("AUTOMINDS_CONFIG", str(REPO_ROOT / "config"))
-    monkeypatch.delenv("AUTOMINDS_KEY_ACME", raising=False)
+    monkeypatch.setenv("AUTOMINDS_KEY_ACME", "")  # registers teardown
+    monkeypatch.delenv("AUTOMINDS_KEY_ACME")
+    monkeypatch.setenv("AUTOMINDS_KEY_ACME", "")
+    monkeypatch.delenv("AUTOMINDS_KEY_ACME")
+    yield
+    for k in [k for k in os.environ if k.startswith("AUTOMINDS_KEY_")]:
+        os.environ.pop(k)
 
 
 @pytest.fixture
@@ -188,3 +194,78 @@ def test_restart_keeps_portal_set(tmp_cfg):  # noqa: F811
     with TestClient(create_app(fresh, recover=False)) as c:
         v = c.get("/api/model-set").json()
         assert v["source"] == "portal" and v["providers"][0]["key_set"] is True
+
+
+def test_discover_never_sends_stored_key_to_other_host(client, respx_mock):
+    client.put("/api/model-set", json=draft())
+    evil = respx_mock.get("https://evil.example/models").respond(200, json={"data": []})
+    r = client.post("/api/model-set/discover",
+                    json={"base_url": "https://evil.example", "provider": "acme"})
+    assert r.status_code == 422 and "API key" in r.json()["detail"]
+    assert not evil.called
+    ok = respx_mock.get(BASE + "/models").respond(200, json={"data": []})
+    r = client.post("/api/model-set/discover",
+                    json={"base_url": "HTTPS://LLM.Example.test/v1/", "provider": "acme"})
+    assert r.status_code == 200 and ok.called
+
+
+def test_discover_robustness(client, respx_mock):
+    route = respx_mock.get(BASE + "/models")
+    route.mock(side_effect=httpx.ReadTimeout("slow"))
+    r = client.post("/api/model-set/discover", json={"base_url": BASE, "api_key": KEY})
+    assert r.status_code == 502 and "too long" in r.json()["detail"]
+    route.mock(return_value=httpx.Response(302, headers={"location": "https://evil.example/"}))
+    r = client.post("/api/model-set/discover", json={"base_url": BASE, "api_key": KEY})
+    assert r.status_code == 502 and r.json()["detail"] == "provider redirected"
+    for url in ("http://[bad", "ftp://x.test/v1", "not a url"):
+        r = client.post("/api/model-set/discover", json={"base_url": url, "api_key": KEY})
+        assert r.status_code in (422, 502) and KEY not in r.text
+
+
+def test_put_fills_partial_and_empty_ladders(client):
+    for roles in ({"developer": ["big"]}, {"developer": []}):
+        r = client.put("/api/model-set", json=draft(roles=roles))
+        assert r.status_code == 200, r.text
+        got = r.json()["roles"]
+        assert set(got) == set(ROLES) and all(0 < len(v) <= 3 for v in got.values())
+    assert client.put("/api/model-set", json=draft(roles={"developer": ["big"]})
+                      ).json()["roles"]["developer"] == ["big"]
+
+
+@pytest.mark.parametrize("a,b", [("Acme", "acme"), ("a-b", "a_b")])
+def test_put_rejects_env_name_collisions(client, a, b):
+    d = draft(providers=[{"name": a, "base_url": BASE, "api_key": KEY},
+                         {"name": b, "base_url": BASE, "api_key": KEY}],
+              models=[{"key": "m", "provider": a, "model_id": "qwen3-8b"}])
+    r = client.put("/api/model-set", json=d)
+    assert r.status_code == 422 and "collide" in r.json()["detail"]
+
+
+def test_put_failure_restores_secrets(client, monkeypatch):
+    client.put("/api/model-set", json=draft())
+    real = os.replace
+
+    def boom(src, dst, *a, **k):
+        if str(dst).endswith("models.local.yaml"):
+            raise OSError("/secret/path disk full")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", boom)
+    d = draft()
+    d["providers"][0]["api_key"] = "sk-NEWKEY-9999"
+    before = list(client.app_.state.cfg.models.models)
+    r = client.put("/api/model-set", json=d)
+    assert r.status_code == 500 and r.json()["detail"] == "could not save the model set"
+    assert "secret/path" not in r.text and "NEWKEY" not in r.text
+    assert os.environ["AUTOMINDS_KEY_ACME"] == KEY
+    assert "NEWKEY" not in (client.cfg.factory.data_dir / "secrets.env").read_text()
+    assert list(client.app_.state.cfg.models.models) == before
+
+
+def test_delete_with_unreadable_config_changes_nothing(client, monkeypatch, tmp_path):
+    client.put("/api/model-set", json=draft())
+    monkeypatch.setenv("AUTOMINDS_CONFIG", str(tmp_path / "missing"))
+    r = client.delete("/api/model-set")
+    assert r.status_code == 500
+    assert (client.cfg.factory.data_dir / "models.local.yaml").exists()
+    assert list(client.app_.state.cfg.models.models) == ["big", "small"]

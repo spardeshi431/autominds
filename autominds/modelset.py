@@ -42,11 +42,7 @@ def load_secrets(data_dir: Path) -> None:
             os.environ[name] = value
 
 
-def save_secret(data_dir: Path, env_name: str, value: str) -> None:
-    if any(ord(c) < 32 or ord(c) == 127 for c in value):
-        raise ValueError("API key contains control characters")
-    secrets = _read_secrets(data_dir)
-    secrets[env_name] = value
+def _write_secrets(data_dir: Path, secrets: dict[str, str]) -> None:
     path = _secrets_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -55,14 +51,37 @@ def save_secret(data_dir: Path, env_name: str, value: str) -> None:
         f.write("".join(f"{k}={v}\n" for k, v in secrets.items()))
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
+
+
+def save_secret(data_dir: Path, env_name: str, value: str) -> None:
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("API key contains control characters")
+    secrets = _read_secrets(data_dir)
+    secrets[env_name] = value
+    _write_secrets(data_dir, secrets)
     os.environ[env_name] = value
+
+
+def snapshot_secrets(data_dir: Path) -> dict[str, str]:
+    return _read_secrets(data_dir)
+
+
+def restore_secrets(data_dir: Path, snapshot: dict[str, str]) -> None:
+    """Put the key store (file and environment) back to an earlier snapshot."""
+    for name in _read_secrets(data_dir):
+        if name not in snapshot:
+            os.environ.pop(name, None)
+    _write_secrets(data_dir, snapshot)
+    for name, value in snapshot.items():
+        if name.startswith(KEY_PREFIX):
+            os.environ[name] = value
 
 
 def key_hint(env_name: str) -> str | None:
     value = os.environ.get(env_name)
     if not value:
         return None
-    return "…" + value[-4:] if len(value) >= 4 else "…set"
+    return "…" + value[-4:] if len(value) >= 8 else "…set"
 
 
 def overlay_path(data_dir: Path) -> Path:
@@ -87,13 +106,22 @@ def load_overlay(data_dir: Path, base: ModelsConfig) -> ModelsConfig | None:
     return cfg
 
 
-def write_overlay(data_dir: Path, models: ModelsConfig) -> None:
+def stage_overlay(data_dir: Path, models: ModelsConfig) -> Path:
+    """Write the overlay to a temp file; `commit_overlay` makes it live."""
     data = models.model_dump(mode="json", include={"providers", "models", "roles"})
     path = overlay_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(yaml.safe_dump(data, sort_keys=False))
-    os.replace(tmp, path)
+    return tmp
+
+
+def commit_overlay(data_dir: Path, staged: Path) -> None:
+    os.replace(staged, overlay_path(data_dir))
+
+
+def write_overlay(data_dir: Path, models: ModelsConfig) -> None:
+    commit_overlay(data_dir, stage_overlay(data_dir, models))
 
 
 def delete_overlay(data_dir: Path) -> None:

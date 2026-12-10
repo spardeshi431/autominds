@@ -6,11 +6,15 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse, JSONResponse
+import httpx
+from fastapi import Depends, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from autominds.auth import SESSION_COOKIE, AuthConfig, build_auth
 from autominds.config import AppConfig, load_config
 from autominds.db import DB
 from autominds.events import EventBus, EventType
@@ -114,10 +118,17 @@ def apply_portal_models(cfg: AppConfig, bus: EventBus | None = None) -> bool:
 
 
 def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
-               use_portal_models: bool = True) -> FastAPI:
+               use_portal_models: bool = True, auth_cfg: AuthConfig | None = None,
+               potato_transport: httpx.BaseTransport | None = None) -> FastAPI:
     if cfg is None:
         load_dotenv()
         cfg = load_config(config_dir())
+    if auth_cfg is None:
+        auth_cfg = AuthConfig.from_env(cfg.factory.port)
+    auth_cfg.check()
+    # imported here: autominds.api.routes imports this module
+    from autominds.api.auth_routes import (LoginRequired, login_required_handler, login_router,
+                                           loopback_only, me_router, require_user)
     cfg.factory.data_dir.mkdir(parents=True, exist_ok=True)
     cfg.factory.runs_dir.mkdir(parents=True, exist_ok=True)
     db = DB(cfg.factory.data_dir / "autominds.db")
@@ -145,14 +156,20 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
     app.state.gateway, app.state.orchestrator = gateway, orch
     app.state.lock = lock
     app.state.model_source = "portal" if portal else "config"
-    app.include_router(gateway_router)
+    auth = build_auth(auth_cfg, db, potato_transport) if auth_cfg.enabled else None
+    app.state.auth = auth
+    app.include_router(me_router)
+    if auth:
+        app.add_exception_handler(LoginRequired, login_required_handler)
+        app.include_router(login_router)
+    app.include_router(gateway_router, dependencies=[Depends(loopback_only)] if auth else [])
     try:
         from autominds.api import api_router
     except ModuleNotFoundError as e:
         if e.name != "autominds.api":
             raise
     else:
-        app.include_router(api_router)
+        app.include_router(api_router, dependencies=[Depends(require_user)] if auth else [])
 
     index = STATIC / "index.html"
     if index.is_file():
@@ -160,12 +177,18 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
             app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 
         @app.get("/{path:path}", include_in_schema=False)
-        async def spa(path: str):
+        async def spa(path: str, request: Request):
             if path.split("/", 1)[0] in ("api", "g"):
                 return JSONResponse({"error": "not found"}, status_code=404)
             target = (STATIC / path).resolve()
             if path and target.is_file() and STATIC.resolve() in target.parents:
                 return FileResponse(target)
+            if auth:
+                user = await run_in_threadpool(auth.sessions.user, request.cookies.get(SESSION_COOKIE))
+                if user is None:
+                    q = request.url.query
+                    here = request.url.path + (f"?{q}" if q else "")
+                    return RedirectResponse(f"/auth/login?next={quote(here, safe='')}", status_code=302)
             return FileResponse(index)
     else:
         @app.get("/", include_in_schema=False)

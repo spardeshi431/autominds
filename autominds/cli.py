@@ -20,6 +20,7 @@ from autominds.app import (
     load_dotenv,
     lock_held_message,
 )
+from autominds.auth import network_warning
 from autominds.config import AppConfig, load_config
 from autominds.db import DB
 from autominds.events import EventBus
@@ -114,7 +115,11 @@ def serve(port: int = typer.Option(None, "--port", help="Bind port (default from
     """Run the AutoMinds server (gateway, API, portal)."""
     cfg = _load(port)
     lock = _lock_or_exit(cfg)
-    uvicorn.run(create_app(cfg, lock=lock), host=host, port=cfg.factory.port)
+    web = create_app(cfg, lock=lock)
+    warning = network_warning(host, web.state.auth is not None)
+    if warning:
+        typer.echo(f"warning: {warning}", err=True)
+    uvicorn.run(web, host=host, port=cfg.factory.port)
 
 
 @app.command()

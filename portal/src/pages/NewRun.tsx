@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { createRun } from "../api";
+import type { StopAfter } from "../types";
+import { STOP_AFTER_LABEL, STOP_ORDER, excludedByStop } from "../runOptions";
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -14,6 +16,10 @@ export default function NewRun() {
   const [standards, setStandards] = useState<File[]>([]);
   const [freeze, setFreeze] = useState("");
   const [checkpoint, setCheckpoint] = useState("");
+  const [stopAfter, setStopAfter] = useState<StopAfter>("full");
+  const [push, setPush] = useState(true);
+  const [finalQa, setFinalQa] = useState(true);
+  const [deploy, setDeploy] = useState(true);
   const [errors, setErrors] = useState<string[]>([]);
 
   const start = useMutation({
@@ -42,6 +48,10 @@ export default function NewRun() {
     form.set("target_branch", branch.trim() || "main");
     if (freeze) form.set("freeze_at", freeze);
     if (checkpoint) form.set("checkpoint_at", checkpoint);
+    if (stopAfter !== "full") form.set("stop_after", stopAfter);
+    if (!push) form.set("push", "false");
+    if (!finalQa) form.set("final_qa", "false");
+    if (!deploy) form.set("deploy", "false");
     for (const f of standards) form.append("standards", f);
     start.mutate(form);
   }
@@ -88,6 +98,34 @@ export default function NewRun() {
         </label>
       </div>
       <p className="muted">Leave empty to use the event-day defaults (Sat 12 Dec); set times for a rehearsal.</p>
+
+      <fieldset className="field">
+        <legend>Pipeline</legend>
+        <label className="field">
+          <span>Run until</span>
+          <select className="input" value={stopAfter} onChange={(e) => setStopAfter(e.target.value as StopAfter)}>
+            {STOP_ORDER.map((k) => <option key={k} value={k}>{STOP_AFTER_LABEL[k]}</option>)}
+          </select>
+        </label>
+        {([
+          ["Push to remote", "push", push, setPush],
+          ["Final QA", "final_qa", finalQa, setFinalQa],
+          ["Deploy", "deploy", deploy, setDeploy],
+        ] as const).map(([label, key, value, set]) => {
+          const off = excludedByStop(stopAfter, key);
+          return (
+            <label key={key} className={`check${off ? " muted" : ""}`}>
+              <input type="checkbox" checked={value} disabled={off} onChange={(e) => set(e.target.checked)} />
+              <span>{label}</span>
+            </label>
+          );
+        })}
+        {stopAfter !== "full" ? (
+          <p className="muted">
+            {stopAfter === "merge" ? "This run stops before final QA and deploy." : "This run stops before merging."}
+          </p>
+        ) : null}
+      </fieldset>
 
       {errors.length ? <ul role="alert" className="form-error">{errors.map((x) => <li key={x}>{x}</li>)}</ul> : null}
       {start.isError ? <p role="alert" className="form-error">{(start.error as Error & { detail?: string }).detail ?? start.error.message}</p> : null}

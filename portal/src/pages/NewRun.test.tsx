@@ -80,3 +80,59 @@ test("a .md upload fills the problem textarea", async () => {
     new File(["# From file"], "p.md", { type: "text/markdown" }));
   await waitFor(() => expect(screen.getByLabelText("Problem statement")).toHaveValue("# From file"));
 });
+
+async function submitWith(setup: () => Promise<void>) {
+  vi.mocked(api.createRun).mockResolvedValue({ run_id: "abc" });
+  renderPage();
+  await userEvent.type(screen.getByLabelText("Problem statement"), "Build X");
+  await userEvent.click(screen.getByLabelText("Empty repo"));
+  await setup();
+  await userEvent.click(screen.getByRole("button", { name: "Start run" }));
+  await waitFor(() => expect(api.createRun).toHaveBeenCalled());
+  return vi.mocked(api.createRun).mock.calls[0][0];
+}
+
+test("defaults send none of the pipeline fields", async () => {
+  const form = await submitWith(async () => {});
+  for (const k of ["stop_after", "push", "deploy", "final_qa"]) expect(form.has(k)).toBe(false);
+});
+
+test("toggles send push/final_qa/deploy=false and stop_after", async () => {
+  const form = await submitWith(async () => {
+    await userEvent.selectOptions(screen.getByLabelText("Run until"), "full");
+    await userEvent.click(screen.getByLabelText("Push to remote"));
+    await userEvent.click(screen.getByLabelText("Final QA"));
+    await userEvent.click(screen.getByLabelText("Deploy"));
+  });
+  expect(form.get("push")).toBe("false");
+  expect(form.get("final_qa")).toBe("false");
+  expect(form.get("deploy")).toBe("false");
+  expect(form.has("stop_after")).toBe(false);
+});
+
+test("Run until lists options in order", () => {
+  renderPage();
+  const labels = Array.from(screen.getByLabelText("Run until").querySelectorAll("option")).map((o) => o.textContent);
+  expect(labels).toEqual(["Spec only", "Plan", "Review — no merge", "Merge — no QA or deploy", "Everything"]);
+});
+
+test("Run until sends stop_after", async () => {
+  const form = await submitWith(async () => {
+    await userEvent.selectOptions(screen.getByLabelText("Run until"), "review");
+  });
+  expect(form.get("stop_after")).toBe("review");
+});
+
+test("Run until disables the options it excludes", async () => {
+  renderPage();
+  const sel = screen.getByLabelText("Run until");
+  await userEvent.selectOptions(sel, "review");
+  for (const n of ["Push to remote", "Final QA", "Deploy"]) expect(screen.getByLabelText(n)).toBeDisabled();
+  expect(screen.getByText("This run stops before merging.")).toBeInTheDocument();
+  await userEvent.selectOptions(sel, "merge");
+  expect(screen.getByLabelText("Push to remote")).toBeEnabled();
+  expect(screen.getByLabelText("Final QA")).toBeDisabled();
+  expect(screen.getByLabelText("Deploy")).toBeDisabled();
+  await userEvent.selectOptions(sel, "full");
+  expect(screen.getByLabelText("Deploy")).toBeEnabled();
+});

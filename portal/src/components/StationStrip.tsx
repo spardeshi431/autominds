@@ -1,16 +1,22 @@
-export function StationStrip({ current, stations, allDone = false }: { current: string; stations: string[]; allDone?: boolean }) {
+export function StationStrip({ current, stations, allDone = false, skipped = [] }: {
+  current: string; stations: string[]; allDone?: boolean; skipped?: string[];
+}) {
   const at = allDone ? stations.length : stations.indexOf(current);
   return (
     <ol className="strip" aria-label="Stations">
-      {stations.map((s, i) => (
-        <li
-          key={s}
-          className={`strip-chip${at >= 0 && i < at ? " done" : ""}`}
-          aria-current={!allDone && s === current ? "step" : undefined}
-        >
-          {s}
-        </li>
-      ))}
+      {stations.map((s, i) => {
+        const skip = skipped.includes(s);
+        return (
+          <li
+            key={s}
+            className={`strip-chip${skip ? " skipped" : at >= 0 && i < at ? " done" : ""}`}
+            aria-current={!allDone && !skip && s === current ? "step" : undefined}
+            aria-label={skip ? `${s} skipped` : undefined}
+          >
+            {s}{skip ? " (skipped)" : ""}
+          </li>
+        );
+      })}
     </ol>
   );
 }

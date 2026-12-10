@@ -136,6 +136,7 @@ span.form-error { display: inline-block; }
 .floor { display: flex; flex-direction: column; gap: var(--space-4); }
 .floor-head { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .floor-head h1 { margin: 0; }
+.strip-chip.skipped { background: var(--coditas-grey-3); border-style: dashed; color: var(--coditas-grey-1); }
 .strip-chip.done { background: var(--tone-ok-bg); border-color: var(--tone-ok); color: var(--coditas-text); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: var(--space-3); }
 .tiles .tile-value { font-size: 1.5rem; overflow-wrap: anywhere; }
@@ -257,3 +258,5 @@ span.form-error { display: inline-block; }
 .chip-btn:focus-visible { outline: 2px solid var(--coditas-violet); }
 .ladder-add { width: auto; padding: 4px var(--space-2); }
 .form-error, .form-warn { white-space: pre-line; }
+
+.check.muted { color: var(--coditas-grey-1); }

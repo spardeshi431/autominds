@@ -38,6 +38,7 @@ const detail: RunDetail = {
   tasks: [{ id: 1, title: "parse csv", kind: "feature", goal: null, status: "merged", attempts: 2,
     review_rounds: 1, model_key: null, branch: null, blocked_reason: null, merged_sha: null }],
   artifacts: [{ name: "spec.md", kind: "spec", updated_at: null }],
+  options: { stop_after: "full", push: null, deploy: true, final_qa: true },
 };
 const ev = (id: number, type = "log"): Event => ({ id, ts: "2026-12-09T10:00:00Z", type, actor: "a",
   summary: `event ${id}`, task_id: null, payload: {} });
@@ -243,4 +244,44 @@ test("shows 'awaiting change requests' for the waiting state", async () => {
   renderFloor({ metrics: { ...metrics, station: "awaiting_change_requests" } });
   expect(await screen.findByText("awaiting change requests", { selector: ".badge" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+});
+
+test("strip marks skipped stations from rows and from options, with a text label", async () => {
+  vi.mocked(api.getRun).mockResolvedValue({
+    ...detail, run: { ...detail.run, status: "done" },
+    stations: [{ id: 1, name: "gate", task_id: null, status: "skipped", started_at: null, ended_at: null, detail: null }],
+    options: { stop_after: "review", push: false, deploy: true, final_qa: true },
+  });
+  renderFloor({ metrics: { ...metrics, station: "report" } });
+  expect(await screen.findByLabelText("Merge skipped")).toHaveTextContent("skipped");
+  expect(screen.getByLabelText("Gate skipped")).toBeInTheDocument();
+  expect(screen.getByLabelText("QA skipped")).toBeInTheDocument();
+  expect(screen.getByLabelText("Deploy skipped")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Scout skipped")).toBeNull();
+  expect(screen.getByText("Report", { selector: "li" })).toHaveClass("done");
+});
+
+test("a station row marked skipped shows skipped even with default options", async () => {
+  vi.mocked(api.getRun).mockResolvedValue({
+    ...detail,
+    stations: [{ id: 1, name: "deploy", task_id: null, status: "skipped", started_at: null, ended_at: null, detail: null }],
+  });
+  renderFloor();
+  expect(await screen.findByLabelText("Deploy skipped")).toBeInTheDocument();
+});
+
+test("options summary shows only for non-default options", async () => {
+  renderFloor();
+  await screen.findByText("parse csv");
+  expect(screen.queryByText(/Runs until/)).toBeNull();
+  cleanup();
+  vi.mocked(api.getRun).mockResolvedValue({ ...detail, options: { stop_after: "review", push: false, deploy: true, final_qa: true } });
+  renderFloor();
+  expect(await screen.findByText("Runs until: Review — no merge · Push off")).toBeInTheDocument();
+});
+
+test("a reviewed task shows the reviewed badge", async () => {
+  vi.mocked(api.getRun).mockResolvedValue({ ...detail, tasks: [{ ...detail.tasks[0], status: "reviewed" }] });
+  renderFloor();
+  expect(await screen.findByText("reviewed")).toBeInTheDocument();
 });

@@ -82,12 +82,22 @@ export interface Artifact {
   updated_at: string | null;
 }
 
+export type StopAfter = "spec" | "plan" | "review" | "merge" | "full";
+
+export interface RunOptions {
+  stop_after: StopAfter;
+  push: boolean | null;
+  deploy: boolean;
+  final_qa: boolean;
+}
+
 export interface RunDetail {
   run: RunRow;
   metrics: RunMetrics;
   stations: Station[];
   tasks: Task[];
   artifacts: Artifact[];
+  options: RunOptions;
 }
 
 export interface Event {

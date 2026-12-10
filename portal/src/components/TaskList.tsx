@@ -3,7 +3,7 @@ import { Badge, type BadgeTone } from "./Badge";
 
 function tone(status: string | null): BadgeTone {
   switch (status) {
-    case "merged": case "done": return "ok";
+    case "merged": case "done": case "reviewed": return "ok";
     case "blocked": case "failed": return "error";
     case "in_progress": case "developing": case "reviewing": case "running": return "info";
     case "pending": case null: return "neutral";

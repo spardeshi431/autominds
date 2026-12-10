@@ -19,6 +19,9 @@ export function Nav() {
           <ul>
             <li><NavLink to={`/runs/${id}`} end className={link}>Floor</NavLink></li>
             <li><NavLink to={`/runs/${id}/observability`} className={link}>Observability</NavLink></li>
+            <li><NavLink to={`/runs/${id}/transcripts`} className={link}>Transcripts</NavLink></li>
+            <li><NavLink to={`/runs/${id}/repo`} className={link}>Repo</NavLink></li>
+            <li><NavLink to={`/runs/${id}/changes`} className={link}>Changes</NavLink></li>
           </ul>
         </>
       ) : null}

@@ -17,6 +17,7 @@ from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
 from autominds.gateway.routes import router as gateway_router
 from autominds.hands import make_hands
+from autominds.modelset import load_overlay, load_secrets
 from autominds.orchestrator import Orchestrator
 
 log = logging.getLogger("autominds")
@@ -100,6 +101,15 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None) ->
     db = DB(cfg.factory.data_dir / "autominds.db")
     db.migrate()
     bus = EventBus(db, cfg.factory.runs_dir)
+    load_secrets(cfg.factory.data_dir)
+    try:
+        overlay = load_overlay(cfg.factory.data_dir, cfg.models)
+    except ValueError as exc:
+        overlay = None
+        bus.emit("system", EventType.ERROR, ACTOR,
+                 f"models.local.yaml ignored, using config/models.yaml: {exc}")
+    if overlay is not None:
+        cfg.models.replace_with(overlay)
     gateway = Gateway(cfg.models, db, bus)
     orch = Orchestrator(cfg, db, bus, gateway, make_hands(cfg.factory.hands, bus, cfg),
                         gateway_url=f"http://127.0.0.1:{cfg.factory.port}")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -43,6 +44,9 @@ class ModelCfg(BaseModel):
     price_out_per_m: float = 0.0
     context: int = 32768
     json_mode: bool = True
+
+
+_SWAP_LOCK = threading.Lock()
 
 
 class ModelsConfig(BaseModel):
@@ -92,11 +96,19 @@ class ModelsConfig(BaseModel):
         return model, provider
 
     def ladder(self, role: str) -> list[str]:
-        return [
-            key
-            for key in self.roles.get(role, [])
-            if key in self.models and self._allowed(self.models[key])
-        ]
+        models = self.models  # one snapshot: a live swap may replace the dicts mid-call
+        keys = self.roles.get(role, [])
+        return [k for k in keys if k in models and self._allowed(models[k])]
+
+    def replace_with(self, other: ModelsConfig) -> None:
+        """Swap providers, models and roles in place so every holder of this object sees them.
+
+        competition_mode stays as it is. Readers take no lock; ladder() tolerates a mid-swap view.
+        """
+        with _SWAP_LOCK:
+            self.providers = other.providers
+            self.models = other.models
+            self.roles = other.roles
 
 
 class Limits(BaseModel):

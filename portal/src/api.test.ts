@@ -29,7 +29,11 @@ test("401 without a login link does not redirect", async () => {
 });
 
 test("parallel 401s redirect only once", async () => {
-  reply(401, { detail: "login required", login: "/auth/login" });
+  // A fresh Response per call: a shared one would have an unreadable body on the second read.
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(
+    JSON.stringify({ detail: "login required", login: "/auth/login" }),
+    { status: 401, headers: { "content-type": "application/json" } },
+  )));
   await Promise.allSettled([http("/api/a"), http("/api/b")]);
   expect(assign).toHaveBeenCalledTimes(1);
 });

@@ -75,13 +75,41 @@ Other commands:
 
 All in `config/` (override the directory with `AUTOMINDS_CONFIG`).
 
-- `models.yaml`: `competition_mode: true` refuses any model with `open_weight: false`; `providers` (base URL and API-key env var); `models` (id, family, prices per 1M tokens); `roles` (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each a ladder of model keys tried in order, escalating on failure. `autominds probe` writes `models.suggested.yaml`; copy the `roles:` you accept into `models.yaml`. Suggestions are also at `GET /api/probe/suggested`.
+- `models.yaml`: `competition_mode: true` refuses any model with `open_weight: false`; `providers` (base URL and API-key env var); `models` (id, family, prices per 1M tokens); `roles` (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each a ladder of model keys tried in order, escalating on failure. `autominds probe` writes `models.suggested.yaml`; copy the `roles:` you accept into `models.yaml`. Suggestions are also at `GET /api/probe/suggested`. The Models page can replace this file with a portal-connected set (see "Connect models from the portal" below).
 - `factory.yaml`: port, `hands` (`opencode` or `miniswe`), `push`, command deny-list, `intake_adapters`, `await_change_requests`, `limits` (fix attempts, review rounds, timeouts, plan size, token budget), and `clock`.
   - `clock`: `date`, `checkpoint_at`, `freeze_at`, `tz`, `wind_down_min`, `final_min`. Phases apply only on `clock.date`: normal, then wind_down (freeze minus 30 min: no new tasks), then final (freeze minus 10 min: park in-flight work, final QA, report, push), then frozen. A run started with `--freeze/--checkpoint` uses those times instead, anchored to the run's start (first occurrence of HH:MM at or after it), which is how to rehearse on any day.
   - `intake_adapters`: a list of `{type: poll_url, url: ..., extract: ...}` or `{type: watch_file, path: ...}` that feed change requests into the running run. `extract` is optional (`json:<dotted.key>` or `regex:<pattern>`); at most 3 adapter change requests are taken per run.
   - `await_change_requests` (default `true`): after the report, a run with an active clock (event day, or `--freeze`/`--checkpoint` times) stays `running` in the state "awaiting change requests" until the wind-down, so a late change request is still applied (the final stations rerun). `false` ends the run right after the report.
 - `status.yaml`: `enabled`, `url`, `method`, `interval_s`, `headers`, `body_format`, `fields` (Jinja templates over `m.*` run metrics). Ships disabled; set `enabled: true` and `url` on the day and test with `autominds status test RUN_ID`.
 - `.env`: `OPENROUTER_API_KEY`; `OPENCODE_API_KEY` only for models on the `opencode_zen` provider. Write `KEY=value` with no inline `# comment` after the value (comments on their own line). Variables already set in the environment are not overridden.
+
+### Connect models from the portal
+
+The Models page can connect the organizers' models without editing YAML. Open **Models** and use **Connect models**:
+
+1. Enter a provider name, its base URL (for example `https://host/v1`) and the API key, then **Discover models**. This calls `GET {base URL}/models` with the key and lists the ids; errors are shown inline. Tick the models to use, or type an id and **Add**. Per model you can edit the key, the family (blank = guessed from the id) and the open-weight flag. **Add provider** repeats this for another provider.
+2. **Preview ladders** shows the automatic role ladders without saving. **Save & use** writes the set and applies it immediately, to new and running runs.
+3. Check **Role ladders** below it (see next section), then press **Test** on each model in the models table.
+
+Behaviour:
+
+- The portal set is stored in `data/models.local.yaml` and **replaces `config/models.yaml` while that file exists**. `competition_mode` always comes from `config/models.yaml`, so closed models are still refused in competition mode and at least one open-weight model is required.
+- API keys are stored in `data/secrets.env` (mode 0600, one `AUTOMINDS_KEY_<PROVIDER>` line per provider) and loaded at startup. The portal never shows a key again, only "key set ...abcd" (the last 4 characters; "key set ...set" for short keys). Leave the key box empty on a later save to keep the stored key. A stored key is only reused for the same base URL, so after changing the URL type the key again; renaming a provider also asks for its key again. Re-running Discover keeps the models you unchecked unchecked.
+- **Use config file instead** (with a confirmation) deletes the overlay and goes back to `config/models.yaml` immediately. Stored keys are kept. The page header badge shows which source is active (Portal or Config file).
+- If a model is removed while a run is in progress, its calls fall back down the role's ladder and a `fallback` event is logged.
+- `autominds models test` and `autominds probe` (CLI) read `config/models.yaml` only, not the portal set; with portal-connected models use the **Test** and **Run probe** buttons on the Models page.
+- API: `GET`, `PUT` and `DELETE /api/model-set`, `POST /api/model-set/discover`, `POST /api/model-set/auto-assign`.
+
+### Role ladders
+
+A role ladder is the ordered list of models one factory role may use. The first model does the work; if it fails or is unavailable the gateway falls back to the next. The developer also moves up after 3 failed fix attempts. The reviewer prefers a different family than the developer's first model. Saving without edited ladders assigns them automatically:
+
+- **1 model**: it takes every role, with a warning (no fallback, no escalation, the reviewer is the same model as the developer).
+- **2 models**: the coding model (or the larger one) is the developer and the other reviews; the larger plans and analyses; the smaller or faster one does scout, standards, qa, reporter and probe. Each ladder has both models.
+- **3 or more**: developer ladder puts coding models first, then largest; reviewer puts models from a different family than the developer's first choice first; planner and analyst go largest first; light roles (scout, standards, qa, reporter, probe) go fast or small first. At most 3 models per ladder.
+- Size is read from the id (`480B`, `70b`), then a built-in table for known ids without a size (DeepSeek-V3, Kimi-K2, GLM-4.x and others), otherwise the median of the known sizes. If the latest probe batch covers all usable models, probe scores rank them instead.
+
+On the Models page, **Role ladders** lets you edit each role: move a model up or down, remove it with the x button (a ladder keeps at least 1 model), **Add model** (at most 3 per role), **Auto-assign** to preview the automatic proposal, and **Save ladders** to apply. "What is a role ladder?" opens the same explanation in the portal, and each role shows what it does and why its ladder was chosen.
 
 ## How autonomy is measured
 

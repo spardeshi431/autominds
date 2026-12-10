@@ -149,3 +149,89 @@ test("the last chip's remove button is disabled", async () => {
   expect(await screen.findByRole("button", { name: "Remove qwen3-coder from scout" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Remove qwen3-coder from developer" })).toBeEnabled();
 });
+
+test("the saved notice survives the config-to-portal remount", async () => {
+  vi.mocked(api.getModelSet).mockResolvedValue(view({ source: "config" }));
+  vi.mocked(api.saveModelSet).mockImplementation(async () => {
+    vi.mocked(api.getModelSet).mockResolvedValue(view({ source: "portal" }));
+    return view({ source: "portal" });
+  });
+  renderPage();
+  await userEvent.click(await screen.findByRole("button", { name: "Save & use" }));
+  expect(await screen.findByText("Saved — the factory is now using these models")).toBeInTheDocument();
+  await screen.findByRole("button", { name: "Use config file instead" }); // refetched as portal
+  expect(screen.getByText("Saved — the factory is now using these models")).toBeInTheDocument();
+});
+
+test("typing in a model key keeps focus and accumulates", async () => {
+  renderPage();
+  const input = await screen.findByLabelText("Key for glm-4");
+  await userEvent.clear(input);
+  await userEvent.type(input, "abc");
+  expect(screen.getByLabelText("Key for glm-4")).toBe(input);
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue("abc");
+});
+
+test("changing the model list clears a preview", async () => {
+  vi.mocked(api.autoAssign).mockResolvedValue({ roles: { scout: ["glm-4"] }, reasons: {}, warnings: [] });
+  renderPage();
+  await userEvent.click(await screen.findByRole("button", { name: "Preview ladders" }));
+  expect(await screen.findByText("Preview — not saved")).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Key for glm-4"), "x");
+  expect(screen.queryByText("Preview — not saved")).toBeNull();
+  expect(screen.getByText("Preview cleared — the model list changed")).toBeInTheDocument();
+});
+
+test("re-running discover does not re-add an unchecked id", async () => {
+  vi.mocked(api.getModelSet).mockResolvedValue(view({ source: "config", providers: [], models: [], roles: {} }));
+  vi.mocked(api.discoverModels).mockResolvedValue({ models: ["a-1", "b-2"] });
+  renderPage();
+  await userEvent.type(await screen.findByLabelText("Provider name"), "org");
+  await userEvent.type(screen.getByLabelText("Base URL"), "https://api.org/v1");
+  await userEvent.click(screen.getByRole("button", { name: "Discover models" }));
+  await userEvent.click(await screen.findByLabelText("Include b-2"));
+  await userEvent.click(screen.getByRole("button", { name: "Discover models" }));
+  await screen.findByLabelText("Include a-1");
+  expect(screen.getByLabelText("Include b-2")).not.toBeChecked();
+  expect(screen.queryByLabelText("Key for b-2")).toBeNull();
+});
+
+test("a validation 422 with a list detail renders as readable lines", async () => {
+  const body = JSON.stringify({ detail: [{ loc: ["body", "models", 0, "key"], msg: "Field required" }] });
+  vi.mocked(api.saveModelSet).mockImplementation(async () => {
+    const res = new Response(body, { status: 422 });
+    const orig = await vi.importActual<typeof import("../api")>("../api");
+    // reuse the real parsing path through http() with a stubbed fetch
+    vi.stubGlobal("fetch", async () => res);
+    try { return await orig.saveModelSet({ providers: [], models: [] }); } finally { vi.unstubAllGlobals(); }
+  });
+  renderPage();
+  await userEvent.click(await screen.findByRole("button", { name: "Save & use" }));
+  expect(await screen.findByText("models.0.key: Field required")).toBeInTheDocument();
+});
+
+test("renaming a provider with a stored key asks for the key again", async () => {
+  renderPage();
+  const key = await screen.findByLabelText("API key");
+  expect(key).toHaveAttribute("placeholder", "key set …1234");
+  await userEvent.type(screen.getByLabelText("Provider name"), "2");
+  expect(key).toHaveAttribute("placeholder", "enter the key for the renamed provider");
+  vi.mocked(api.discoverModels).mockResolvedValue({ models: [] });
+  await userEvent.click(screen.getByRole("button", { name: "Discover models" }));
+  expect(api.discoverModels).toHaveBeenCalledWith({ base_url: "https://api.org/v1" });
+  await screen.findByRole("button", { name: "Discover models" });
+});
+
+test("add-model select lists only absent models and is disabled when the ladder is full", async () => {
+  vi.mocked(api.getModelSet).mockResolvedValue(view({
+    roles: { scout: ["qwen3-coder"], developer: ["qwen3-coder", "deepseek-v3", "glm-4"], reviewer: ["deepseek-v3"] },
+  }));
+  renderPage();
+  const scout = await screen.findByLabelText("Add model to scout");
+  expect(within(scout).getAllByRole("option").map((o) => o.textContent)).toEqual(["Add model…", "deepseek-v3", "glm-4"]);
+  expect(scout).toBeEnabled();
+  expect(screen.getByLabelText("Add model to developer")).toBeDisabled();
+  await userEvent.selectOptions(scout, "glm-4");
+  expect(screen.getByRole("button", { name: "Remove glm-4 from scout" })).toBeInTheDocument();
+});

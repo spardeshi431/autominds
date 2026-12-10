@@ -20,7 +20,7 @@ interface Props {
   edits: Record<string, string[]> | null;
   setProposal: (p: Proposal | null) => void;
   setEdits: (e: Record<string, string[]> | null) => void;
-  onSaved: () => void;
+  onSaved: (message: string) => void;
 }
 
 const message = (e: unknown) => (e instanceof ApiError ? e.detail : (e as Error).message);
@@ -28,7 +28,6 @@ const message = (e: unknown) => (e instanceof ApiError ? e.detail : (e as Error)
 export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSaved }: Props) {
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const roles = Object.keys(view.role_descriptions);
@@ -42,7 +41,7 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
     price_in_per_m: m.price_in_per_m, price_out_per_m: m.price_out_per_m,
   }));
 
-  const change = (role: string, ladder: string[]) => { setSaved(false); setEdits({ ...current, [role]: ladder }); };
+  const change = (role: string, ladder: string[]) => { setEdits({ ...current, [role]: ladder }); };
   const move = (role: string, i: number, d: -1 | 1) => {
     const l = [...(current[role] ?? [])];
     [l[i], l[i + d]] = [l[i + d], l[i]];
@@ -50,7 +49,7 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
   };
 
   const run = async (work: () => Promise<void>) => {
-    setBusy(true); setError(null); setSaved(false);
+    setBusy(true); setError(null);
     try { await work(); } catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
   const preview = () => run(async () => {
@@ -64,8 +63,7 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
       qc.invalidateQueries({ queryKey: ["model-set"] }),
       qc.invalidateQueries({ queryKey: ["models"] }),
     ]);
-    onSaved();
-    setSaved(true);
+    onSaved("Saved — the factory is now using these ladders");
   });
   const blocked = proposal?.origin === "connect";
 
@@ -76,7 +74,6 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
       {warnings.map((w) => <p key={w} role="alert" className="form-warn">{w}</p>)}
       {proposal ? <p className="form-warn" role="status"><strong>Preview — not saved</strong></p> : null}
       {error ? <p role="alert" className="form-error">{error}</p> : null}
-      {saved ? <p role="status" className="form-ok">Saved — the factory is now using these ladders</p> : null}
       <div className="ladder-list">
         {roles.map((role) => {
           const ladder = current[role] ?? [];

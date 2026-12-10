@@ -402,7 +402,7 @@ def models(request: Request):
     return S.ModelsResponse(
         models=[S.ModelInfo(key=k, provider=m.provider, model_id=m.model_id, family=m.family,
                             open_weight=m.open_weight, allowed=k in allowed,
-                            price_in_per_m=m.price_in_per_m, price_out_per_m=m.price_out_per_m,
+                            price_in_per_m=m.price_in_per_m, price_out_per_m=m.price_out_per_m, context=m.context,
                             roles=[r for r, ladder in cfg.roles.items() if k in ladder])
                 for k, m in cfg.models.items()],
         roles=cfg.roles)
@@ -598,10 +598,15 @@ def _candidate(draft: S.ModelSetDraft, current: ModelsConfig, data_dir: Path,
             bad(f"model {m.key} names unknown provider {m.provider}")
     providers = {p.name: {"base_url": p.base_url.strip(), "api_key_env": provider_env_name(p.name),
                           "usage_accounting": "openrouter.ai" in p.base_url} for p in draft.providers}
+    live = current.models
     models_ = {m.key: {"provider": m.provider, "model_id": m.model_id,
                        "family": m.family or guess_family(m.model_id), "open_weight": m.open_weight,
                        "price_in_per_m": m.price_in_per_m, "price_out_per_m": m.price_out_per_m,
-                       "context": m.context} for m in draft.models}
+                       "context": m.context if m.context is not None
+                       else (live[m.key].context if m.key in live else 32768),
+                       "json_mode": m.json_mode if m.json_mode is not None
+                       else (live[m.key].json_mode if m.key in live else True)}
+                      for m in draft.models}
     try:
         cand = ModelsConfig(competition_mode=current.competition_mode, providers=providers,
                             models=models_, roles={})

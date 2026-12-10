@@ -11,6 +11,18 @@ export class ApiError extends Error {
   }
 }
 
+/** FastAPI validation errors: one "loc: msg" line each; anything else falls back to JSON. */
+function validationLines(items: unknown[]): string {
+  return items.map((it) => {
+    if (it && typeof it === "object" && "msg" in it) {
+      const { loc, msg } = it as { loc?: unknown[]; msg: unknown };
+      const where = (loc ?? []).filter((x) => x !== "body").join(".");
+      return where ? `${where}: ${String(msg)}` : String(msg);
+    }
+    return JSON.stringify(it);
+  }).join("\n");
+}
+
 async function failure(res: Response): Promise<ApiError> {
   let detail = res.statusText;
   try {
@@ -18,7 +30,7 @@ async function failure(res: Response): Promise<ApiError> {
     try {
       const parsed = JSON.parse(body);
       const d = parsed?.detail;
-      detail = typeof d === "string" ? d : d !== undefined ? JSON.stringify(d) : body || detail;
+      detail = typeof d === "string" ? d : Array.isArray(d) ? validationLines(d) : d !== undefined ? JSON.stringify(d) : body || detail;
     } catch {
       detail = body || detail;
     }

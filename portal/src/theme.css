@@ -253,6 +253,7 @@ span.form-error { display: inline-block; }
 .ladder-chip { display: inline-flex; align-items: center; gap: var(--space-1); }
 .chip-btn { border: 0; background: transparent; color: var(--coditas-text); cursor: pointer; padding: 2px 4px; font: inherit; border-radius: var(--radius-md); }
 .chip-btn:hover:not(:disabled) { background: var(--coditas-grey-3); }
-.chip-btn:disabled { color: var(--coditas-grey-2); cursor: not-allowed; }
+.chip-btn:disabled { color: var(--coditas-grey-1); cursor: not-allowed; }
 .chip-btn:focus-visible { outline: 2px solid var(--coditas-violet); }
 .ladder-add { width: auto; padding: 4px var(--space-2); }
+.form-error, .form-warn { white-space: pre-line; }

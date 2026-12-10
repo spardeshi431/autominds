@@ -123,6 +123,8 @@ export default function Models() {
   const modelSet = useQuery({ queryKey: ["model-set"], queryFn: getModelSet });
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [edits, setEdits] = useState<Record<string, string[]> | null>(null);
+  // lives here, not in the panels: saving a config-sourced set remounts Connect models
+  const [notice, setNotice] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
@@ -137,7 +139,13 @@ export default function Models() {
   };
   const refresh = () => { void qc.invalidateQueries({ queryKey: ["probe"] }); void qc.invalidateQueries({ queryKey: ["probe-suggested"] }); };
 
-  const saved = () => { setProposal(null); setEdits(null); };
+  const saved = (text: string) => { setProposal(null); setEdits(null); setNotice({ tone: "ok", text }); };
+  const modelsChanged = () => {
+    if (!proposal && !edits) return;
+    setProposal(null); setEdits(null);
+    setNotice({ tone: "warn", text: "Preview cleared — the model list changed" });
+  };
+  const showProposal = (p: Proposal | null) => { setProposal(p); if (p) setNotice(null); };
   const list = models.data?.models ?? [];
   const providers = [...new Set(list.map((m) => m.provider))].sort();
   const noSuggestion = suggested.error instanceof ApiError && (suggested.error.status === 404 || suggested.error.status === 501);
@@ -149,14 +157,15 @@ export default function Models() {
       {modelSet.data ? (
         <>
           <ActiveSetHeader source={modelSet.data.source} onReverted={() => {
-            setProposal(null); setEdits(null);
+            setProposal(null); setEdits(null); setNotice(null);
             void qc.invalidateQueries({ queryKey: ["model-set"] });
             void qc.invalidateQueries({ queryKey: ["models"] });
           }} />
+          {notice ? <p role="status" className={notice.tone === "ok" ? "form-ok" : "form-warn"}>{notice.text}</p> : null}
           <ConnectModels key={modelSet.data.source} view={modelSet.data} edits={edits}
-            setProposal={setProposal} setEdits={setEdits} onSaved={saved} />
+            setProposal={showProposal} setEdits={setEdits} onModelsChanged={modelsChanged} onSaved={saved} />
           <RoleLadders view={modelSet.data} proposal={proposal} edits={edits}
-            setProposal={setProposal} setEdits={setEdits} onSaved={saved} />
+            setProposal={showProposal} setEdits={setEdits} onSaved={saved} />
         </>
       ) : null}
       <section className="card" aria-labelledby="m-list">

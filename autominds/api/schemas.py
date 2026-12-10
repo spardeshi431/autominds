@@ -187,6 +187,7 @@ class ModelInfo(BaseModel):
     allowed: bool
     price_in_per_m: float
     price_out_per_m: float
+    context: int
     roles: list[str]
 
 
@@ -264,7 +265,8 @@ class ModelIn(BaseModel):
     open_weight: bool = True
     price_in_per_m: float = 0
     price_out_per_m: float = 0
-    context: int = 32768
+    context: int | None = None  # None: keep the live value, or 32768 for a new key
+    json_mode: bool | None = None  # None: keep the live value, or True for a new key
 
 
 class ModelSetDraft(BaseModel):

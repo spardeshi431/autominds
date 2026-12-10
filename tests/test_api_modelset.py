@@ -269,3 +269,18 @@ def test_delete_with_unreadable_config_changes_nothing(client, monkeypatch, tmp_
     assert r.status_code == 500
     assert (client.cfg.factory.data_dir / "models.local.yaml").exists()
     assert list(client.app_.state.cfg.models.models) == ["big", "small"]
+
+
+def test_put_keeps_context_and_json_mode_of_existing_keys(client):
+    client.put("/api/model-set", json=draft())
+    live = client.app_.state.cfg.models.models
+    live["big"].context, live["big"].json_mode = 128000, False
+    assert client.get("/api/model-set").json()["models"][0]["context"] == 128000
+    d = draft()
+    d["models"].append({"key": "new", "provider": "acme", "model_id": "glm-4"})
+    assert client.put("/api/model-set", json=d).status_code == 200
+    saved = {m.key: m for m in client.app_.state.cfg.models.models.values()}
+    assert (saved["big"].context, saved["big"].json_mode) == (128000, False)
+    assert (saved["new"].context, saved["new"].json_mode) == (32768, True)
+    overlay = (client.cfg.factory.data_dir / "models.local.yaml").read_text()
+    assert "128000" in overlay

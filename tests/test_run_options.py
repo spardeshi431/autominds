@@ -432,3 +432,61 @@ def test_cli_run_rejects_an_unknown_stop_after(cli_run):
     assert res.exit_code == 2
     assert "--stop-after must be one of spec, plan, review, merge, full" in res.output
     assert seen == {}
+
+
+@pytest.mark.parametrize("stop_after", ["review", "merge"])
+def test_review_and_merge_runs_finish_after_the_report_with_the_shipped_wait(
+        orch_env, stop_after):
+    """The shipped `await_change_requests: true` plus the event-day clock must not hold an
+    early-stop run open until the wind-down."""
+    env = orch_env
+    env.cfg.factory.await_change_requests = True
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL}, options=RunOptions(stop_after=stop_after))
+    row = env.db.one("SELECT status, current_station FROM runs WHERE id=?", (rid,))
+    assert status == "done" and row["status"] == "done"
+    assert row["current_station"] != "awaiting_change_requests"
+    assert ("report", "done") in _top_stations(env, rid)
+
+
+def test_a_pending_change_request_in_a_review_run_is_deferred(orch_env, monkeypatch):
+    env = orch_env
+    env.cfg.factory.await_change_requests = True
+    original = env.bus.emit
+
+    def emit(run_id, type, actor, summary, task_id=None, **payload):
+        eid = original(run_id, type, actor, summary, task_id=task_id, **payload)
+        if summary == "enter report":  # after the task loop: too late for this run
+            env.db.insert("change_requests", run_id=run_id, text="add pow", source="api",
+                          status="pending", received_at=now_iso())
+        return eid
+
+    monkeypatch.setattr(env.bus, "emit", emit)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL}, options=RunOptions(stop_after="review"))
+    assert status == "done"
+    assert env.db.one("SELECT status FROM change_requests WHERE run_id=?", (rid,))["status"] == \
+        "deferred"
+    assert any(d.startswith("change request 1 deferred: the run stops after the review")
+               for d in _decisions(env, rid))
+
+
+def test_a_full_run_still_waits_for_change_requests_after_the_report(orch_env, monkeypatch):
+    """Pins the default path: with the wait on and an active clock, a full run announces the
+    wait after the report, and finishes only when the wind-down ends it."""
+    env = orch_env
+    env.cfg.factory.await_change_requests = True
+    env.orch.cr_poll_s = 0.01
+    clock = {"now": datetime(2026, 12, 12, 11, 0, tzinfo=env.orch.now().tzinfo)}
+    env.orch.now = lambda: clock["now"]
+    waits, original = [], env.bus.emit
+
+    def emit(run_id, type, actor, summary, task_id=None, **payload):
+        eid = original(run_id, type, actor, summary, task_id=task_id, **payload)
+        if str(type) == "decision" and summary.startswith("awaiting change requests"):
+            waits.append(eid)
+            clock["now"] = clock["now"].replace(hour=15, minute=5)  # wind-down ends the wait
+        return eid
+
+    monkeypatch.setattr(env.bus, "emit", emit)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done" and len(waits) == 1
+    assert ("report", "done") in _top_stations(env, rid)

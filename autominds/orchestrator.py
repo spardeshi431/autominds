@@ -531,7 +531,13 @@ class Orchestrator:
     def _await_change_requests(self, ctx: RunContext) -> bool:
         """After the report, with an active clock: stay `running` and wait for a change request
         until the wind-down. True when one arrived; False to finish (no active clock, waiting
-        disabled, or the wind-down began). Pause, abort, the clock and checkpoint still apply."""
+        disabled, the run stops early, or the wind-down began). Pause, abort, the clock and
+        checkpoint still apply. A review or merge run finishes after its report; a change
+        request still pending is deferred, never left silently pending."""
+        stop_after = self._opts(ctx.run_id).stop_after
+        if stop_after != "full":
+            self._defer_change_requests(ctx, f"the run stops after the {stop_after}")
+            return False
         if (not self.cfg.factory.await_change_requests or ctx.clock is None
                 or ctx.clock.minutes_left() is None):
             return False

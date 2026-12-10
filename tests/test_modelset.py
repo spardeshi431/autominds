@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from autominds.app import create_app
-from autominds.config import ModelsConfig, load_config
+from autominds.config import ModelsConfig, UnknownModel, load_config
 from autominds.modelset import (
     delete_overlay, key_hint, load_overlay, load_secrets, overlay_path, provider_env_name,
     save_secret, write_overlay,
@@ -48,8 +48,14 @@ def test_ladder_skips_unknown_keys():
 
 
 def test_swap_while_reading_never_keyerror():
-    a, b = _mc("a"), _mc("b")
-    live = _mc("a")
+    def cfg(extra):
+        mc = _mc("s")  # "s1" is in both sets
+        mc.models[extra] = mc.models["s1"].model_copy(update={"key": extra})
+        mc.roles = {"developer": ["s1", extra]}
+        return mc
+
+    a, b = cfg("only_a"), cfg("only_b")
+    live = cfg("only_a")
     errors = []
 
     def swapper():
@@ -61,11 +67,14 @@ def test_swap_while_reading_never_keyerror():
     try:
         for _ in range(2000):
             try:
-                for k in live.ladder("developer"):
-                    try:
-                        live.resolve(k)
-                    except KeyError:
-                        pass  # a swap between ladder() and resolve() is an UnknownModel, tolerated
+                ladder = live.ladder("developer")
+                live.resolve("s1")  # in both sets: must never raise
+                for k in ladder:
+                    if k != "s1":
+                        try:
+                            live.resolve(k)
+                        except UnknownModel:
+                            pass  # swapped out since ladder(): the gateway's stale-key path
             except Exception as e:  # noqa: BLE001
                 errors.append(e)
     finally:
@@ -144,3 +153,18 @@ def test_create_app_invalid_overlay_falls_back(tmp_cfg):
     assert list(app.state.cfg.models.models) == before
     rows = app.state.db.query("SELECT type FROM events WHERE run_id='system'")
     assert [r["type"] for r in rows] == ["error"]
+
+
+def test_save_secret_rejects_control_chars(tmp_path):
+    for bad in ("a\nB=c", "a\rb", "a\x00b"):
+        with pytest.raises(ValueError):
+            save_secret(tmp_path, "AUTOMINDS_KEY_X", bad)
+    assert not (tmp_path / "secrets.env").exists()
+
+
+def test_load_secrets_tolerates_comments_blanks_and_crlf(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUTOMINDS_KEY_Z", raising=False)
+    (tmp_path / "secrets.env").write_text("# note\n\n  AUTOMINDS_KEY_Z = abc123 \r\n")
+    load_secrets(tmp_path)
+    assert os.environ["AUTOMINDS_KEY_Z"] == "abc123"
+    monkeypatch.delenv("AUTOMINDS_KEY_Z")

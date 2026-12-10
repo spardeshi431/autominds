@@ -27,9 +27,12 @@ def _read_secrets(data_dir: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     if path.is_file():
         for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
             name, sep, value = line.partition("=")
             if sep and name.strip():
-                out[name.strip()] = value
+                out[name.strip()] = value.strip()
     return out
 
 
@@ -40,6 +43,8 @@ def load_secrets(data_dir: Path) -> None:
 
 
 def save_secret(data_dir: Path, env_name: str, value: str) -> None:
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("API key contains control characters")
     secrets = _read_secrets(data_dir)
     secrets[env_name] = value
     path = _secrets_path(data_dir)

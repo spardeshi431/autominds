@@ -95,8 +95,8 @@ def test_closed_model_refused(gw_client, db):
     assert db.one("SELECT status, model_key FROM llm_calls")["status"] == "error"
 
 
-def test_unknown_model_400(gw_client, db):
-    r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "model": "nope"})
+def test_unknown_model_400_when_nothing_to_fall_back_to(gw_client, db):
+    r = gw_client.post("/g/r1/-/-/v1/chat/completions", json={**BODY, "model": "nope"})
     assert r.status_code == 400
     assert db.one("SELECT status FROM llm_calls")["status"] == "error"
 
@@ -376,3 +376,13 @@ def test_ts_start_is_the_true_start(gw, db):
     gw.chat("r1", "developer", None, dict(BODY))
     start = datetime.fromisoformat(db.one("SELECT ts_start FROM llm_calls")["ts_start"])
     assert (start - before).total_seconds() < 0.2
+
+
+@respx.mock
+def test_stale_model_key_falls_back_to_ladder(gw, db):
+    respx.post(URL).mock(return_value=ok())
+    gw.chat("r1", "developer", None, {**BODY, "model": "removed-by-swap"})
+    row = db.one("SELECT model_key, status FROM llm_calls")
+    assert (row["model_key"], row["status"]) == ("qwen3-coder", "ok")
+    ev = db.one("SELECT summary FROM events WHERE type='fallback'")
+    assert ev["summary"] == "model removed-by-swap is no longer configured; using qwen3-coder"

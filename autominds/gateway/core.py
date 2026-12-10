@@ -228,6 +228,12 @@ class Gateway:
             return [requested]
         return [requested] + [k for k in ladder if k != requested]
 
+    def _refuse(self, run_id, agent, task_id, key, body, stream, exc, status):
+        msg = str(exc.args[0]) if exc.args else key
+        self._record(run_id, agent, task_id, key, None, None, time.monotonic(), 0, 0, False,
+                     None, "error", msg, stream, body, None)
+        raise GatewayError(msg, status, {"error": {"message": msg, "type": "invalid_request_error"}})
+
     def _drive(self, run_id, agent, task_id, body, stream, attempt, fallback=True, retry=True):
         """Try each model in order: transient failures are retried on the same model (backoff,
         Retry-After, at most MAX_WAIT_PER_MODEL_S of waiting), any other failure falls back to
@@ -240,12 +246,16 @@ class Gateway:
         for i, key in enumerate(order):
             try:
                 model, provider = self.cfg.resolve(key)
-            except (ModelNotAllowed, UnknownModel) as e:
-                status = 403 if isinstance(e, ModelNotAllowed) else 400
-                msg = str(e.args[0]) if e.args else key
-                self._record(run_id, agent, task_id, key, None, None, time.monotonic(), 0, 0, False,
-                             None, "error", msg, stream, body, None)
-                raise GatewayError(msg, status, {"error": {"message": msg, "type": "invalid_request_error"}})
+            except UnknownModel as e:
+                if i + 1 < len(order):  # removed by a live model swap: go on down the ladder
+                    self.bus.emit(run_id, EventType.FALLBACK, agent,
+                                  f"model {key} is no longer configured; using {order[i + 1]}",
+                                  task_id, from_model=key, to_model=order[i + 1],
+                                  reason="unknown model")
+                    continue
+                self._refuse(run_id, agent, task_id, key, body, stream, e, 400)
+            except ModelNotAllowed as e:
+                self._refuse(run_id, agent, task_id, key, body, stream, e, 403)
             payload = {k: v for k, v in body.items() if k not in ROUTING_FIELDS}
             payload["model"] = model.model_id
             if provider.usage_accounting:

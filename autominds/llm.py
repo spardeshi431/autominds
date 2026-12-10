@@ -7,7 +7,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from autominds.config import ModelsConfig
+from autominds.config import ModelsConfig, UnknownModel
 from autominds.events import EventType
 from autominds.gateway.core import AGENT_ROLE, Gateway
 
@@ -81,12 +81,20 @@ class LLM:
     def __init__(self, gateway: Gateway, run_id: str, models: ModelsConfig):
         self.gateway, self.run_id, self.models = gateway, run_id, models
 
+    def _json_mode(self, agent: str, model_key: str) -> bool:
+        try:
+            return self.models.resolve(model_key)[0].json_mode
+        except UnknownModel:  # pinned key removed by a live swap: the gateway falls to the ladder
+            ladder = self.models.ladder(AGENT_ROLE[agent])
+            model = self.models.models.get(ladder[0]) if ladder else None
+            return model is not None and model.json_mode
+
     def _call(self, agent: str, messages: list[dict], task_id: int | None, model_key: str,
               max_tokens: int, temperature: float | None, json_mode: bool = False) -> str:
         body: dict = {"model": model_key, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             body["temperature"] = temperature
-        if json_mode and self.models.resolve(model_key)[0].json_mode:
+        if json_mode and self._json_mode(agent, model_key):
             body["response_format"] = {"type": "json_object"}
         resp = self.gateway.chat(self.run_id, agent, task_id, body)
         try:

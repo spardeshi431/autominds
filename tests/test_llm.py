@@ -146,3 +146,21 @@ def test_reply_without_message_content_is_an_invalid_reply_not_a_crash(bus):
     llm = LLM(gw, "r1", _models())
     assert llm.text("analyst", [{"role": "user", "content": "x"}]) == ""
     assert llm.json("analyst", [{"role": "user", "content": "x"}], Out) == Out(name="a", count=1)
+
+
+def test_json_with_stale_pinned_model_key_does_not_raise(bus, fake_gateway):
+    gw = fake_gateway(GOOD)
+    llm = LLM(gw, "r1", _models())
+    out = llm.json("analyst", [{"role": "user", "content": "x"}], Out, model_key="gone")
+    assert out.count == 1
+    assert gw.requests[0]["model"] == "gone"
+    assert gw.requests[0]["response_format"] == {"type": "json_object"}
+
+
+def test_pinned_closed_model_still_raises_model_not_allowed(bus, fake_gateway):
+    from autominds.config import ModelNotAllowed
+    mc = _models()
+    mc.models["closed"] = mc.models["m1"].model_copy(update={"key": "closed", "open_weight": False})
+    llm = LLM(fake_gateway(GOOD), "r1", mc)
+    with pytest.raises(ModelNotAllowed):
+        llm.json("analyst", [{"role": "user", "content": "x"}], Out, model_key="closed")

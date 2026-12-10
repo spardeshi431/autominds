@@ -1,0 +1,142 @@
+
+<!-- ================================================================ 1. ONE PAGE -->
+<section class="chapter" id="s1">
+  <h1 class="ch"><span class="num">Chapter 1</span>AutoMinds in one page</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">AutoMinds is an <strong>autonomous software factory</strong>. Give it a Git repository (which may be empty) and a problem statement in plain English. It reads the code, writes a spec, plans small tasks, has a coding agent build each one with tests, checks and reviews every change, merges and pushes only passing work, then checks the result, starts the app and writes a report. People watch; they do not write code.</p>
+
+  <figure>
+  <svg viewBox="0 0 640 84" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" role="img" aria-label="The production line">
+    <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#736A85"/></marker></defs>
+    <rect x="0" y="0" width="640" height="84" rx="8" fill="#F7F0FD"/>
+    <g font-size="10.5" font-weight="600" text-anchor="middle">
+      <rect x="14" y="22" width="92" height="40" rx="6" fill="#fff" stroke="#9900E6" stroke-width="1.5"/><text x="60" y="40">Repo +</text><text x="60" y="53">problem</text>
+      <rect x="134" y="22" width="92" height="40" rx="6" fill="#fff" stroke="#9900E6" stroke-width="1.5"/><text x="180" y="40">Understand</text><text x="180" y="53" font-weight="400" font-size="9" fill="#736A85">Scout, Standards</text>
+      <rect x="254" y="22" width="92" height="40" rx="6" fill="#fff" stroke="#9900E6" stroke-width="1.5"/><text x="300" y="40">Specify, plan</text><text x="300" y="53" font-weight="400" font-size="9" fill="#736A85">Analyst, Planner</text>
+      <rect x="374" y="22" width="112" height="40" rx="6" fill="#fff" stroke="#11CAE6" stroke-width="1.5"/><text x="430" y="40">Build each task</text><text x="430" y="53" font-weight="400" font-size="9" fill="#736A85">code, test, review, merge</text>
+      <rect x="514" y="22" width="112" height="40" rx="6" fill="#fff" stroke="#9900E6" stroke-width="1.5"/><text x="570" y="40">Finish</text><text x="570" y="53" font-weight="400" font-size="9" fill="#736A85">QA, deploy, report</text>
+    </g>
+    <g stroke="#736A85" stroke-width="1.4" marker-end="url(#a1)"><line x1="106" y1="42" x2="132" y2="42"/><line x1="226" y1="42" x2="252" y2="42"/><line x1="346" y1="42" x2="372" y2="42"/><line x1="486" y1="42" x2="512" y2="42"/></g>
+  </svg>
+  <figcaption><b>Figure 1.</b> The whole idea in one line. The detailed station-by-station picture is Figure 3 in chapter 4.</figcaption>
+  </figure>
+
+  <div class="callout plain"><span class="ttl">In plain words</span>
+    <p>Think of a small factory with a production line. Each <strong>station</strong> does one job: one worker studies the existing code, one writes down exactly what must be built, one cuts the job into small pieces, one builds each piece, an inspector tests it, a second worker reviews it, and only then is it shipped. A defect goes back to the builder. A foreman (the <strong>orchestrator</strong>) moves work along the line by written rules, never by guesswork.</p>
+  </div>
+
+  <h2>What makes it different</h2>
+  <div class="grid4">
+    <div class="card"><h4>Open-weight only</h4><p>Runs on open-weight models, the only kind the event allows; refuses any other model in competition mode.</p></div>
+    <div class="card"><h4>Autonomous</h4><p>Questions time out to a default; a watchdog restarts a crashed server and the run resumes.</p></div>
+    <div class="card"><h4>Honest</h4><p>Every reported number comes from its own database, never from a model. Human inputs are counted.</p></div>
+    <div class="card"><h4>Freeze-aware</h4><p>Pushes after every merge, stops new work at 15:00 and pushes again before the 15:30 freeze.</p></div>
+  </div>
+
+  <h2>At a glance</h2>
+  <table class="facts compact">
+    <tbody>
+      <tr><td>You give it</td><td>A repository URL (or an empty repo), a target branch (default <code>main</code>), a problem statement, optional standards documents.</td></tr>
+      <tr><td>It gives back</td><td>Merged, pushed commits with tests; spec, plan, reviews and <code>REPORT.md</code>; a live portal; status posts; an exportable audit log.</td></tr>
+      <tr><td>You start it with</td><td><code>autominds start</code>, then the portal at <code>http://localhost:8100</code>; or headless with <code>autominds run</code>.</td></tr>
+      <tr><td>Who writes, who checks</td><td>A borrowed coding agent (OpenCode or mini-swe-agent) writes the code; AutoMinds checks it with real test runs, rule checks, a second model's review and a final acceptance check.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ================================================================ 2. GENAI BASICS -->
+<section class="chapter" id="s2">
+  <h1 class="ch"><span class="num">Chapter 2</span>GenAI basics for newcomers</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">Every later chapter uses a small set of words: model, prompt, token, context window, JSON mode, provider, agent. This chapter explains each one in plain language, then shows where it appears in AutoMinds. If you already build with language models, skim the turquoise boxes and move on.</p>
+
+  <h2 id="s2-words"><span class="n">2.1</span>Model, prompt, response</h2>
+  <p>A <strong>large language model</strong> (LLM, or just &ldquo;model&rdquo;) is a program trained on a very large amount of text to continue text. You send it some text, and it writes more text that is likely to follow. That simple trick is enough to answer questions, summarise documents, and write and fix code.</p>
+  <p>What you send is the <strong>prompt</strong>. What comes back is the <strong>response</strong> (also called the completion). Chat models take a list of <strong>messages</strong>, each with a role: <code>system</code> (standing instructions), <code>user</code> (the request) and <code>assistant</code> (the model's earlier replies).</p>
+  <div class="callout plain"><span class="ttl">In plain words</span>
+    <p>A model is like a very well-read new colleague with no memory. Each time you talk to it, it knows only what is written in front of it at that moment. It has never seen your repository unless you paste the relevant parts into the request. Most of the engineering in AutoMinds is about deciding <em>what to put in front of the model</em>, and checking what comes back.</p>
+  </div>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p>AutoMinds keeps its prompts as Jinja2 templates in <code>prompts/*.md</code> (<code>analyst.md</code>, <code>planner.md</code>, <code>reviewer.md</code>, <code>developer_brief.md</code> and others), rendered by <code>autominds/prompts.py</code> in strict mode, so a missing variable fails loudly instead of sending an incomplete prompt. Station calls go through <code>autominds/llm.py</code> (<code>LLM.text</code> and <code>LLM.json</code>), which sends one <code>user</code> message per request.</p>
+  </div>
+
+  <h3>Tokens, and what they cost</h3>
+  <p>Models do not read letters or words; they read <strong>tokens</strong>, small chunks of text. In English a token is roughly four characters, or about three quarters of a word. Providers count tokens in both directions: <strong>input tokens</strong> (the prompt) and <strong>output tokens</strong> (the response), and they charge a price <strong>per million tokens</strong>, usually higher for output.</p>
+  <div class="grid2">
+    <div class="card"><h4>A worked token count</h4>
+      <p>The Todo API problem statement, <em>&ldquo;Build a small todo service with a health endpoint, persistence and validation&rdquo;</em>, is 77 characters. AutoMinds' fallback estimate (characters divided by four, rounded up) gives <strong>20 tokens</strong>. A real tokenizer gives a similar but not identical number, so AutoMinds uses the provider's own count whenever the provider reports one.</p></div>
+    <div class="card"><h4>A worked cost</h4>
+      <p>One call in the sample run sent 1,300 input tokens and received 320 output tokens from <code>deepseek-v3.2</code>, priced at $0.28 per million input and $0.42 per million output:</p>
+      <p>1,300 &times; 0.28 / 1,000,000 + 320 &times; 0.42 / 1,000,000 = <strong>$0.0005</strong>.</p>
+      <p>The whole sample run used 56.1k tokens for about $0.02.</p></div>
+  </div>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p><code>autominds/gateway/usage.py</code>: <code>cost_usd = (prompt_tokens &times; price_in_per_m + completion_tokens &times; price_out_per_m) / 1,000,000</code>, with prices from the model's entry in the active model set. Token counts come from the provider's <code>usage</code> object; when it is missing, <code>estimate_tokens</code> uses <code>ceil(len(text) / 4)</code> and the row is flagged <code>tokens_estimated = 1</code>. For OpenRouter the gateway also asks for usage accounting and stores the provider's own cost figure next to ours in <code>provider_cost_usd</code>.</p>
+  </div>
+  <div class="callout watch"><span class="ttl">Watch out</span>
+    <p>Models connected from the portal are saved with prices of $0 per million tokens, because the Connect form has no price fields. Their cost then shows as $0.00 (see Figure 7). Token counts are still recorded; the organizers' own meter is the reference for spend on the day.</p>
+  </div>
+
+  <h3>Context window</h3>
+  <p>The <strong>context window</strong> is the most tokens a model can take into account at once: the prompt and the response together. Anything outside it simply does not exist for the model. Bigger windows let you send more, but every extra token costs money and time, and models tend to lose focus when the useful part is buried in a long prompt.</p>
+  <div class="callout plain"><span class="ttl">In plain words</span>
+    <p>The context window is the size of the desk. You can only work with the papers that fit on it. AutoMinds keeps the desk tidy: each station gets only the papers it needs for its job, trimmed to a fixed size. Chapter 8 lists exactly what goes on each desk.</p>
+  </div>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p>Each model entry has a <code>context</code> field (default 32,768 tokens) that is stored and shown in the API, but AutoMinds does not size prompts from it. It trims with fixed character budgets instead, for example 6,000 characters of <code>context.md</code> for the Analyst and Planner, and 40,000 characters of file content in a developer brief.</p>
+  </div>
+
+  <h3>Temperature</h3>
+  <p><strong>Temperature</strong> controls how adventurous the model is when it picks the next token. At 0 it almost always picks the most likely continuation, so answers are repeatable. Higher values give more varied, more creative answers. A factory wants predictable output, so AutoMinds asks for low temperatures: 0.2 for its station calls and 0.0 for the probe's capability checks.</p>
+
+  <h3>JSON mode and structured output</h3>
+  <p>A model's answer is free text. A program needs data it can read, so AutoMinds asks most stations to reply in <strong>JSON</strong>, a simple machine-readable format, following an exact <strong>schema</strong> (a description of the fields and their types). Many providers support a <strong>JSON mode</strong> that forces the reply to be valid JSON.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p><code>LLM.json(agent, messages, schema)</code> adds <code>response_format: {"type": "json_object"}</code> when the model's <code>json_mode</code> is on, extracts JSON from the reply (a fenced block first, otherwise the outermost <code>{&hellip;}</code> or <code>[&hellip;]</code> span), and validates it with the pydantic schema. If parsing or validation fails, it asks the same model once more, quoting the exact errors. If that fails too, it escalates to the next model on the role's ladder for two more tries, then raises <code>LLMOutputError</code>. JSON calls allow up to 8,192 output tokens; text calls 4,096.</p>
+  </div>
+  <div class="callout watch"><span class="ttl">Watch out</span>
+    <p>Some servers reject the <code>response_format</code> field with an HTTP 400 error. On the Models page, untick <strong>JSON mode</strong> for that model and press <strong>Save &amp; use</strong>. AutoMinds still validates the JSON itself; it just stops asking the server to enforce it.</p>
+  </div>
+
+  <h2 id="s2-models"><span class="n">2.2</span>Model families, sizes and open weights</h2>
+  <p>A model <strong>family</strong> is a line of models from the same lab, trained in similar ways: Qwen, DeepSeek, GLM, Llama, gpt-oss, Kimi, Mistral and others. Models in one family tend to make similar mistakes, which is why AutoMinds prefers a reviewer from a <em>different</em> family than the developer.</p>
+  <p>Model names often carry a <strong>size</strong>: the number of <strong>parameters</strong> (the learned numbers inside the model), in billions. <code>Llama-3.3-70B</code> has 70 billion. Bigger models are usually stronger, slower and more expensive.</p>
+  <p>Some models are a <strong>mixture of experts</strong> (MoE). They contain many specialist sub-networks and use only a few of them for each token. Their names can show both numbers: <code>Qwen3-Coder-480B-A35B</code> has 480 billion parameters in total, of which about 35 billion are <strong>active</strong> for any one token. That makes it cheaper to run than a dense 480B model while keeping much of its knowledge.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p><code>autominds/ladders.py</code> reads the size from the model id: the largest <code>&lt;n&gt;b</code> token (so <code>480b</code> wins over <code>a35b</code>), or <code>8x7b</code> read as 56. Ids without a size are looked up in a built-in table (<code>KNOWN_SIZES_B</code>: DeepSeek-V3 and R1 671B, Kimi-K2 1000B, GLM-4.5, 4.6 and 4.7 355B, GLM-4.5-Air 106B, Qwen3-Coder 480B and others). Anything still unknown gets the median of the known sizes (100B if none is known). The family is guessed from the id the same way (<code>guess_family</code>).</p>
+  </div>
+
+  <h3>Open-weight versus closed models</h3>
+  <p>An <strong>open-weight</strong> model publishes its parameters (its &ldquo;weights&rdquo;), so anyone can download it and run it on their own servers. A <strong>closed</strong> model is available only through its vendor's service. The Buildathon allows only open-weight models, provided by the organizers on the day, so AutoMinds was built and tested with open-weight models from the start.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p>Every model entry carries an <code>open_weight</code> flag. With <code>competition_mode: true</code> in <code>config/models.yaml</code> (the shipped setting), <code>ModelsConfig.resolve()</code> raises <code>ModelNotAllowed</code> for a closed model, <code>ladder()</code> silently leaves closed models out of every role ladder, and the gateway answers a direct request for one with HTTP 403. The shipped config includes one closed model, <code>qwen3.5-flash</code>, precisely so that this refusal can be seen and tested.</p>
+  </div>
+
+  <h2 id="s2-api"><span class="n">2.3</span>Providers, API keys and streaming</h2>
+  <p>A <strong>provider</strong> is a service that hosts models and answers requests over the internet: OpenRouter, OpenCode Zen, or on Saturday the organizers' own server. You reach it at an <strong>endpoint</strong>, a web address. The common part of the provider's addresses is the <strong>base URL</strong>, for example <code>https://openrouter.ai/api/v1</code>. An <strong>API key</strong> is the password that identifies you and your bill; it is sent with every request.</p>
+  <p>Most providers today speak the same &ldquo;dialect&rdquo;, the <strong>OpenAI-compatible API</strong>: chat requests go to <code>{base URL}/chat/completions</code>, and the list of models is at <code>{base URL}/models</code>. Because of that, AutoMinds can switch provider by changing a URL and a key.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p>The gateway posts to <code>provider.base_url + "/chat/completions"</code> with <code>Authorization: Bearer &lt;key&gt;</code>, where the key is read from the environment variable named by the provider's <code>api_key_env</code> (for example <code>OPENROUTER_API_KEY</code>). Model discovery on the portal calls <code>GET {base URL}/models</code> and reads the <code>id</code> of each entry in <code>data</code>.</p>
+  </div>
+  <p><strong>Streaming</strong> means the reply arrives in small pieces as it is generated, instead of all at once at the end. Coding agents use streaming so they can react quickly. The pieces travel as <strong>server-sent events</strong> (SSE), a simple web format for a stream of messages; the AutoMinds portal uses the same format to show live progress.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p><code>Gateway.chat_stream()</code> passes the provider's bytes through unchanged, while it collects the text, any tool calls and the usage numbers. It sets <code>stream_options.include_usage</code> so the provider reports token counts in the final chunk, and writes one <code>llm_calls</code> row when the stream ends (or the client disconnects).</p>
+  </div>
+
+  <h2 id="s2-agents"><span class="n">2.4</span>Hallucination, agents and tool calls</h2>
+  <h3>Hallucination, and why everything is verified</h3>
+  <p>A model can produce text that sounds confident and is simply wrong: a function that does not exist, a test result it never saw, a file path it invented. This is called <strong>hallucination</strong>. It is not lying; the model is continuing text plausibly, and plausible is not the same as true.</p>
+  <div class="callout plain"><span class="ttl">In plain words</span>
+    <p>AutoMinds treats every model answer as a draft from a talented but unreliable colleague. It never takes the model's word that &ldquo;the tests pass&rdquo;; it runs the tests itself. It never accepts a test name the model mentions unless that name exists in the code. It never lets a model write the numbers in a status report.</p>
+  </div>
+
+  <h3>Chat versus agent</h3>
+  <p>A <strong>chat</strong> is one question and one answer. An <strong>agent</strong> is a loop: the model decides on an action, a program carries it out, the model sees the result and decides the next action, until the job is done. A <strong>coding agent</strong> is an agent whose actions are reading files, editing files and running shell commands inside a code repository.</p>
+  <p>The actions are made through <strong>tool calls</strong>: instead of plain text, the model replies with a structured request such as &ldquo;run the command <code>pytest -q</code>&rdquo;, the agent program runs it, and the output goes back to the model in the next message.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p>AutoMinds does not write its own coding agent. Its Developer station drives a borrowed one, called the <strong>hands</strong>: OpenCode (npm <code>opencode-ai@1.19.6</code>) by default, or mini-swe-agent 2.4.6. Both are pointed at AutoMinds' own gateway, so every model call they make, including tool calls, is recorded. The Observability page shows tool calls in the request and response of each call. Chapter 7 covers the hands in detail.</p>
+  </div>
+
+  <h3>Why AutoMinds never trusts a model's numbers</h3>
+  <p>Models are poor at counting and arithmetic, and they will happily report numbers they cannot know. The organizers judge &ldquo;honest status&rdquo;. So every figure AutoMinds publishes (task 3 of 5, 14 of 14 tests passing, $0.02, 56.1k tokens) comes from a database query over things it actually recorded: test runs it executed, commits it made, model calls that passed through its gateway. The Reporter's prompt even tells the model: &ldquo;Use only the facts below. Do not invent or recompute numbers.&rdquo; The model writes only a short narrative; the tables in <code>REPORT.md</code> are built from the database.</p>
+</section>

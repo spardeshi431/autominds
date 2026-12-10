@@ -1,0 +1,140 @@
+
+<!-- ================================================================ 9. SAFETY -->
+<section class="chapter" id="s9">
+  <h1 class="ch"><span class="num">Chapter 9</span>Safety, honesty and the rules</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">A factory that runs code written by a model, on the team's own machine, with the team's API keys, needs firm rules. This chapter lists them, and how each one is enforced in code rather than left to good intentions.</p>
+
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Three promises. Keys stay secret: they are never shown, logged, committed or handed to the coding agent. Untrusted commands run with as little as possible: no keys in their environment and a list of commands they may never run. And every number the factory reports is counted, not claimed.</p></div>
+
+  <h2><span class="n">9.1</span>Keys and secrets</h2>
+  <table class="compact">
+    <thead><tr><th style="width:28%">Rule</th><th>How it is enforced</th></tr></thead>
+    <tbody>
+      <tr><td>Keys are never committed</td><td><code>.env</code> and the whole <code>data/</code> folder are in <code>.gitignore</code>. Portal-entered keys live only in <code>data/secrets.env</code>.</td></tr>
+      <tr><td>Keys are never shown</td><td>The API returns only <code>key_set</code> and a hint with the last 4 characters. The key box in the portal is a password field and is emptied after saving.</td></tr>
+      <tr><td>Keys are never logged</td><td>The gateway adds the <code>Authorization</code> header itself; <code>llm_calls</code> stores only the request body. The &ldquo;model set updated&rdquo; event records counts, not keys.</td></tr>
+      <tr><td>Key file is private</td><td><code>data/secrets.env</code> is created with mode 0600 (readable by its owner only) and replaced atomically.</td></tr>
+      <tr><td>Keys stay with their URL</td><td>A stored key is reused for model discovery and saving only when the provider name and base URL are unchanged; discovery refuses redirects, so a stored key is never sent to another address.</td></tr>
+      <tr><td>Agents and repo commands get no keys</td><td>The coding agent gets a short allow-list of variables and the placeholder key <code>local</code>. Repo commands get an allow-list from which every name containing KEY, TOKEN, SECRET, PASSW, CREDENTIAL or AUTH is removed.</td></tr>
+      <tr><td>No secrets in commits</td><td>The Gate fails a change that adds something that looks like an AWS access key, a private key, an <code>sk-</code> API key or a GitHub token.</td></tr>
+      <tr><td>No token in the repo URL</td><td>The repository URL is stored in the database and shown in the portal, so it must never contain a token. Use an SSH remote, or an HTTPS remote with a git credential helper that reads <code>GIT_PUSH_TOKEN</code> from the environment. AutoMinds itself never reads <code>GIT_PUSH_TOKEN</code>.</td></tr>
+    </tbody>
+  </table>
+
+  <h2><span class="n">9.2</span>Running untrusted commands</h2>
+  <p>The repository's own commands (install, build, lint, test, run) and the coding agent's actions are code nobody on the team has read. They run on the host machine, not in a container, so AutoMinds limits what they can see and do.</p>
+  <ul>
+    <li><strong>Deny-list.</strong> Before a repo command runs, it is checked against the patterns in <code>deny_patterns</code> (<code>config/factory.yaml</code>): <code>sudo</code>, <code>rm -rf /</code>, <code>git push &hellip; --force</code>, <code>mkfs</code>, the shell fork bomb <code>:(){</code>, and piping <code>curl</code> into a shell. A match is refused, logged as a <code>tool.denied</code> event, and reported by the Gate (&ldquo;command denied: test&rdquo;).</li>
+    <li><strong>Environment allow-list.</strong> Repo commands see only harmless and build-tool variables (<code>PATH</code>, <code>HOME</code>, locale, proxies, certificate paths, and prefixes such as <code>JAVA_</code>, <code>MAVEN_</code>, <code>NODE_</code>, <code>PIP_</code>, <code>UV_</code>, <code>DOCKER_</code>), minus anything that looks like a secret, and never AutoMinds' own Python environment.</li>
+    <li><strong>Timeouts and process groups.</strong> Every command has a timeout (900 s by default) and runs in its own process group, which is killed on exit, so a hung test server cannot outlive its command.</li>
+    <li><strong>Non-interactive git.</strong> Git runs with prompts disabled (<code>GIT_TERMINAL_PROMPT=0</code>, SSH in batch mode), so a missing credential fails fast instead of hanging.</li>
+    <li><strong>The agent cannot commit.</strong> OpenCode is denied <code>git commit</code>, <code>git push</code>, <code>git checkout</code>, <code>git reset</code> and <code>sudo</code>. The factory stages and commits only after the Gate has passed.</li>
+  </ul>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The deny-list is a seatbelt, not a sandbox: a determined command can do harm that no pattern names. Docker sandboxing was explicitly left out of version 1. Run AutoMinds on a machine and account set up for this purpose, not on one with production credentials. The factory's own fixed git commands are marked trusted and skip the deny-list; they are written in code, not supplied by the repo.</p></div>
+
+  <h2><span class="n">9.3</span>Honesty</h2>
+  <ul>
+    <li><strong>Numbers come from the database.</strong> Status posts, the Floor's tiles, the Runs list and <code>REPORT.md</code> are all computed by <code>compute_metrics()</code> and the Reporter's SQL queries over recorded rows. Models write prose, never figures.</li>
+    <li><strong>Every model call is recorded.</strong> Because the coding agent is pointed at the gateway, its calls are recorded like everyone else's; there is no unmetered path to a model.</li>
+    <li><strong>Inputs are kept apart.</strong> Human inputs (answers, manual pause, resume, abort, manual restarts), external inputs (change requests) and watchdog restarts are three separate counts (chapter 3). The portal reminds users under the controls: &ldquo;Manual controls are recorded as human interventions.&rdquo;</li>
+    <li><strong>Only open-weight models.</strong> Competition mode refuses closed models at every level: ladders, gateway and Test button.</li>
+    <li><strong>Nothing is hidden.</strong> Every decision (an ambiguity resolved, an escalation, a skipped task, a deferred change request, &ldquo;merged with open review items&rdquo;) is a <code>decision</code> event with its reason, and <code>REPORT.md</code> lists them.</li>
+  </ul>
+
+  <h2><span class="n">9.4</span>One instance, on this machine</h2>
+  <ul>
+    <li><strong>Single-instance lock.</strong> Only one AutoMinds process may own <code>data/</code> (<code>data/autominds.lock</code>). A second <code>serve</code>, <code>run</code>, <code>resume</code> or <code>bench</code> exits with code 3: &ldquo;another AutoMinds process is using data &mdash; use the portal or POST /api/runs&rdquo;.</li>
+    <li><strong>Localhost by default.</strong> The server listens on <code>127.0.0.1</code>. The portal and the gateway have no login: <code>--host 0.0.0.0</code> shares the portal on the network but also lets anyone there use the gateway and spend the provider keys. Use it only on a network you trust.</li>
+  </ul>
+</section>
+
+<!-- ================================================================ 10. TIME -->
+<section class="chapter" id="s10">
+  <h1 class="ch"><span class="num">Chapter 10</span>Time: checkpoint, freeze and late change requests</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">Only what is pushed before 15:30 counts. AutoMinds therefore knows the time of day and behaves differently as the freeze approaches: it keeps the target branch green and pushed at all times, stops starting new work half an hour before the end, and makes sure the final state is pushed before the clock runs out.</p>
+
+  <figure>
+  <svg viewBox="0 0 640 232" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" role="img" aria-label="Freeze clock">
+    <text x="20" y="16" font-size="10" font-weight="700" fill="#171717">The run window (Saturday, Asia/Kolkata)</text>
+    <rect x="40" y="30" width="504" height="18" fill="#d4f5fa"/>
+    <rect x="544" y="30" width="37" height="18" fill="#ffc2d1"/>
+    <rect x="581" y="30" width="19" height="18" fill="#FF174F"/>
+    <g font-size="8.8" fill="#171717" text-anchor="middle">
+      <line x1="40" y1="26" x2="40" y2="56" stroke="#171717"/><text x="40" y="68">10:30</text><text x="40" y="79" fill="#736A85">run starts</text>
+      <line x1="376" y1="26" x2="376" y2="56" stroke="#9900E6" stroke-width="1.6"/><text x="376" y="68" fill="#9900E6" font-weight="700">13:30</text><text x="376" y="79" fill="#736A85">checkpoint push</text>
+      <line x1="544" y1="26" x2="544" y2="56" stroke="#171717"/><text x="522" y="68">15:00</text>
+      <line x1="600" y1="26" x2="600" y2="56" stroke="#171717" stroke-width="1.6"/><text x="606" y="68" font-weight="700">15:30</text><text x="606" y="79" fill="#736A85">freeze</text>
+    </g>
+    <text x="200" y="43" font-size="9" text-anchor="middle" fill="#0a6f7f">normal: every merge is pushed at once</text>
+    <path d="M544,84 L40,110 M600,84 L600,110" stroke="#c9c3d3" stroke-dasharray="3 3"/>
+    <text x="20" y="104" font-size="10" font-weight="700" fill="#171717">The last 40 minutes, zoomed in</text>
+    <rect x="40" y="114" width="112" height="26" fill="#d4f5fa"/>
+    <rect x="152" y="114" width="224" height="26" fill="#ffc2d1"/>
+    <rect x="376" y="114" width="112" height="26" fill="#FF174F"/>
+    <rect x="488" y="114" width="112" height="26" fill="#736A85"/>
+    <g font-size="9.5" font-weight="700" text-anchor="middle">
+      <text x="96" y="131" fill="#0a6f7f">normal</text>
+      <text x="264" y="131" fill="#9a0f33">wind_down</text>
+      <text x="432" y="131" fill="#fff">final</text>
+      <text x="544" y="131" fill="#fff">frozen</text>
+    </g>
+    <g font-size="8.8" text-anchor="middle"><text x="152" y="153">15:00</text><text x="376" y="153">15:20</text><text x="488" y="153" font-weight="700">15:30</text></g>
+    <g font-size="8.4" fill="#171717">
+      <text x="160" y="172">No new task starts. A task in progress gets</text>
+      <text x="160" y="184">one last attempt, without escalation.</text>
+      <text x="160" y="196">Change requests are deferred.</text>
+      <text x="384" y="172">In-progress work is parked.</text>
+      <text x="384" y="184">Final QA, deploy, report,</text>
+      <text x="384" y="196">final push.</text>
+      <text x="496" y="172">Report only.</text>
+      <text x="496" y="184">Nothing more is</text>
+      <text x="496" y="196">committed.</text>
+    </g>
+    <text x="20" y="224" font-size="8.8" fill="#736A85">Times are the defaults in config/factory.yaml: checkpoint_at 13:30, freeze_at 15:30, wind_down_min 30, final_min 10, date 2026-12-12.</text>
+  </svg>
+  <figcaption><b>Figure 10.</b> The freeze clock's phases. Notice that the last half hour is split into three phases, each stricter than the one before.</figcaption>
+  </figure>
+
+  <h2><span class="n">10.1</span>The four phases</h2>
+  <table class="compact">
+    <thead><tr><th style="width:14%">Phase</th><th style="width:18%">Starts</th><th>What changes</th></tr></thead>
+    <tbody>
+      <tr><td><code>normal</code></td><td>&mdash;</td><td>Everything runs. Each merge is pushed at once; the checkpoint push happens at 13:30.</td></tr>
+      <tr><td><code>wind_down</code></td><td>Freeze &minus; 30 min (15:00)</td><td>No new task starts; tasks not started are skipped (&ldquo;freeze&rdquo;). A task in progress gets one last attempt on the first developer model, then is blocked if it still fails. A review that asks for changes is merged as it is, if the Gate passed, unless a test modification is unapproved. No coverage task. Change requests are no longer applied (&ldquo;deferred&rdquo;), and a run waiting for change requests finishes. Once the task in progress ends, the run moves on to Final QA, deploy and the report.</td></tr>
+      <tr><td><code>final</code></td><td>Freeze &minus; 10 min (15:20)</td><td>Work still in progress is parked on its branch. The coding agent's time limit never reaches into this phase. Final QA, deploy and the report run (if they have not already), then the final push.</td></tr>
+      <tr><td><code>frozen</code></td><td>Freeze (15:30)</td><td>No Final QA and no deploy, only the report. Parked edits are dropped rather than committed. The final push is tried once, without waiting.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The orchestrator looks at the clock at every step boundary, not continuously. A phase change or the checkpoint can therefore lag by as much as one coding-agent run (up to 20 minutes by default), which is why the agent's time limit is cut to end before the final phase.</p></div>
+
+  <h2><span class="n">10.2</span>Which days the clock applies to</h2>
+  <ul>
+    <li><strong>The event date.</strong> With the default settings, the phases apply only on <code>clock.date</code> (<code>2026-12-12</code>) in <code>Asia/Kolkata</code> time. On any other day the clock always says <code>normal</code>, so testing on Friday is never cut short.</li>
+    <li><strong>Per-run times for rehearsals.</strong> A run created with a freeze or checkpoint time (the New Run form's fields, <code>--freeze</code> and <code>--checkpoint</code>, or the bench) uses those times instead, <strong>anchored to the run's start</strong>: each HH:MM means its first occurrence at or after the moment the run was created, and the date check is skipped. A rehearsal can be run on any day, even across midnight.</li>
+  </ul>
+
+  <h2><span class="n">10.3</span>Checkpoint and pushes</h2>
+  <ul>
+    <li><strong>Every merge is pushed</strong> immediately (chapter 5), so the remote branch is always the latest green state.</li>
+    <li><strong>Checkpoint.</strong> At <code>checkpoint_at</code> (13:30) the factory pushes the target branch once more and logs a <code>checkpoint</code> event with the pushed commit's SHA. A failed checkpoint push is logged as the decision &ldquo;checkpoint push failed&rdquo; and retried a minute later. After a restart the checkpoint is not repeated if the event exists.</li>
+    <li><strong>Failed pushes are retried.</strong> A failed push sets <code>push_failing</code> (the Commits tile shows a &ldquo;push failing&rdquo; badge); it is retried about once a minute at step boundaries, before the final stations, and at the very end.</li>
+    <li><strong>Final push.</strong> Always attempted at the end of the run, whatever happened before: up to 3 tries 15 s apart (one try when frozen).</li>
+  </ul>
+  <p>To check the 13:30 checkpoint on the day, find the <code>checkpoint</code> event in the Observability audit log and compare its <code>sha</code> with the remote branch (<code>git ls-remote &lt;fork&gt; &lt;branch&gt;</code>).</p>
+
+  <h2><span class="n">10.4</span>Change requests, early and late</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A change request is like a client calling the factory mid-shift: &ldquo;tags must be case-insensitive&rdquo;. The factory does not start over. It updates the written spec, keeps every finished piece, re-plans only what is left (adding a follow-up job if a finished piece must change), and carries on. Until 15:00 a change request is always applied; after that it is noted as deferred, because there is no time left to do it safely.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:27%">When it arrives</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td>Before the Analyst has finished</td><td>It is simply added to the problem statement under a &ldquo;Change request&rdquo; heading.</td></tr>
+      <tr><td>During the task loop</td><td>At the next task boundary, the Analyst writes a new spec version (criteria marked added, changed or removed; ids kept stable), and the Planner replans only the unfinished work. Finished tasks stay; a finished task whose criteria changed gets a follow-up task. <code>plan_diff.md</code> and a <code>replan</code> event (with the plan before and after) record the change.</td></tr>
+      <tr><td>During the final stations (normal phase)</td><td>The run goes back to the task loop. The final stations then run again; their earlier rows are marked <code>superseded</code>, and the report is rewritten.</td></tr>
+      <tr><td>After the report, before 15:00</td><td>On the event day (or with per-run times), the run does not end after the report. It stays <code>running</code> in the state <em>awaiting change requests</em>, checking the inbox every 5 s, and applies a change request exactly as above. At the wind-down it finishes.</td></tr>
+      <tr><td>During the wind-down or later</td><td>Marked <code>deferred</code> with a decision event, and not applied.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>A change request moves through <code>pending</code> &#8594; <code>applying</code> (tagged with its spec version) &#8594; <code>applied</code>, or ends as <code>deferred</code>, or as <code>failed</code> after 3 failed tries (counted from its error events). If the replan fails, the old spec and plan are kept, <code>spec.json</code> is restored so it still matches <code>plan.json</code>, and the request returns to <code>pending</code> for the next boundary. Requests are applied strictly in order: a failing one holds back later ones. The replan's validation adds a rule: every criterion or contract item the change added or changed must be covered by a task that is not yet done. Waiting after the report is controlled by <code>await_change_requests</code> in <code>config/factory.yaml</code> (default <code>true</code>); a run without an active clock always ends right after the report.</p></div>
+</section>

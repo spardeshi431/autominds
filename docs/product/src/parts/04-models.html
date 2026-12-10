@@ -1,0 +1,183 @@
+
+<!-- ================================================================ 6. MODELS -->
+<section class="chapter" id="s6">
+  <h1 class="ch"><span class="num">Chapter 6</span>Models</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">On Saturday morning the organizers hand over the models: a provider address, an API key and some model names. AutoMinds has to use them well even if there is only one, and keep working if one goes down. This chapter explains the gateway every call passes through, how roles are given models, how to connect the organizers' models in a few clicks, and how the probe measures which model is good at what.</p>
+
+  <h2 id="s6-gateway"><span class="n">6.1</span>The Model Gateway</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The gateway is the factory's single front door to the models. Every request, from every station and from the borrowed coding agent, goes through it. At the door it decides which model to use, turns away models that are not allowed, tries again when a model is briefly busy, switches to a backup model when one is down, and writes every request and answer into the logbook with its tokens and cost. Because there is only one door, nothing is ever missing from the logbook.</p></div>
+  <p>The gateway speaks the same OpenAI-compatible language as the providers, so any tool that can talk to OpenAI can talk to it. The address itself carries the labels: which run, which agent, which task. That is how the borrowed coding agent's calls are attributed to the right task without changing the agent at all.</p>
+  <pre><code>http://localhost:8100/g/<span class="k">{run_id}</span>/<span class="k">{agent}</span>/<span class="k">{task_id}</span>/v1/chat/completions      <span class="c"># task_id "-" means no task</span></code></pre>
+
+  <figure>
+  <svg viewBox="0 0 640 250" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" role="img" aria-label="Retry and fallback">
+    <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#736A85"/></marker>
+    <marker id="a4r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#FF174F"/></marker></defs>
+    <rect x="8" y="98" width="136" height="58" rx="8" fill="#F7F0FD" stroke="#9900E6" stroke-width="1.4"/>
+    <text x="76" y="121" text-anchor="middle" font-size="10.5" font-weight="700">A station calls</text>
+    <text x="76" y="137" text-anchor="middle" font-size="9" fill="#736A85">agent: developer</text>
+    <text x="76" y="149" text-anchor="middle" font-size="9" fill="#736A85">(role ladder below)</text>
+    <rect x="196" y="48" width="196" height="50" rx="8" fill="#fff" stroke="#9900E6" stroke-width="1.5"/>
+    <text x="294" y="69" text-anchor="middle" font-size="10.5" font-weight="700">1. qwen3-coder-480b</text>
+    <text x="294" y="86" text-anchor="middle" font-size="8.8" fill="#736A85">first model on the ladder</text>
+    <path d="M360,48 C360,14 228,14 228,46" fill="none" stroke="#FF174F" stroke-width="1.3" marker-end="url(#a4r)"/>
+    <text x="294" y="11" text-anchor="middle" font-size="8.8" fill="#FF174F">transient error: wait 2, 5, 15, 30 s (at most 120 s in all), try again</text>
+    <rect x="196" y="160" width="196" height="50" rx="8" fill="#fff" stroke="#9900E6" stroke-width="1.5"/>
+    <text x="294" y="181" text-anchor="middle" font-size="10.5" font-weight="700">2. llama-3.3-70b</text>
+    <text x="294" y="198" text-anchor="middle" font-size="8.8" fill="#736A85">next model on the ladder</text>
+    <line x1="144" y1="118" x2="194" y2="80" stroke="#736A85" stroke-width="1.4" marker-end="url(#a4)"/>
+    <line x1="294" y1="98" x2="294" y2="158" stroke="#FF174F" stroke-width="1.4" marker-end="url(#a4r)"/>
+    <text x="302" y="122" font-size="8.8" fill="#FF174F">still failing, or a hard error</text>
+    <text x="302" y="134" font-size="8.8" fill="#FF174F">(for example HTTP 400, 401, 404):</text>
+    <text x="302" y="146" font-size="8.8" fill="#FF174F">fall back, log a fallback event</text>
+    <rect x="452" y="48" width="180" height="50" rx="8" fill="#fff" stroke="#11CAE6" stroke-width="1.5"/>
+    <text x="542" y="69" text-anchor="middle" font-size="10.5" font-weight="700">Answer returned</text>
+    <text x="542" y="86" text-anchor="middle" font-size="8.8" fill="#736A85">tokens and cost recorded</text>
+    <rect x="452" y="160" width="180" height="50" rx="8" fill="#fff" stroke="#FF174F" stroke-width="1.5"/>
+    <text x="542" y="181" text-anchor="middle" font-size="10.5" font-weight="700">All models failed</text>
+    <text x="542" y="198" text-anchor="middle" font-size="8.8" fill="#736A85">error event; the station fails</text>
+    <line x1="392" y1="73" x2="450" y2="73" stroke="#736A85" stroke-width="1.4" marker-end="url(#a4)"/>
+    <line x1="392" y1="172" x2="450" y2="90" stroke="#736A85" stroke-width="1.4" marker-end="url(#a4)"/>
+    <line x1="392" y1="196" x2="450" y2="190" stroke="#FF174F" stroke-width="1.4" marker-end="url(#a4r)"/>
+    <text x="8" y="240" font-size="9" fill="#171717">Every attempt, failed or successful, writes exactly one row to the <tspan font-family="JetBrains Mono, monospace" font-size="8.5">llm_calls</tspan> table.</text>
+  </svg>
+  <figcaption><b>Figure 4.</b> How one call is served. Notice the two different reactions to trouble: a short wait and a retry on the same model for temporary errors, and an immediate switch to the next model for everything else. The ladder shown is the sample developer ladder from Figure 6.</figcaption>
+  </figure>
+
+  <div class="callout hood"><span class="ttl">Under the hood: <code>autominds/gateway/core.py</code></span>
+    <ul>
+      <li><strong>Order.</strong> <code>_order()</code>: if the request names a model, that model first, then the rest of the role's ladder; if it names none (or <code>auto</code>), the ladder. The role comes from the agent name in the URL (<code>bakeoff</code> maps to <code>developer</code>).</li>
+      <li><strong>Refusal.</strong> A closed model in competition mode is refused with HTTP 403; an unknown model with 400, unless it was removed by a live model swap and a later model exists, in which case it is skipped with a <code>fallback</code> event. The refusal is recorded as an error row.</li>
+      <li><strong>Routing fields.</strong> <code>models</code>, <code>route</code> and <code>provider</code> are removed from the request, so a client cannot steer OpenRouter to a model the gateway did not choose. The model id sent upstream is the configured <code>model_id</code>.</li>
+      <li><strong>Retryable</strong> (same model): timeouts, connection errors, HTTP 408, 409, 425, 429 and every 5xx, a 200 reply that is not JSON or has no <code>choices</code>, and a stream whose first data line is an error. Waits are 2, 5, 15 and 30 s, or longer if the provider's <code>Retry-After</code> header asks, capped at 120 s of waiting per model. Each retry emits a <code>retry</code> event.</li>
+      <li><strong>Fallback</strong> (next model): any other failure, or retries exhausted. When every model fails, the provider's own error is passed back if it was a non-retryable HTTP error, otherwise HTTP 502.</li>
+      <li><strong>Recording.</strong> <code>_record()</code> writes one <code>llm_calls</code> row per attempt (run, agent, task, model, provider, start time, latency, prompt and completion tokens, estimated flag, cost, provider cost, status, error, stream flag, full request and response) and an <code>llm.call</code> event for each success. The upstream timeout is 300 s (10 s to connect).</li>
+      <li><strong>Test calls.</strong> <code>chat(..., fallback=False, retry=False)</code> makes exactly one attempt on exactly one model; the Test button and <code>autominds models test</code> use it.</li>
+    </ul>
+  </div>
+
+  <h2 id="s6-ladders"><span class="n">6.2</span>Roles and role ladders</h2>
+  <p>AutoMinds does not hard-wire a model into a station. Each station has a <strong>role</strong>, and each role has a <strong>ladder</strong>: an ordered list of models. The portal explains it in these words, which come straight from the code:</p>
+  <div class="callout plain"><span class="ttl">What is a role ladder? (the portal's own text)</span>
+    <p>&ldquo;A role ladder is the ordered list of models one factory role may use. The first model does the role's work. If it fails or is unavailable, the gateway falls back to the next model on the ladder. The developer also moves up to the next model after 3 failed fix attempts. The reviewer prefers a model from a different family than the one that wrote the code, so every change gets a second opinion. Only open-weight models may be used in competition mode.&rdquo;</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:12%">Role</th><th style="width:47%">Description (exact portal text)</th><th>Used by</th><th style="width:17%">Shipped ladder</th></tr></thead>
+    <tbody>
+      <tr><td><code>scout</code></td><td>reads the repository and summarises it; detects install/test/run commands.</td><td>Scout: <code>context.md</code>, and commands when detection fails</td><td>gpt-oss-120b, deepseek-v3.2</td></tr>
+      <tr><td><code>standards</code></td><td>turns the standards documents into a checklist for the reviewer.</td><td>Standards (only with documents)</td><td>gpt-oss-120b, deepseek-v3.2</td></tr>
+      <tr><td><code>analyst</code></td><td>turns the problem statement into a spec: acceptance criteria and the exact contract names.</td><td>Analyst, and spec updates for change requests</td><td>gpt-oss-120b, deepseek-v3.2</td></tr>
+      <tr><td><code>planner</code></td><td>splits the spec into small tasks with dependencies.</td><td>Planner, and replans</td><td>deepseek-v3.2, glm-4.7</td></tr>
+      <tr><td><code>developer</code></td><td>writes the code and tests for each task (through the coding agent).</td><td>The hands; escalation after 3 attempts</td><td>qwen3-coder, deepseek-v3.2</td></tr>
+      <tr><td><code>reviewer</code></td><td>reviews each change against the acceptance criteria before merge.</td><td>Reviewer</td><td>glm-4.7, deepseek-v3.2</td></tr>
+      <tr><td><code>qa</code></td><td>maps acceptance criteria to tests at the end.</td><td>Final QA</td><td>gpt-oss-120b, deepseek-v3.2</td></tr>
+      <tr><td><code>reporter</code></td><td>writes the run summary.</td><td>Reporter</td><td>gpt-oss-120b, deepseek-v3.2</td></tr>
+      <tr><td><code>probe</code></td><td>runs the model capability checks.</td><td>Probe, Test button, <code>models test</code></td><td>gpt-oss-120b, deepseek-v3.2</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 6.1. The nine roles. &ldquo;Shipped ladder&rdquo; is the pre-Saturday setting in <code>config/models.yaml</code> (OpenRouter models); on the day the organizers' models replace it.</p>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>A run refuses to start if any of the eight station roles (all but <code>probe</code>) has no usable model, and names the empty role. Ladders built by the portal or by auto-assignment hold at most 3 models and at least 1.</p></div>
+  <p>The reviewer's model is chosen per review, not just from the top of its ladder: AutoMinds takes the first reviewer-ladder model whose family differs from the model that wrote this task's code, then any model that is not the developer's, and only then the developer's own.</p>
+
+  <h2 id="s6-connect"><span class="n">6.3</span>Connecting models from the portal</h2>
+  <p>On the day nobody has to edit a configuration file. The <strong>Models</strong> page connects the organizers' models in a few steps, and the change applies at once, even to a run already in progress.</p>
+  <figure>
+    <img style="width:88%;margin:0 auto" src="assets/models-active-connect.png" alt="Active model set and Connect models panel">
+    <figcaption><b>Figure 5.</b> Models page, <em>Active model set</em> and <em>Connect models</em> (sample data: the provider &ldquo;organizers&rdquo; and its URL are placeholders). Notice the <strong>Portal</strong> badge, the key box showing only <code>key set &hellip;wxyz</code> (the last four characters, never the key), and the two models with their short keys, guessed families and the <em>Open weight</em> and <em>JSON mode</em> ticks.</figcaption>
+  </figure>
+  <ol>
+    <li><strong>Enter the provider.</strong> Under <em>Connect models</em>, type a provider name (for example <code>organizers</code>), the base URL (for example <code>https://host/v1</code>) and the API key.</li>
+    <li><strong>Discover models.</strong> AutoMinds asks the provider for its model list (<code>GET {base URL}/models</code>, with your key) and shows each id as a tick box. With 8 or fewer ids, all chat models are pre-ticked; with more, tick the ones you want. Ids that look like embedding, rerank, speech or guard models (<code>embed</code>, <code>rerank</code>, <code>whisper</code>, <code>tts</code>, <code>guard</code>, <code>moderation</code>) are never pre-ticked. You can also type an id and press <strong>Add</strong>.</li>
+    <li><strong>Check each model.</strong> The <em>key</em> is a short name used everywhere else (letters, digits, dot, underscore and hyphen; not <code>auto</code>). <em>Family</em> left blank is guessed from the id. <em>Open weight</em> is ticked by default; unticked, the model is shown as &ldquo;refused in competition mode&rdquo;. <em>JSON mode</em> is ticked by default; untick it for a server that rejects it.</li>
+    <li><strong>More providers.</strong> <strong>Add provider</strong> repeats the steps for another provider.</li>
+    <li><strong>Preview ladders</strong> shows the automatic role ladders without saving anything.</li>
+    <li><strong>Save &amp; use.</strong> The set is validated, saved, and applied immediately to new and running runs.</li>
+    <li><strong>Check the ladders</strong> in <em>Role ladders</em> (Figure 6), edit them if needed, and press <strong>Save ladders</strong>.</li>
+    <li><strong>Test</strong> each model in the <em>Providers and models</em> table (Figure 7, section 6.5).</li>
+  </ol>
+  <figure>
+    <img style="width:86%;margin:0 auto" src="assets/models-ladders.png" alt="Role ladders panel">
+    <figcaption><b>Figure 6.</b> <em>Role ladders</em> with the explainer open (sample data). With two models connected, the larger coding model <code>qwen3-coder-480b</code> leads the analyst, planner and developer ladders, while the smaller <code>llama-3.3-70b</code> leads the light roles and the reviewer (below the crop). Notice the automatic reason under each ladder and the &#8593; &#8595; &#10005; buttons and <em>Add model</em> list for editing.</figcaption>
+  </figure>
+
+  <h3>Where things are stored</h3>
+  <table class="compact">
+    <thead><tr><th style="width:30%">What</th><th>Where and how</th></tr></thead>
+    <tbody>
+      <tr><td>The connected set</td><td><code>data/models.local.yaml</code>: providers, models and roles, in the same format as <code>config/models.yaml</code>. While this file exists it <strong>replaces</strong> <code>config/models.yaml</code>. <code>competition_mode</code> always comes from <code>config/models.yaml</code>.</td></tr>
+      <tr><td>API keys</td><td><code>data/secrets.env</code>, one line per provider, <code>AUTOMINDS_KEY_&lt;NAME&gt;=&hellip;</code> (provider name upper-cased, other characters turned into <code>_</code>; &ldquo;organizers&rdquo; becomes <code>AUTOMINDS_KEY_ORGANIZERS</code>). File mode 0600 (owner only), written through a temporary file and an atomic rename, loaded at startup.</td></tr>
+      <tr><td>What the browser sees</td><td>Never the key. Only &ldquo;key set &hellip;abcd&rdquo; (the last 4 characters), or &ldquo;key set &hellip;set&rdquo; for keys shorter than 8 characters.</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>Keeping a key.</strong> Leave the key box empty on a later save to keep the stored key. A stored key is reused only for the <em>same provider name and the same base URL</em>: change the URL or rename the provider and you must type the key again (&ldquo;enter the API key to discover models at a new URL&rdquo;). This also means a stored key is never sent to a different address.</li>
+    <li><strong>Live apply.</strong> All parts of the server share one model-set object. Saving swaps its providers, models and roles in place, so the next model call of a running run already uses the new set. The coding agent's configuration is rewritten before every agent run, so it follows too.</li>
+    <li><strong>Revert.</strong> <strong>Use config file instead</strong> (with a confirmation) deletes <code>data/models.local.yaml</code> and switches back to <code>config/models.yaml</code> at once. Stored keys are kept. Ladders of a config-file set are read-only on the page.</li>
+    <li><strong>Audit.</strong> Each save logs a <code>decision</code> event &ldquo;model set updated&rdquo; under the run id <code>system</code>, with counts only, never keys.</li>
+  </ul>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>autominds/modelset.py</code> and the <code>/api/model-set</code> routes in <code>api/routes.py</code>. <code>PUT /api/model-set</code> rejects duplicate provider names or model keys, names that map to the same key variable, URLs that are not <code>http(s)</code>, keys with control characters, roles or models it does not know, closed models on a ladder, and a set with no open-weight model. Ladders are de-duplicated and cut to 3; roles not given are auto-assigned. On a write error the secrets file is restored from a snapshot. <code>usage_accounting</code> is switched on automatically for URLs containing <code>openrouter.ai</code>. The swap is <code>ModelsConfig.replace_with()</code>, under a lock, providers first, then models, then roles.</p></div>
+
+  <h2 id="s6-auto"><span class="n">6.4</span>Automatic assignment</h2>
+  <p>When the set is saved without hand-edited ladders, AutoMinds assigns models to roles itself. The rules depend on how many usable (open-weight) models there are.</p>
+  <div class="grid3">
+    <div class="card"><h4>One model</h4><p>It takes every role. The portal warns: &ldquo;Only one model is connected: there is no fallback, the developer cannot move up to a stronger model, and the reviewer is the same model as the developer, so the cross-model check is lost. Add a second model if possible.&rdquo;</p></div>
+    <div class="card"><h4>Two models</h4><p>The coding model (or the larger one) is the developer and the other reviews. The larger one plans and analyses. The faster or smaller one does scout, standards, qa, reporter and probe. Every ladder has both models, so each is the other's fallback.</p></div>
+    <div class="card"><h4>Three or more</h4><p>Developer: coding models first, then by size. Reviewer: other families than the developer's first choice first, then by size. Planner and analyst: largest first. Light roles: fast or small first. At most 3 per ladder.</p></div>
+  </div>
+  <h3>The real example: Qwen3-Coder-480B with Llama-3.3-70B</h3>
+  <p>Figure 6 shows the two-model case with <code>Qwen/Qwen3-Coder-480B-A35B-Instruct</code> and <code>meta-llama/Llama-3.3-70B-Instruct</code>. The Qwen id contains the word <em>coder</em> and the size 480B; the Llama id says 70B. Neither id contains a &ldquo;fast&rdquo; word, so the smaller model counts as the fast one. The result:</p>
+  <table class="compact">
+    <thead><tr><th style="width:36%">Roles</th><th style="width:26%">Ladder</th><th>Reason shown in the portal</th></tr></thead>
+    <tbody>
+      <tr><td>developer</td><td>qwen3-coder-480b, llama-3.3-70b</td><td>qwen3-coder-480b is the coding model (or the larger one); llama-3.3-70b is the fallback.</td></tr>
+      <tr><td>reviewer</td><td>llama-3.3-70b, qwen3-coder-480b</td><td>llama-3.3-70b first, so the review is a second opinion on qwen3-coder-480b's code.</td></tr>
+      <tr><td>planner, analyst</td><td>qwen3-coder-480b, llama-3.3-70b</td><td>qwen3-coder-480b is the larger model; llama-3.3-70b is the fallback.</td></tr>
+      <tr><td>scout, standards, qa, reporter, probe</td><td>llama-3.3-70b, qwen3-coder-480b</td><td>llama-3.3-70b is the faster or smaller model, enough for this light role.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout hood"><span class="ttl">Under the hood: <code>autominds/ladders.py</code>, <code>auto_ladders()</code></span>
+    <p>A <em>coding</em> model has an id token <code>coder</code>, <code>code</code>, <code>codestral</code>, <code>devstral</code> or <code>codellama</code>. A <em>fast</em> model has a token <code>flash</code>, <code>mini</code>, <code>small</code>, <code>lite</code>, <code>nano</code>, <code>8b</code>, <code>7b</code> or <code>3b</code>. Size comes from the id, then <code>KNOWN_SIZES_B</code>, then the median of the known sizes (chapter 2). In the two-model case, a tie in size goes to the non-coder as &ldquo;larger&rdquo;, and if both are coders the larger is the developer. Each role also gets a one-line reason; a ladder edited by hand shows &ldquo;set by hand&rdquo; instead.</p>
+    <p><strong>Probe scores take over</strong> when the latest probe batch has a positive score for <em>every</em> usable model: the ladders are then the probe's suggestions (next section), with any missing model appended at the end. A batch where some model scored zero on everything, for example because of a dead key, is ignored and the heuristics above are used.</p>
+  </div>
+  <table class="compact">
+    <thead><tr><th>Model id contains</th><th>deepseek-v3 / r1</th><th>kimi-k2</th><th>glm-4.5, 4.6, 4.7</th><th>glm-4.5-air</th><th>qwen3-coder</th><th>minimax-m2</th><th>llama-4-maverick</th></tr></thead>
+    <tbody><tr><td>Size assumed (billions)</td><td>671</td><td>1000</td><td>355</td><td>106</td><td>480</td><td>230</td><td>400</td></tr></tbody>
+  </table>
+  <p class="tcap">Table 6.2. A few entries from the built-in size table, used when the id carries no <code>&lt;n&gt;b</code> size.</p>
+
+  <h2><span class="n">6.5</span>Testing a model</h2>
+  <figure>
+    <img src="assets/models-providers.png" alt="Providers and models table">
+    <figcaption><b>Figure 7.</b> <em>Providers and models</em> (sample data). Notice the <strong>Test</strong> button per model, the role chips showing every ladder the model is on, the <em>open weight</em> licence badge, and the prices of $0.00: models connected in the portal carry no prices, so their cost shows as zero.</figcaption>
+  </figure>
+  <p>The <strong>Test</strong> button sends one tiny request to exactly that model: one attempt, no retries, no fallback, so a model that is down cannot hide behind a working one. It shows the latency and token count, or the error. When the model's JSON mode is on, the test asks for <code>{"ok": true}</code> in JSON mode, so a server that rejects JSON mode fails here rather than in the middle of a run. The command-line equivalent is <code>autominds models test KEY</code>, which prints the latency and tokens and exits with code 1 on any failure, including a closed model refused in competition mode.</p>
+  <h2 id="s6-probe"><span class="n">6.6</span>The probe</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The probe is a short entrance exam for every connected model: four small questions, one for each kind of work the factory needs (planning, fixing code, reviewing, summarising). Each answer is marked automatically, from 0 (failed) to 1 (perfect), and the time taken is recorded. From the marks, AutoMinds suggests which model should do which job. It takes a few minutes and is optional, but on the day it replaces guesswork from model names with evidence.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:14%">Check</th><th style="width:11%">For role</th><th>The question</th><th style="width:30%">How it is marked</th></tr></thead>
+    <tbody>
+      <tr><td><code>json_plan</code></td><td>planner</td><td>&ldquo;Spec: build a CLI that prints &lsquo;hello world&rsquo;.&rdquo; Reply with only a plan as JSON with the factory's task fields.</td><td>1 if the reply parses as a valid plan with at least one task, else 0.</td></tr>
+      <tr><td><code>bugfix</code></td><td>developer</td><td>A function <code>add(a, b)</code> that returns <code>a - b</code>, and the failing test. Reply with the fixed file.</td><td>AutoMinds runs pytest on the answer in a scratch folder (60 s limit, no keys in its environment): 1 if the test passes.</td></tr>
+      <tr><td><code>review_catch</code></td><td>reviewer</td><td>A diff that should sum every item's price but starts the loop at 1. Reply with a JSON review.</td><td>1 if a <code>must</code> item mentions the off-by-one (or <code>range(1</code>, skipping, the first item, index 0&hellip;).</td></tr>
+      <tr><td><code>summarize</code></td><td>scout</td><td>Summarise a small Python module: a thread-safe cache with expiry and eviction.</td><td>The share of five key words in the summary: cache, ttl, evict, thread, lock (0, 0.2 &hellip; 1.0).</td></tr>
+    </tbody>
+  </table>
+  <figure>
+    <img style="width:86%;margin:0 auto" src="assets/models-probe.png" alt="Probe grid and suggested ladder">
+    <figcaption><b>Figure 8.</b> The probe grid and the suggested ladders (<strong>sample scores, not a measured result</strong>). Notice how the suggestions follow from the grid: <code>qwen3-coder</code> and <code>deepseek-v3.2</code> both score 1.00 on bugfix and json_plan, and qwen3-coder answered faster, so the developer ladder starts with it; the reviewer ladder starts with <code>glm-4.7</code> (it caught the bug, and it is not a Qwen model like the developer's first choice).</figcaption>
+  </figure>
+  <h3>From scores to suggested ladders</h3>
+  <ul>
+    <li><strong>developer</strong>: by bugfix, then json_plan. <strong>planner</strong> and <strong>analyst</strong>: by json_plan, then review_catch. <strong>reviewer</strong>: by review_catch, then models of a different family than the developer's first choice are moved to the front. <strong>scout</strong>, <strong>standards</strong>, <strong>qa</strong> and <strong>reporter</strong>: by summarize.</li>
+    <li>Ties are broken by lower average latency, then by lower price, then by name. Each ladder keeps the top 3. The <code>probe</code> role is kept as configured.</li>
+    <li>A check that crashes scores 0. An answer that came from a <em>fallback</em> model instead of the probed one also scores 0, so a dead model cannot borrow another model's marks.</li>
+  </ul>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>autominds/probe/checks.py</code> and <code>probe/runner.py</code>. Each check runs at temperature 0 with at most 2,048 output tokens, under its own run id <code>probe-&lt;date&gt;-&lt;time&gt;-&lt;hex&gt;/&lt;model&gt;/&lt;check&gt;</code>, so its calls are counted separately. A <code>probe_results</code> row stores model, check, score, latency (the sum of that check's calls), tokens and the batch id. The suggestions are written to <code>config/models.suggested.yaml</code> and served at <code>GET /api/probe/suggested</code>. The portal runs one probe at a time (pressing <strong>Run probe</strong> again meanwhile gets HTTP 409).</p></div>
+  <h3>How to apply the result</h3>
+  <ul>
+    <li><strong>Models connected in the portal:</strong> press <strong>Run probe</strong> on the Models page (it runs in the background; press <strong>Refresh</strong> after a few minutes). When the batch covers every model, <strong>Auto-assign</strong> in <em>Role ladders</em> ranks by the probe scores; then <strong>Save ladders</strong>.</li>
+    <li><strong>Models from <code>config/models.yaml</code>:</strong> run <code>autominds probe</code> (optionally <code>--keys a,b</code>), review <code>config/models.suggested.yaml</code>, copy the <code>roles:</code> you accept into <code>config/models.yaml</code>, and restart.</li>
+  </ul>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>No live probe has been run yet: it needs a model API key. The scores in Figure 8 are sample data. The probe's duration on the day has not been measured.</p></div>
+
+</section>

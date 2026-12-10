@@ -1,0 +1,169 @@
+
+<!-- ================================================================ 13. GLOSSARY -->
+<section class="chapter" id="s13">
+  <h1 class="ch"><span class="num">Chapter 13</span>Glossary</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">Every term used in this guide, in plain words, A to Z.</p>
+  <dl class="gloss">
+    <div><dt>Acceptance criterion (AC)</dt><dd>One numbered, checkable statement of what &ldquo;done&rdquo; means, such as &ldquo;AC-2: GET /tags on an empty store returns []&rdquo;. Written by the Analyst.</dd></div>
+    <div><dt>Agent</dt><dd>A program that uses a model in a loop: decide an action, carry it out, look at the result, repeat. In the portal, each station's worker is also called an agent.</dd></div>
+    <div><dt>API (application programming interface)</dt><dd>A way for programs to talk to each other over the web, with requests and replies in an agreed format.</dd></div>
+    <div><dt>API key</dt><dd>A secret string that identifies you to a provider and pays for your requests. Treat it like a password.</dd></div>
+    <div><dt>Artifact</dt><dd>A file a station writes as its output, such as <code>spec.json</code> or <code>REPORT.md</code>, kept in the run's <code>artifacts/</code> folder.</dd></div>
+    <div><dt>Audit log</dt><dd>The complete, ordered list of events of a run. It can be filtered and exported as JSON.</dd></div>
+    <div><dt>Auto-assign</dt><dd>The button and the rules that put connected models onto role ladders automatically.</dd></div>
+    <div><dt>Bake-off</dt><dd>A planned comparison of the two coding agents on the same problem and models. Pending a model key.</dd></div>
+    <div><dt>Base URL</dt><dd>The common start of a provider's web addresses, such as <code>https://openrouter.ai/api/v1</code>.</dd></div>
+    <div><dt>Baseline</dt><dd>The test result before the factory changes anything. Tests failing at baseline are not blamed on the factory.</dd></div>
+    <div><dt>Bench</dt><dd>A set of four rehearsal problems with hidden tests, run by <code>autominds bench</code> to measure the factory.</dd></div>
+    <div><dt>Blocked</dt><dd>A task that failed all its attempts. Its work is kept on its own branch; it gets one more try at the end.</dd></div>
+    <div><dt>Boundary</dt><dd>The moment between two steps when the orchestrator checks for pause and abort, the token budget and the clock.</dd></div>
+    <div><dt>Branch</dt><dd>A separate line of work in git. Each task gets its own branch, <code>autominds/task-&lt;n&gt;</code>, merged into the target branch when green.</dd></div>
+    <div><dt>Change request</dt><dd>A change to the problem sent while the factory is running. Logged as an external input and applied by updating the spec and replanning.</dd></div>
+    <div><dt>Checkpoint</dt><dd>A push of a working version at 13:30, required by the event, logged with its commit SHA.</dd></div>
+    <div><dt>Closed model</dt><dd>A model available only through its vendor's service; its weights are not published. Refused in competition mode.</dd></div>
+    <div><dt>Coding agent</dt><dd>An agent that reads and edits files and runs commands in a code repository. AutoMinds borrows OpenCode or mini-swe-agent.</dd></div>
+    <div><dt>Competition mode</dt><dd>The setting (<code>competition_mode: true</code>) that refuses every model not marked open-weight.</dd></div>
+    <div><dt>Context (of a model call)</dt><dd>Everything sent to the model in one request. The model knows nothing else.</dd></div>
+    <div><dt><code>context.md</code></dt><dd>The Scout's short guide to the repository, used by the Analyst, the Planner and a blocked task's retry.</dd></div>
+    <div><dt>Context window</dt><dd>The most tokens a model can consider at once, prompt and reply together.</dd></div>
+    <div><dt>Contract</dt><dd>The exact names the problem uses (routes, functions, fields, files, flags, response shapes), copied verbatim and checked in the code.</dd></div>
+    <div><dt>Coverage task</dt><dd>One extra task, added at most once, to write tests for criteria Final QA found uncovered.</dd></div>
+    <div><dt>Deny-list</dt><dd>Patterns of shell commands that are never run, such as <code>sudo</code> or a forced push.</dd></div>
+    <div><dt>Diff</dt><dd>The lines a change adds and removes. The Reviewer reads it; the Gate limits its size.</dd></div>
+    <div><dt>Discover</dt><dd>The portal button that asks a provider for its list of models.</dd></div>
+    <div><dt>Escalation</dt><dd>Moving a task to the next, usually stronger, model after 3 failed attempts; also a JSON call moving to the next model after invalid replies.</dd></div>
+    <div><dt>Event</dt><dd>One recorded step: time, actor, type, task, summary and details. Stored in the database and in <code>events.jsonl</code>.</dd></div>
+    <div><dt>External input</dt><dd>A change request, counted separately from human inputs.</dd></div>
+    <div><dt>Fallback</dt><dd>The gateway switching to the next model on a role's ladder when one fails.</dd></div>
+    <div><dt>Family</dt><dd>A line of models from the same lab (Qwen, DeepSeek, GLM, Llama&hellip;). The reviewer prefers a different family than the developer.</dd></div>
+    <div><dt>Final QA</dt><dd>The station that runs the full suite on the target branch and maps each criterion to its tests.</dd></div>
+    <div><dt>Freeze</dt><dd>15:30 on the day: the last pushed commit is the submission.</dd></div>
+    <div><dt>Freeze clock</dt><dd>The component that turns the time of day into a phase: normal, wind_down, final, frozen.</dd></div>
+    <div><dt>Gate</dt><dd>The station that runs the real tests and rule checks on every change, with no model involved.</dd></div>
+    <div><dt>Gateway (Model Gateway)</dt><dd>The single door every model call goes through; it picks, retries, falls back, refuses and records.</dd></div>
+    <div><dt>Greenfield</dt><dd>Starting from an empty repository. The first task is then a scaffold.</dd></div>
+    <div><dt>Hallucination</dt><dd>A model confidently producing something untrue, such as a function that does not exist.</dd></div>
+    <div><dt>Hands</dt><dd>AutoMinds' name for the borrowed coding agent that writes the code.</dd></div>
+    <div><dt>Hidden tests</dt><dd>Tests the factory never sees, run after the freeze (by the organizers) or after a bench run.</dd></div>
+    <div><dt>Human input</dt><dd>A human stepping in: answering a question, pausing, resuming, aborting, or restarting the server by hand. Counted against autonomy.</dd></div>
+    <div><dt>Intake adapter</dt><dd>An optional poller that fetches change requests from a URL or a file.</dd></div>
+    <div><dt>JSON</dt><dd>A simple text format for structured data, readable by programs.</dd></div>
+    <div><dt>JSON mode</dt><dd>A provider option that forces a model's reply to be valid JSON.</dd></div>
+    <div><dt>JUnit XML</dt><dd>A standard test-report file format; AutoMinds reads it first when it exists.</dd></div>
+    <div><dt>Ladder (role ladder)</dt><dd>The ordered list of models one role may use; the first does the work, the rest are fallbacks.</dd></div>
+    <div><dt>LLM (large language model)</dt><dd>A program trained on huge amounts of text to continue text; the &ldquo;model&rdquo; in this guide.</dd></div>
+    <div><dt>Merge</dt><dd>Joining a task's branch into the target branch. AutoMinds always makes a merge commit and then pushes.</dd></div>
+    <div><dt>mini-swe-agent</dt><dd>A small open-source coding agent whose only action is a bash command; AutoMinds' fallback hands.</dd></div>
+    <div><dt>Mixture of experts (MoE)</dt><dd>A model design where only some of the parameters work on each token. &ldquo;480B-A35B&rdquo; means 480 billion in total, 35 billion active.</dd></div>
+    <div><dt>Model key</dt><dd>The short name AutoMinds uses for a model, such as <code>qwen3-coder-480b</code>, mapped to the provider's full model id.</dd></div>
+    <div><dt>Open-weight model</dt><dd>A model whose parameters are published, so anyone can run it. The only kind the event allows.</dd></div>
+    <div><dt>OpenAI-compatible API</dt><dd>The common request and reply format most providers use; AutoMinds speaks it on both sides of the gateway.</dd></div>
+    <div><dt>OpenCode</dt><dd>An open-source coding agent run from npm; AutoMinds' default hands.</dd></div>
+    <div><dt>OpenRouter</dt><dd>A provider that offers many models behind one API; used for testing before the event.</dd></div>
+    <div><dt>Orchestrator</dt><dd>The rule-based controller that moves a run from station to station. No model decides the flow.</dd></div>
+    <div><dt>Parameters</dt><dd>The learned numbers inside a model; its size is counted in billions of them (B).</dd></div>
+    <div><dt>Park</dt><dd>Keeping unfinished work on its task branch, unmerged, when a task is blocked or the final phase starts.</dd></div>
+    <div><dt>Phase</dt><dd>The freeze clock's state: normal, wind_down, final or frozen.</dd></div>
+    <div><dt>Planner</dt><dd>The station that splits the spec into 1 to 8 ordered tasks.</dd></div>
+    <div><dt>Portal</dt><dd>AutoMinds' web interface at <code>http://localhost:8100</code>.</dd></div>
+    <div><dt>Probe</dt><dd>Four small capability checks per model, scored 0 to 1, used to suggest ladders.</dd></div>
+    <div><dt>Prompt</dt><dd>The text sent to a model. AutoMinds keeps its prompt templates in <code>prompts/</code>.</dd></div>
+    <div><dt>Provider</dt><dd>A service that hosts models and answers requests, such as OpenRouter or the organizers' server.</dd></div>
+    <div><dt>Push</dt><dd>Sending commits from the run's local repository to the team's fork on the git host.</dd></div>
+    <div><dt>Repo map</dt><dd>A list of every source file with its functions and classes, built by code without a model.</dd></div>
+    <div><dt>Replan</dt><dd>The Planner updating only the unfinished part of the plan after a change request.</dd></div>
+    <div><dt>Reporter</dt><dd>The station that writes <code>REPORT.md</code> from the database.</dd></div>
+    <div><dt>Resume</dt><dd>Continuing a stopped run from where it was, reusing every finished step.</dd></div>
+    <div><dt>Retry</dt><dd>Trying the same model again after a short wait, for temporary errors.</dd></div>
+    <div><dt>Review round</dt><dd>One pass of the Reviewer asking for changes and the Developer addressing them; at most 2 per task.</dd></div>
+    <div><dt>Reviewer</dt><dd>The station where a second model reviews each change before it is merged.</dd></div>
+    <div><dt>Role</dt><dd>A kind of model work (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each with its own ladder.</dd></div>
+    <div><dt>Run</dt><dd>One execution of the factory on one repository and problem, with its own id, folder and records.</dd></div>
+    <div><dt>Runner</dt><dd>Code that starts something (a process, a loop, a rehearsal), watches it, stops it on a limit and records what happened.</dd></div>
+    <div><dt>Schema</dt><dd>A description of the fields and types a JSON reply must have.</dd></div>
+    <div><dt>Scout</dt><dd>The first station: clone, detect commands, run the baseline, map the code, write <code>context.md</code>.</dd></div>
+    <div><dt>Server-sent events (SSE)</dt><dd>A web format for a stream of messages from server to browser; used for model streaming and the portal's live updates.</dd></div>
+    <div><dt>Skill (reference document)</dt><dd>An uploaded standards document handed to the coding agent when its topic matches the task.</dd></div>
+    <div><dt>Spec</dt><dd>The Analyst's output: summary, acceptance criteria, contract, assumptions.</dd></div>
+    <div><dt>SQLite</dt><dd>A complete database stored in one file, <code>data/autominds.db</code>.</dd></div>
+    <div><dt>Standards checklist</dt><dd>The short list of numbered rules the Reviewer checks, condensed from the uploaded standards.</dd></div>
+    <div><dt>Station</dt><dd>One step of the production line, with one job and a typed output.</dd></div>
+    <div><dt>Status post</dt><dd>A progress report sent to the organizers' URL every few minutes, filled from the database.</dd></div>
+    <div><dt>Streaming</dt><dd>Receiving a model's reply in small pieces as it is written.</dd></div>
+    <div><dt>Superseded</dt><dd>A final station's earlier result, replaced because a late change request made the stations run again.</dd></div>
+    <div><dt>Target branch</dt><dd>The branch the factory merges into and pushes, <code>main</code> by default; the submission.</dd></div>
+    <div><dt>Temperature</dt><dd>How varied a model's answers are; AutoMinds uses low values (0.2, and 0 for the probe).</dd></div>
+    <div><dt>Test-change rule</dt><dd>Existing tests may not be deleted or skipped, and may be changed only with an approved criterion.</dd></div>
+    <div><dt>Token</dt><dd>The unit models read and write, about four characters of English text; prices are per million tokens.</dd></div>
+    <div><dt>Token budget</dt><dd>A run's token limit (5 million): a warning at 80%; at 100%, no more escalations or coverage task.</dd></div>
+    <div><dt>Tool call</dt><dd>A model's structured request for an action, such as running a command, carried out by the agent program.</dd></div>
+    <div><dt>Watchdog</dt><dd>The supervisor that restarts the server if it dies, so runs resume without a human.</dd></div>
+    <div><dt>Wind-down</dt><dd>The phase from 30 minutes before the freeze: no new tasks start.</dd></div>
+    <div><dt>Workspace</dt><dd>The run's own clone of the repository, <code>runs/&lt;run_id&gt;/repo</code>, where all work happens.</dd></div>
+  </dl>
+</section>
+
+<!-- ================================================================ 14. FAQ -->
+<section class="chapter qa" id="s14">
+  <h1 class="ch"><span class="num">Chapter 14</span>Frequently asked questions</h1>
+  <div class="ch-rule"></div>
+  <div class="cols">
+  <div class="item"><h3>Does a human write any code?</h3>
+  <p>No. People connect the models, start the run and watch. The coding agent writes the code and the tests; AutoMinds checks, reviews, commits and pushes. Answering a question or pressing pause, resume or abort is allowed, but each is counted as a human input and reported.</p></div>
+
+  <div class="item"><h3>What if the organizers give us only one model?</h3>
+  <p>AutoMinds still runs: that model takes every role. The portal warns that there is then no fallback, no escalation to a stronger model, and no independent reviewer, because the reviewer is the same model as the developer. Everything else, including the Gate's real test runs, works the same.</p></div>
+
+  <div class="item"><h3>What happens if the server crashes at 14:00?</h3>
+  <p>The watchdog restarts it within seconds and the run resumes on its own. Merged work is already committed and pushed; finished stations are not repeated; the task that was in progress restarts on a fresh branch. A watchdog restart is logged but not counted as a human input. If someone restarts the server by hand instead, it is counted.</p></div>
+
+  <div class="item"><h3>Why do we refuse closed models?</h3>
+  <p>The event allows only open-weight models. Competition mode makes that a hard rule in code, so a closed model configured by mistake can never be used, even as a fallback: it is left off every ladder and the gateway refuses it.</p></div>
+
+  <div class="item"><h3>Where is my API key stored?</h3>
+  <p>Either in <code>.env</code> (for the providers in <code>config/models.yaml</code>) or, when entered in the portal, in <code>data/secrets.env</code>, readable only by its owner. Both are git-ignored. The portal never shows the key again, only its last four characters. It is never logged, never committed, and never given to the coding agent or to the repository's own commands.</p></div>
+
+  <div class="item"><h3>Can the factory make the tests pass by deleting or weakening them?</h3>
+  <p>No. Deleting a test file, removing test functions or adding a skip marker fails the Gate. Any edit to an existing test file must be approved by the Reviewer with a valid acceptance criterion; an unapproved one is never merged.</p></div>
+
+  <div class="item"><h3>What if nobody answers a question?</h3>
+  <p>After 3 minutes the default answer is used and the run carries on. A timeout is not a human input. Only the Analyst asks, and only when the answer would change the data model or the public API.</p></div>
+
+  <div class="item"><h3>How do the organizers know the status posts are honest?</h3>
+  <p>Every number in a post is computed from the factory's own records: tests it ran, commits it made, model calls it metered. No model writes those numbers. Every post and the organizers' reply code is listed on the Observability page.</p></div>
+
+  <div class="item"><h3>What if the change request arrives at 15:10?</h3>
+  <p>It is recorded and marked <em>deferred</em>: after 15:00 no new work starts, so it is not applied. Before 15:00 it is always applied, even after the report has been written.</p></div>
+
+  <div class="item"><h3>How will the hidden tests find our code?</h3>
+  <p>The Analyst copies every exact name from the problem statement into the contract, and the Gate checks those names exist in the code before each merge. The Planner also puts contract tasks first, so the names land early.</p></div>
+
+  <div class="item"><h3>What if a model becomes slow or goes down during the run?</h3>
+  <p>The gateway retries it briefly and then falls back to the next model on the ladder, logging each step. You can also press <strong>Test</strong> on the Models page and move the model down or off its ladders; the change applies to the running run immediately.</p></div>
+
+  <div class="item"><h3>Can I fix something by hand during the run?</h3>
+  <p>You can pause and resume from the Floor, and each press counts as a human input. Editing files in <code>runs/&lt;run_id&gt;/repo</code> by hand is not part of the process: on resume the factory resets the workspace (<code>git reset --hard</code>), so uncommitted edits there are lost.</p></div>
+
+  <div class="item"><h3>Which coding agent does the work, and why?</h3>
+  <p>OpenCode by default: actively maintained, headless, and easy to point at our gateway. mini-swe-agent is the fallback. The bake-off that would compare them with numbers is still pending a model key, so the default has not changed.</p></div>
+
+  <div class="item"><h3>How much does a run cost, and how long does it take?</h3>
+  <p>Not yet measured: the live bench is pending a key. The $0.02 and 39 minutes of the Todo API example are seeded sample values. Cost depends on the models' prices; models connected in the portal have no prices set, so their cost shows as $0 and the organizers' meter is the reference. Each coding-agent attempt may take up to 20 minutes.</p></div>
+
+  <div class="item"><h3>Can we run it without the portal?</h3>
+  <p>Yes: <code>autominds run --repo URL --problem problem.md</code> runs headless and prints progress; it exits with 0 when the run is done. This is also how organizers or Coditas can try the factory on new inputs.</p></div>
+
+  <div class="item"><h3>How do we rehearse before Saturday?</h3>
+  <p>Give a run its own freeze and checkpoint times (New Run form, or <code>--freeze</code> and <code>--checkpoint</code>), which work on any day, or run <code>autominds bench</code>, which adds a change request and hidden tests.</p></div>
+
+  <div class="item"><h3>Does AutoMinds open pull requests?</h3>
+  <p>No. It commits and pushes to the target branch of the team's fork, which is what is judged. Each task arrives as a merge commit, so the history still shows one unit of work per task.</p></div>
+
+  <div class="item"><h3>Why does the Commits tile show more commits than tasks?</h3>
+  <p>A merged task normally records two commits: the task's own commit on its branch and the merge commit on the target branch.</p></div>
+
+  <div class="item"><h3>What does &ldquo;awaiting change requests&rdquo; mean on the Floor?</h3>
+  <p>The work is finished and reported, but it is not yet 15:00 on the event day. The run stays open so that a late change request can still be applied. At the wind-down it finishes by itself.</p></div>
+  </div>
+</section>

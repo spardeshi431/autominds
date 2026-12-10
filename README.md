@@ -134,7 +134,7 @@ On the Models page, **Role ladders** lets you edit each role: move a model up or
 
 When a run is open, the portal sidebar shows **Floor**, **Observability**, **Transcripts**, **Repo** and **Changes**. All of them update live; the last three are read-only views.
 
-- **Transcripts** (`/runs/<id>/transcripts`, or **Transcript** on an agent card in Observability): one agent's work in time order. LLM calls show the prompt template they were written from, every message with its role, the reply and any tool calls; commands show the exit code and the output tail; the coding agent's steps are grouped by task and attempt; key events are one line each. Filter by task. Every model call records its template name in `llm_calls.prompt_name` (`developer_brief` for the coding agent's own calls through the gateway).
+- **Transcripts** (`/runs/<id>/transcripts`, or **Transcript** on an agent card in Observability): one agent's work in time order. LLM calls show the prompt template they were written from, the reply and any tool calls, and a **Prompt (N messages)** section that loads every message with its role when you open it; commands show the exit code and the output tail; the coding agent's steps are grouped by task and attempt; key events are one line each. Filter by task. Every model call records its template name in `llm_calls.prompt_name` (`developer_brief` for the coding agent's own calls through the gateway).
 - **Repo** (`/runs/<id>/repo`): the run's repository at the target branch, a task branch, the run start, or before/after a task, with a file tree and a file viewer with line numbers.
 - **Changes** (`/runs/<id>/changes`): each station with the artifacts it wrote, each task's changed files, and **Compare** between any two points with per-file diffs.
 
@@ -142,7 +142,8 @@ Read-only API:
 
 | endpoint | returns |
 |---|---|
-| `GET /api/runs/{id}/transcript?agent=&task=&after=&limit=` | transcript items: `llm_call`, `command`, `agent_step`, `event` (limit 500 by default, at most 2000; `after` is the last item's `cursor`); text cut at 20 000 characters with a `truncated` flag |
+| `GET /api/runs/{id}/transcript?agent=&task=&after=&limit=&bodies=` | transcript items: `llm_call`, `command`, `agent_step`, `event` (limit 500 by default, at most 2000; `after` is the last item's `cursor`); text cut at 20 000 characters with a `truncated` flag. `bodies=false` (what the portal uses) returns light `llm_call` items: no `messages`, a `message_count`, the reply and tool-call arguments cut at 2 000 characters |
+| `GET /api/runs/{id}/transcript/llm-calls/{call_id}` | one LLM call in full (messages, reply, tool calls, `cursor`); 404 if the call is not in this run |
 | `GET /api/runs/{id}/transcript/agents` | each agent with its numbers of calls, commands and steps |
 | `GET /api/runs/{id}/repo/refs` | the refs the run may browse: run start (`start.json`), target, `autominds/task-*` branches, task commits |
 | `GET /api/runs/{id}/repo/tree?ref=` | the files of a ref (at most 5000) |

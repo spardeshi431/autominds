@@ -23,7 +23,8 @@
       <tr><td>GET</td><td><code>/api/runs/{id}/usage?group=agent|model|task</code></td><td>Calls, tokens and cost grouped.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/llm-calls</code></td><td>Call summaries; filters <code>agent</code>, <code>model</code>, <code>task</code>.</td></tr>
       <tr><td>GET</td><td><code>/api/llm-calls/{call_id}</code></td><td>One call with its full request and response.</td></tr>
-      <tr><td>GET</td><td><code>/api/runs/{id}/transcript</code></td><td>One time-ordered list of model calls, commands, coding-agent steps and key events; filters <code>agent</code>, <code>task</code>, <code>after</code> (a cursor), <code>limit</code> (default 500, at most 2,000).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/transcript</code></td><td>One time-ordered list of model calls, commands, coding-agent steps and key events; filters <code>agent</code>, <code>task</code>, <code>after</code> (a cursor), <code>limit</code> (default 500, at most 2,000); <code>bodies=false</code> returns light model calls (no messages, reply and tool arguments cut at 2,000 characters).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/transcript/llm-calls/{call_id}</code></td><td>One model call of the run in full, as the default transcript returns it; 404 if it belongs to another run.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/transcript/agents</code></td><td>Every agent with its numbers of calls, commands and steps.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/repo/refs</code></td><td>The branches and commits of the run that may be browsed: start, target, task branches, task commits.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/repo/tree?ref=</code></td><td>Every file of a ref, with its size (at most 5,000).</td></tr>

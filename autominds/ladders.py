@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import statistics
 
 from pydantic import BaseModel, Field
 
@@ -58,13 +59,50 @@ class AutoLadders(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-def _size(model_id: str) -> float:
-    sizes = re.findall(r"(\d+(?:\.\d+)?)b", model_id.lower())
-    return max((float(s) for s in sizes), default=0.0)
+# Total parameters (billions) for popular models whose ids carry no `NNb` token.
+KNOWN_SIZES_B: dict[str, float] = {
+    "deepseek-v3": 671, "deepseek-r1": 671, "deepseek-v2": 236,
+    "kimi-k2": 1000,
+    "glm-4.5-air": 106, "glm-4.5": 355, "glm-4.6": 355, "glm-4.7": 355,
+    "minimax-m1": 456, "minimax-m2": 230,
+    "llama-4-maverick": 400, "llama-4-scout": 109,
+    "qwen3-coder": 480, "qwen3-235b": 235,
+    "devstral-small": 24, "devstral-medium": 120,
+    "mistral-large": 123,
+}
+_UNKNOWN_SIZE_B = 100.0
+
+
+def _explicit_size(model_id: str) -> float | None:
+    """Largest explicit size in the id: `70b`, or `8x7b` read as 8*7."""
+    name = model_id.lower()
+    found = [float(s) for s in re.findall(r"(\d+(?:\.\d+)?)b", name)]
+    found += [float(n) * float(m) for n, m in re.findall(r"(\d+)x(\d+(?:\.\d+)?)b", name)]
+    return max(found, default=None)
+
+
+def _known_size(model_id: str) -> float | None:
+    explicit = _explicit_size(model_id)
+    if explicit is not None:
+        return explicit
+    name = model_id.lower()
+    for key in sorted(KNOWN_SIZES_B, key=len, reverse=True):
+        if key in name:
+            return float(KNOWN_SIZES_B[key])
+    return None
+
+
+def _sizes(ids: dict[str, str]) -> dict[str, float]:
+    """Size per key; an unknown size is the median of the known ones (100 when none is known)."""
+    known = {k: _known_size(i) for k, i in ids.items()}
+    values = [v for v in known.values() if v is not None]
+    fill = statistics.median(values) if values else _UNKNOWN_SIZE_B
+    return {k: (v if v is not None else fill) for k, v in known.items()}
 
 
 def _is_coder(model_id: str) -> bool:
-    return any(h in model_id.lower() for h in ("coder", "code", "devstral", "codestral"))
+    tokens = set(re.split(r"[^a-z0-9]+", model_id.lower()))
+    return bool(tokens & {"coder", "code", "codestral", "devstral", "codellama"})
 
 
 def _is_fast(model_id: str) -> bool:
@@ -104,8 +142,22 @@ def _from_probe(allowed: list[str], rows: list[dict], models: ModelsConfig) -> A
     return _finish(ladders, reasons, [])
 
 
+ONE_MODEL_WARNING = (
+    "Only one model is connected: there is no fallback, the developer cannot move up to a "
+    "stronger model, and the reviewer is the same model as the developer, so the cross-model "
+    "check is lost. Add a second model if possible.")
+
+
 def auto_ladders(models: ModelsConfig, probe_rows: list[dict] | None = None) -> AutoLadders:
+    result = _assign(models, probe_rows)
     allowed = [k for k, m in models.models.items() if models._allowed(m)]
+    if len(allowed) == 1:
+        result.warnings.append(ONE_MODEL_WARNING)
+    return result
+
+
+def _assign(models: ModelsConfig, probe_rows: list[dict] | None) -> AutoLadders:
+    allowed = sorted(k for k, m in models.models.items() if models._allowed(m))
     if not allowed:
         return _finish({}, {r: "no usable models connected." for r in ROLES},
                        ["No usable models: connect at least one open-weight model."])
@@ -113,16 +165,14 @@ def auto_ladders(models: ModelsConfig, probe_rows: list[dict] | None = None) -> 
         return _from_probe(allowed, probe_rows, models)
 
     mid = {k: models.models[k].model_id for k in allowed}
-    size = {k: _size(mid[k]) for k in allowed}
+    size = _sizes(mid)
 
     if len(allowed) == 1:
         only = allowed[0]
         return _finish(
             {r: [only] for r in ROLES},
             {r: "the only connected model." for r in ROLES},
-            ["Only one model is connected: there is no fallback, the developer cannot move up to "
-             "a stronger model, and the reviewer is the same model as the developer, so the "
-             "cross-model check is lost. Add a second model if possible."])
+            [])
 
     if len(allowed) == 2:
         a, b = allowed

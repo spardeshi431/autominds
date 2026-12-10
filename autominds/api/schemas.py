@@ -331,3 +331,76 @@ class ModelSetDraft(BaseModel):
     providers: list[ProviderIn]
     models: list[ModelIn]
     roles: dict[str, list[str]] | None = None
+
+
+class RepoRef(BaseModel):
+    name: str
+    kind: Literal["target", "start", "branch", "commit"]
+    sha: str
+    label: str
+    task_id: int | None = None
+    title: str | None = None
+    status: str | None = None
+
+
+class RepoTreeEntry(BaseModel):
+    path: str
+    size: int | None = None
+
+
+class RepoTree(BaseModel):
+    ref: str
+    sha: str
+    entries: list[RepoTreeEntry]
+    truncated: bool = False
+
+
+class RepoFile(BaseModel):
+    ref: str
+    path: str
+    size: int | None = None
+    binary: bool = False
+    text: str | None = None
+    truncated: bool = False
+
+
+class ChangedFile(BaseModel):
+    path: str
+    status: str
+    additions: int | None = None
+    deletions: int | None = None
+
+
+class RepoCompare(BaseModel):
+    base: str
+    head: str
+    files: list[ChangedFile]
+    truncated: bool = False
+    path: str | None = None
+    diff: str | None = None
+    diff_truncated: bool = False
+
+
+class StageStation(BaseModel):
+    name: str
+    task_id: int | None = None
+    status: str | None = None
+    started_at: str | None = None
+    ended_at: str | None = None
+    artifacts: list[str] = []
+
+
+class StageTask(BaseModel):
+    id: int
+    title: str | None = None
+    status: str | None = None
+    branch: str | None = None
+    base_sha: str | None = None
+    head_sha: str | None = None
+    files: list[ChangedFile] = []
+    files_truncated: bool = False
+
+
+class RunStages(BaseModel):
+    stations: list[StageStation]
+    tasks: list[StageTask]

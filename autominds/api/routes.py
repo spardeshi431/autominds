@@ -39,6 +39,7 @@ from autominds.probe.runner import LADDER_LEN
 from autominds.orchestrator import STATION_AGENT
 from autominds.transcript import BadCursor, LIMIT_DEFAULT, LIMIT_MAX, transcript as build_transcript, transcript_agents
 from autominds.runoptions import RunOptions, StopAfter
+from autominds.workspace import gitread
 
 api_router = APIRouter(prefix="/api")
 
@@ -741,3 +742,143 @@ def model_set_delete(request: Request):
         state.model_source = "config"
     state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config")
     return _model_set_view(request)
+
+
+# ---- repo browser, comparisons and stage outputs (read-only) ----
+
+def _repo(request: Request, run_id: str) -> tuple[Path, dict]:
+    run = _run_row(_db(request), run_id)
+    repo = request.app.state.cfg.factory.runs_dir / run_id / "repo"
+    if not (repo / ".git").exists():
+        raise HTTPException(404, "the run has no repository yet")
+    return repo, run
+
+
+def _start_sha(db: DB, run_id: str) -> str | None:
+    row = db.one("SELECT path FROM artifacts WHERE run_id=? AND name='start.json'", (run_id,))
+    try:
+        sha = json.loads(Path(row["path"]).read_text(encoding="utf-8")).get("sha") if row else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    return sha if isinstance(sha, str) else None
+
+
+def _refs(request: Request, run_id: str) -> tuple[Path, list[gitread.Ref]]:
+    repo, run = _repo(request, run_id)
+    db = _db(request)
+    tasks = db.query("SELECT id, title, status, merged_sha, head_sha FROM tasks WHERE run_id=? ORDER BY id",
+                     (run_id,))
+    try:
+        return repo, gitread.known_refs(repo, run["target_branch"], tasks, _start_sha(db, run_id))
+    except gitread.GitReadError as e:
+        raise HTTPException(500, str(e)) from e
+
+
+def _pick(refs: list[gitread.Ref], name: str) -> str:
+    sha = gitread.pick(refs, name)
+    if sha is None:
+        raise HTTPException(422, "unknown ref")
+    return sha
+
+
+@api_router.get("/runs/{run_id}/repo/refs", response_model=list[S.RepoRef])
+def repo_refs(run_id: str, request: Request):
+    _, refs = _refs(request, run_id)
+    return [S.RepoRef(**vars(r)) for r in refs]
+
+
+@api_router.get("/runs/{run_id}/repo/tree", response_model=S.RepoTree)
+def repo_tree(run_id: str, request: Request, ref: str):
+    repo, refs = _refs(request, run_id)
+    sha = _pick(refs, ref)
+    try:
+        entries = gitread.listing(repo, sha)
+    except gitread.GitReadError as e:
+        raise HTTPException(500, str(e)) from e
+    return S.RepoTree(ref=ref, sha=sha, truncated=len(entries) > gitread.TREE_MAX,
+                      entries=[S.RepoTreeEntry(path=e.path, size=e.size) for e in entries[:gitread.TREE_MAX]])
+
+
+@api_router.get("/runs/{run_id}/repo/file", response_model=S.RepoFile)
+def repo_file(run_id: str, request: Request, ref: str, path: str):
+    repo, refs = _refs(request, run_id)
+    sha = _pick(refs, ref)
+    try:
+        entry = next((e for e in gitread.listing(repo, sha) if e.path == path), None)
+        if entry is None:
+            raise HTTPException(404, "no such file in this ref")
+        data, truncated = gitread.read_blob(repo, entry.blob)
+    except gitread.GitReadError as e:
+        raise HTTPException(500, str(e)) from e
+    if gitread.is_binary(data):
+        return S.RepoFile(ref=ref, path=path, size=entry.size, binary=True)
+    return S.RepoFile(ref=ref, path=path, size=entry.size, text=data.decode("utf-8", "replace"),
+                      truncated=truncated or (entry.size or 0) > gitread.FILE_MAX)
+
+
+@api_router.get("/runs/{run_id}/repo/compare", response_model=S.RepoCompare)
+def repo_compare(run_id: str, request: Request, base: str, head: str, path: str | None = None):
+    repo, refs = _refs(request, run_id)
+    b, h = _pick(refs, base), _pick(refs, head)
+    try:
+        files, truncated = gitread.changes(repo, b, h)
+        out = S.RepoCompare(base=base, head=head, truncated=truncated,
+                            files=[S.ChangedFile(**vars(c)) for c in files])
+        if path is not None:
+            if not any(c.path == path for c in files):
+                raise HTTPException(404, "that file is not changed between these refs")
+            out.path = path
+            out.diff, out.diff_truncated = gitread.file_diff(repo, b, h, path)
+    except gitread.GitReadError as e:
+        raise HTTPException(500, str(e)) from e
+    return out
+
+
+def _task_base(repo: Path, run: dict, t: dict, head: str | None) -> str | None:
+    if t["merged_sha"]:  # merge mode: the target as it was before the merge
+        base = gitread.resolve(repo, t["merged_sha"] + "^1")
+        if base:
+            return base
+    if t["base_sha"]:  # review mode: where the task branch started
+        base = gitread.resolve(repo, t["base_sha"])
+        if base:
+            return base
+    if head and run["target_branch"]:
+        try:
+            out, _ = gitread.run(repo, ["merge-base", "--end-of-options", "refs/heads/" + run["target_branch"], head])
+        except gitread.GitReadError:
+            return None
+        return out.strip() or None
+    return None
+
+
+@api_router.get("/runs/{run_id}/stages", response_model=S.RunStages)
+def run_stages(run_id: str, request: Request):
+    db = _db(request)
+    run = _run_row(db, run_id)
+    written = [(r["ts"], _json(r["payload_json"], {}).get("name")) for r in db.query(
+        "SELECT ts, payload_json FROM events WHERE run_id=? AND type=? ORDER BY id",
+        (run_id, EventType.ARTIFACT_WRITTEN.value))]
+    stations = []
+    for r in db.query("SELECT * FROM stations WHERE run_id=? ORDER BY id", (run_id,)):
+        lo, hi = r["started_at"], r["ended_at"]
+        names = [n for ts, n in written if n and lo and ts >= lo and (hi is None or ts <= hi)]
+        stations.append(S.StageStation(name=r["name"], task_id=r["task_id"], status=r["status"],
+                                       started_at=lo, ended_at=hi, artifacts=list(dict.fromkeys(names))))
+    repo = request.app.state.cfg.factory.runs_dir / run_id / "repo"
+    have_repo = (repo / ".git").exists()
+    tasks = []
+    for t in db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY id", (run_id,)):
+        item = S.StageTask(id=t["id"], title=t["title"], status=t["status"], branch=t["branch"])
+        head = t["merged_sha"] or t["head_sha"]
+        if have_repo and head:
+            try:
+                item.head_sha = gitread.resolve(repo, head)
+                item.base_sha = _task_base(repo, run, t, item.head_sha)
+                if item.base_sha and item.head_sha:
+                    files, item.files_truncated = gitread.changes(repo, item.base_sha, item.head_sha)
+                    item.files = [S.ChangedFile(**vars(c)) for c in files]
+            except gitread.GitReadError:
+                pass  # the repo may have been removed or rewritten; list the task without files
+        tasks.append(item)
+    return S.RunStages(stations=stations, tasks=tasks)

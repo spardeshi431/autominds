@@ -267,6 +267,10 @@ def _parse_cursor(after: str) -> tuple:
         raise BadCursor(f"bad cursor {after!r}") from None
 
 
+def _event_wanted(type_: str) -> bool:
+    return type_ in EVENT_TYPES or type_.startswith(EVENT_PREFIXES)
+
+
 def _light(db: DB, run_id: str, agent: str | None, task: int | None, since: datetime | None):
     """Light rows (no request/response/output bodies) of every DB source, as sortable items."""
     out: list[dict] = []

@@ -328,3 +328,11 @@ def test_output_is_bounded(client):
     assert item["truncated"] and total <= 200_000
     assert len(ev["summary"]) == 2000 and ev["truncated"]
     assert len(cmd["cwd"]) == 2000
+
+
+def test_agents_summary_with_event_rows(client):
+    for actor, typ in (("system", "station.enter"), ("analyst", "change_request.applied"),
+                       ("noise", "artifact.written")):
+        client.db.insert("events", run_id=RUN, ts=ts(1), actor=actor, type=typ, summary="s",
+                         payload_json="{}")
+    assert [a["agent"] for a in get(client, "/agents")] == ["analyst", "system"]

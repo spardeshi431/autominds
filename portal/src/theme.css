@@ -79,6 +79,7 @@ a { color: var(--coditas-violet); }
 .nav-user-name { flex: 1; min-width: 0; font: 500 0.875rem/1.4 var(--coditas-font-body); color: var(--coditas-white); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-user-signout { flex-basis: 100%; font: 500 0.875rem/1.4 var(--coditas-font-body); color: var(--sidebar-text-dim); background: none; border: 1px solid var(--sidebar-text-dim); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); cursor: pointer; }
 .nav-user-signout:hover { background: var(--coditas-violet); color: var(--coditas-white); border-color: var(--coditas-violet); }
+.nav-user-error { flex-basis: 100%; margin: 0; font: 400 0.75rem/1.4 var(--coditas-font-body); color: var(--coditas-white); }
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .header {
   background: var(--coditas-white);

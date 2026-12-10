@@ -69,3 +69,13 @@ test("sign out calls logout then goes to the signed-out page", async () => {
   await waitFor(() => expect(assign).toHaveBeenCalledWith("/auth/signed-out"));
   expect(api.logout).toHaveBeenCalled();
 });
+
+test("failed sign out stays put and shows an alert", async () => {
+  vi.mocked(api.getMe).mockResolvedValue({ enabled: true, user: { email: "a@coditas.com", name: "Ada", picture: null } });
+  vi.mocked(api.logout).mockRejectedValue(new Error("boom"));
+  renderNav("/");
+  await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't sign out — try again.");
+  expect(assign).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled();
+});

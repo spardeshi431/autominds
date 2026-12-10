@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { http } from "./api";
+import { __resetLoginRedirect, http } from "./api";
 
 const assign = vi.fn();
 
@@ -11,6 +11,7 @@ function reply(status: number, body: unknown) {
 
 beforeEach(() => {
   assign.mockReset();
+  __resetLoginRedirect();
   vi.stubGlobal("location", { pathname: "/runs/r1", search: "?x=1", assign });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -25,4 +26,10 @@ test("401 without a login link does not redirect", async () => {
   reply(401, { detail: "nope" });
   await expect(http("/api/runs")).rejects.toMatchObject({ status: 401 });
   expect(assign).not.toHaveBeenCalled();
+});
+
+test("parallel 401s redirect only once", async () => {
+  reply(401, { detail: "login required", login: "/auth/login" });
+  await Promise.allSettled([http("/api/a"), http("/api/b")]);
+  expect(assign).toHaveBeenCalledTimes(1);
 });

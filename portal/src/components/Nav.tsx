@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { NavLink, useMatch } from "react-router-dom";
 
@@ -10,8 +11,19 @@ export function Nav() {
   const id = run?.params.id;
   const me = useQuery({ queryKey: ["auth-me"], queryFn: getMe, staleTime: 60_000 });
   const user = me.data?.enabled ? me.data.user : null;
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
   const signOut = async () => {
-    try { await logout(); } finally { window.location.assign("/auth/signed-out"); }
+    setSigningOut(true);
+    setSignOutFailed(false);
+    try {
+      await logout();
+    } catch {
+      setSigningOut(false);
+      setSignOutFailed(true);
+      return;
+    }
+    window.location.assign("/auth/signed-out");
   };
   return (
     <nav className="sidebar" aria-label="Primary">
@@ -41,7 +53,8 @@ export function Nav() {
             <span className="nav-user-avatar" aria-hidden="true">{(user.name || user.email).charAt(0).toUpperCase()}</span>
           )}
           <span className="nav-user-name" title={user.email}>{user.name || user.email}</span>
-          <button type="button" className="nav-user-signout" onClick={signOut}>Sign out</button>
+          <button type="button" className="nav-user-signout" onClick={signOut} disabled={signingOut}>Sign out</button>
+          {signOutFailed ? <p role="alert" className="nav-user-error">Couldn't sign out — try again.</p> : null}
         </div>
       ) : null}
     </nav>

@@ -23,6 +23,10 @@ function validationLines(items: unknown[]): string {
   }).join("\n");
 }
 
+let redirecting = false;
+/** Test-only: allow the sign-in redirect to fire again. */
+export function __resetLoginRedirect() { redirecting = false; }
+
 async function failure(res: Response): Promise<ApiError> {
   let detail = res.statusText;
   let login: unknown;
@@ -39,7 +43,8 @@ async function failure(res: Response): Promise<ApiError> {
   } catch {
     /* keep statusText */
   }
-  if (res.status === 401 && typeof login === "string" && login) {
+  if (res.status === 401 && typeof login === "string" && login && !redirecting) {
+    redirecting = true;
     window.location.assign(`${login}?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
   }
   return new ApiError(res.status, detail);

@@ -92,28 +92,37 @@ Other commands:
 
 ## Login with Coditas (optional)
 
-By default the portal and API have no login (the server listens on `127.0.0.1` only). To require a Coditas account, switch on Login with Coditas, which signs people in through Potato, Coditas's OAuth 2.0 + PKCE identity service.
+By default the portal and API have no login (the server listens on `127.0.0.1` only). To require a Coditas sign-in, switch on Login with Coditas, which signs people in through Potato, Coditas's OAuth 2.0 + PKCE identity service.
 
 1. Register a **non-production** app at <https://potato.coditas.org/register-app>. It gives you a client id and secret at once and needs no approval.
 2. Register the callback URL `http://localhost:8100/auth/callback` (use your own port if you changed `factory.port`).
 3. Add to `.env`:
 
 ```bash
-POTATO_AUTH=true                       # off unless 1, true, yes or on (any case)
-POTATO_CLIENT_ID=...                   # required when POTATO_AUTH is on
-POTATO_CLIENT_SECRET=...               # required when POTATO_AUTH is on
-POTATO_BASE_URL=https://potato.coditas.org            # default; a trailing / is removed
-POTATO_REDIRECT_URI=http://localhost:8100/auth/callback  # default: http://localhost:<factory.port>/auth/callback
-POTATO_ALLOWED_EMAILS=                 # comma-separated, case-insensitive; empty = any Coditas account
+# Off unless 1, true, yes or on (any case)
+POTATO_AUTH=true
+# Both required when POTATO_AUTH is on
+POTATO_CLIENT_ID=...
+POTATO_CLIENT_SECRET=...
+# Default; a trailing / is removed
+POTATO_BASE_URL=https://potato.coditas.org
+# Default is http://localhost:<factory.port>/auth/callback
+POTATO_REDIRECT_URI=http://localhost:8100/auth/callback
+# Comma-separated, case-insensitive; empty = any account Potato signs in (it only accepts Coditas Google Workspace accounts)
+POTATO_ALLOWED_EMAILS=
 ```
+
+`.env` values must not carry a trailing `# comment`: it becomes part of the value, so `POTATO_AUTH=true  # on` is not truthy and login silently stays off. Put comments on their own line.
+
+**Shared portal.** If people open the portal from other machines (`--host 0.0.0.0`), set `POTATO_REDIRECT_URI` to the address they use, for example `http://<laptop-ip>:8100/auth/callback`, and register that exact URL as a callback in Potato; otherwise their browser is sent to its own `localhost`. Everyone, including you, must open the portal at that same host name, because the sign-in cookie is tied to it. With the default, open `http://localhost:8100` on the laptop, not `127.0.0.1`, or you will see "Sign-in expired".
 
 - **Open even when login is on:** `/auth/*` (sign-in, callback, sign-out), `GET /api/auth/me`, and the portal's static files. Every other `/api` call answers 401 `{"detail": "login required", "login": "/auth/login"}` and every other portal page redirects to the sign-in.
 - **The model gateway** (`/g/*`) has no login, because the coding agent calls it, but while login is on it accepts only local callers (`127.0.0.1`, `::1`); anyone else gets 403.
-- **Potato outage:** nobody is signed out. A network error, timeout or 5xx from Potato keeps existing sessions and Potato is asked again after 60 s. Only an explicit 401 from Potato followed by a refused token refresh ends a session. New sign-ins show a "Couldn't reach Potato" page (502) with a retry link while Potato is down.
+- **Potato outage:** nobody is signed out. A network error, timeout or 5xx from Potato keeps existing sessions and Potato is asked again after 60 s. Only a refusal from Potato ends a session (an expired or revoked token it will not refresh, a blocked account, or an email removed from `POTATO_ALLOWED_EMAILS`); a 408, 429 or 5xx counts as an outage. New sign-ins show a "Couldn't reach Potato" page (502) with a retry link while Potato is down.
 - **Missing client id or secret:** with login on, `autominds serve` (and so `start`) prints `POTATO_AUTH is on but POTATO_CLIENT_ID and POTATO_CLIENT_SECRET must both be set` and exits with code 3, which the watchdog does not restart.
 - **`--host 0.0.0.0` with login off** prints `warning: the portal and API are open to the network without login`. With login on there is no warning.
 - **Audit:** answers, change requests, pause/resume/abort and run creation made by a signed-in user record `by: <email>` in the event. Without login, or without a session, the key is absent.
-- Sessions last 30 days, are re-checked with Potato every 10 minutes, and are stored as a hash of the cookie (`autominds_session`); tokens and the secret are never shown or logged. The portal's nav shows the user and a **Sign out** button.
+- The browser keeps the sign-in cookie for 30 days and Potato's refresh token expires after 30 days without use. Sessions are re-checked with Potato every 10 minutes, and are stored as a hash of the cookie (`autominds_session`); tokens and the secret are never shown or logged. The portal's nav shows the user and a **Sign out** button.
 
 ## Configuration files
 

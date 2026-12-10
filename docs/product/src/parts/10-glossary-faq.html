@@ -132,7 +132,7 @@
   <p>The event allows only open-weight models. Competition mode makes that a hard rule in code, so a closed model configured by mistake can never be used, even as a fallback: it is left off every ladder and the gateway refuses it.</p></div>
 
   <div class="item"><h3>Do people have to log in?</h3>
-  <p>Not by default: the portal and API are open to whoever can reach them, and the server listens on <code>127.0.0.1</code>, so only this machine. If you share the portal, set <code>POTATO_AUTH=true</code> and the Potato credentials in <code>.env</code> to require a Coditas account (section 9.5). The model gateway never asks for a login, but accepts only local callers while login is on.</p></div>
+  <p>Not by default: the portal and API are open to whoever can reach them, and the server listens on <code>127.0.0.1</code>, so only this machine. If you share the portal, set <code>POTATO_AUTH=true</code> and the Potato credentials in <code>.env</code> to require a sign-in through Potato (section 9.5). The model gateway never asks for a login, but accepts only local callers while login is on.</p></div>
 
   <div class="item"><h3>Where is my API key stored?</h3>
   <p>Either in <code>.env</code> (for the providers in <code>config/models.yaml</code>) or, when entered in the portal, in <code>data/secrets.env</code>, readable only by its owner. Both are git-ignored. The portal never shows the key again, only its last four characters. It is never logged, never committed, and never given to the coding agent or to the repository's own commands.</p></div>

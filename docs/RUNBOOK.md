@@ -60,6 +60,7 @@ Collect: the endpoints (model provider URLs, status endpoint), the status payloa
 ### Login with Coditas (optional)
 
 - Default is off, and that is right for a localhost-only, unattended run: leave `POTATO_AUTH` unset. Turn it on only if the portal is shared (for example `--host 0.0.0.0`); setup is in the README, section "Login with Coditas (optional)". Without login, `--host 0.0.0.0` prints a warning because anyone on the network can use the portal and the gateway.
+- Sharing the portal needs two more settings: `POTATO_REDIRECT_URI` set to the address others use (e.g. `http://<laptop-ip>:8100/auth/callback`), registered as a callback in Potato, and everyone, including you, opening the portal at that same host name. On the laptop itself with the default, use `http://localhost:8100`, not `127.0.0.1` (otherwise "Sign-in expired"). In `.env`, write each `POTATO_*` line without a trailing `# comment`, or the comment becomes part of the value and login silently stays off.
 - Test the sign-in on Friday with the exact `.env` you will use on Saturday. Register a non-production app at <https://potato.coditas.org/register-app> (instant, no approval) with the callback `http://localhost:8100/auth/callback`.
 - If Potato is down mid-run, people already signed in stay signed in and the run is unaffected (the gateway never uses login). Only new sign-ins fail, with a retry page.
 - If Potato misbehaves in any other way, set `POTATO_AUTH=false` (or remove the line) in `.env` and restart through the watchdog. A restart that resumes runs is recorded as an intervention.
@@ -110,7 +111,7 @@ Freeze. Confirm the final push on the remote; do not touch the run afterward.
 | `autominds start` prints "watchdog: server exited with 3 ... not restarting" and stops | Exit 3 is terminal for the watchdog: another AutoMinds process holds `data/autominds.lock` (or the server could not bind its port). Find it with `pgrep -af autominds`, stop it, then start again. Any other exit code is restarted (up to 20 consecutive times). |
 | `serve` prints "POTATO_AUTH is on but POTATO_CLIENT_ID and POTATO_CLIENT_SECRET must both be set" and exits 3 | Set both in `.env`, or set `POTATO_AUTH=false`. Exit 3 is terminal for the watchdog, so start it again by hand. |
 | Sign-in shows "Couldn't reach Potato to finish signing in" | Potato is unreachable or refused the code. Retry; if it persists set `POTATO_AUTH=false` and restart. Existing sessions are not affected by an outage. |
-| Sign-in shows "This account isn't allowed to use this AutoMinds" | The email is not in `POTATO_ALLOWED_EMAILS`. Add it and restart, or empty the variable to allow any Coditas account. |
+| Sign-in shows "This account isn't allowed to use this AutoMinds" | The email is not in `POTATO_ALLOWED_EMAILS`. Add it and restart, or empty the variable to allow any account Potato signs in (Potato only accepts Coditas Google Workspace accounts). |
 | Exit code 3 / "lock held" | Another AutoMinds process owns `data/autominds.lock`. Use its portal, or stop it first. |
 | Portal shows `{"name": "AutoMinds", "portal": "not built"}` | `cd portal && npm ci && npm run build`, then restart. |
 | `status test` prints HTTP 4xx/5xx or no code | Check `url`, `headers`, `method`, `body_format`, and the printed payload against the organizers' format. |

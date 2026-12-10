@@ -74,7 +74,7 @@
     <p><code>autominds/gateway/usage.py</code>: <code>cost_usd = (prompt_tokens &times; price_in_per_m + completion_tokens &times; price_out_per_m) / 1,000,000</code>, with prices from the model's entry in the active model set. Token counts come from the provider's <code>usage</code> object; when it is missing, <code>estimate_tokens</code> uses <code>ceil(len(text) / 4)</code> and the row is flagged <code>tokens_estimated = 1</code>. For OpenRouter the gateway also asks for usage accounting and stores the provider's own cost figure next to ours in <code>provider_cost_usd</code>.</p>
   </div>
   <div class="callout watch"><span class="ttl">Watch out</span>
-    <p>Models connected from the portal are saved with prices of $0 per million tokens, because the Connect form has no price fields. Their cost then shows as $0.00 (see Figure 7). Token counts are still recorded; the organizers' own meter is the reference for spend on the day.</p>
+    <p>Models connected from the portal are saved with prices of $0 per million tokens, because the Connect form has no price fields. Their cost then shows as $0.00 (see Figure 8). Token counts are still recorded; the organizers' own meter is the reference for spend on the day.</p>
   </div>
 
   <h3>Context window</h3>

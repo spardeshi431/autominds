@@ -55,11 +55,11 @@ Collect: the endpoints (model provider URLs, status endpoint), the status payloa
 
 1. Fork the target repo.
 2. `autominds start` inside tmux or screen (watchdog + server + portal at http://localhost:8100).
-3. In the portal: New Run with the fork URL, the problem statement, and the standards docs.
+3. In the portal: New Run with the fork URL, the problem statement, and the standards docs. Leave **Pipeline** at its defaults (Run until **Everything**, **Push to remote** ticked); see "Run options" below.
 
 ### During the run
 
-- Humans only watch the Observability page (`/runs/<id>/observability`).
+- Humans only watch the Observability page (`/runs/<id>/observability`). Transcripts, Repo and Changes are read-only too and safe to open (see "Run options and inspecting a run" below).
 - Restart only through the watchdog (`autominds start` does this on its own). A manual action (answering a question, pause/resume/abort, manual server restart) is recorded as an intervention.
 - Change requests from the organizers: paste into the Floor's "Change request" box (logged as external input, not human steering), or let the intake adapter fetch it.
 - After the report, a run on the event day does not finish: it stays `running` with the Floor badge "awaiting change requests" (`current_station = awaiting_change_requests`, orchestrator agent `waiting`) until the wind-down starts. A change request that arrives after the plan finished, even after the report, is still applied: the final QA, deploy and report stations are rerun (marked `superseded` in their earlier rows) and the report is rewritten. A change request that arrives during the wind-down or later is marked `deferred` and not applied. Pause, abort, the clock checkpoint and push retries still work while it waits. `factory.await_change_requests: false` in `config/factory.yaml` turns this off, so a finished run ends right after the report. A run without an active clock (not the event day, no `--freeze`) always ends right after the report.
@@ -80,6 +80,16 @@ In-flight work is parked, final QA, `REPORT.md` and the final push run.
 ### 15:30 Freeze
 
 Freeze. Confirm the final push on the remote; do not touch the run afterward.
+
+## Run options and inspecting a run
+
+- **The real run keeps the defaults**: Run until **Everything**, **Push to remote** ticked (CLI: no `--stop-after`, no `--no-push`). A run that stops before merging, or has push off, never pushes: no checkpoint push at 13:30 (the `checkpoint` event says "push disabled") and nothing on the fork at 15:30.
+- **Dry runs that must not touch the fork** (9:45-10:30): **Run until: Review — no merge** in the portal, or `autominds run --repo <fork> --problem problem.md --stop-after review` when no server is up (`run` takes the lock). Every task is built, gated and reviewed on local stacked branches `autominds/task-N` in `runs/<run_id>/repo` (the last one holds all the work); the target branch is never modified and nothing is pushed. `--stop-after plan` is a quicker check of the spec and plan, with no code. `--no-push` keeps a complete merge run local. Let a dry run finish, or abort it, before starting the real run, so the two do not compete for the models.
+- **Inspecting a run** (read-only, not counted as human input):
+  - **Transcripts** (`/runs/<id>/transcripts`, or **Transcript** on an Observability agent card): an agent's LLM calls with the prompt template name and every message, its commands with exit code and output, and the coding agent's steps per task attempt. From a terminal: `curl -s 'localhost:8100/api/runs/RUN_ID/transcript?agent=developer&task=2'`.
+  - **Changes** (`/runs/<id>/changes`): the artifacts each station wrote, the files each task changed, and **Compare** From/To with per-file diffs. In review mode this is where the work is, since the target branch has not moved.
+  - **Repo** (`/runs/<id>/repo`): any file at the target branch, a task branch, the run start, or before/after a task.
+- A station left out by the options shows as skipped on the Floor strip, the timeline and Changes, and in `REPORT.md`; it is never shown as done or failed.
 
 ## Troubleshooting
 

@@ -4,21 +4,21 @@
   <h1 class="ch"><span class="num">Chapter 11</span>Portal tour</h1>
   <div class="ch-rule"></div>
   <p class="lede">The portal is the web page served by AutoMinds at <code>http://localhost:8100</code>. It is where a run is started and where everyone watches it. It updates live: the backend streams every new event to the open page, and the run's numbers are refreshed every two seconds. This chapter walks through every page and explains every element.</p>
-  <div class="callout watch"><span class="ttl">Watch out: every screenshot shows sample data</span><p>The screenshots were taken against seeded demonstration data (the Todo API run, sample probe scores and sample bench rows). Some values are artefacts of that seeding, for example a question still open after the run finished. Nothing in them is a measured result.</p></div>
-  <p>A dark sidebar on the left holds the four main pages: <strong>Runs</strong>, <strong>New Run</strong>, <strong>Models</strong> and <strong>Bench</strong>. When a run is open, two more links appear under its id: <strong>Floor</strong> and <strong>Observability</strong>.</p>
+  <div class="callout watch"><span class="ttl">Watch out: every screenshot shows sample data</span><p>The screenshots were taken against seeded demonstration data (the Todo API run, a smaller review-mode rehearsal of it, sample probe scores and sample bench rows). Some values are artefacts of that seeding, for example a question still open after the run finished. Nothing in them is a measured result.</p></div>
+  <p>A dark sidebar on the left holds the four main pages: <strong>Runs</strong>, <strong>New Run</strong>, <strong>Models</strong> and <strong>Bench</strong>. When a run is open, five more links appear under its id: <strong>Floor</strong>, <strong>Observability</strong>, <strong>Transcripts</strong>, <strong>Repo</strong> and <strong>Changes</strong>.</p>
 
   <h2><span class="n">11.1</span>Runs</h2>
   <figure>
     <div class="clip" style="height:34mm"><img src="assets/page-runs.png" alt="Runs page"></div>
-    <figcaption><b>Figure 11.</b> The Runs page (sample data). Notice that every column, including cost, tokens and duration, is computed by the backend from recorded rows, and that each run links to its Floor and Observability pages.</figcaption>
+    <figcaption><b>Figure 12.</b> The Runs page (sample data). Notice that every column, including cost, tokens and duration, is computed by the backend from recorded rows, and that each run links to its Floor and Observability pages.</figcaption>
   </figure>
   <p>One row per run, newest first. <strong>Title</strong> is the first line of the problem statement (up to 80 characters), with the run id underneath. <strong>Status</strong> is a coloured badge: <em>running</em> (blue), <em>done</em> (green), <em>paused</em> (amber), <em>failed</em> or <em>aborted</em> (red). <strong>Complete</strong> is the progress percentage (below). <strong>Duration</strong> runs until the run's last event once it has stopped. The list is also available as <code>GET /api/runs</code>, which is the quickest way to find a run id from a terminal.</p>
-  <div class="callout hood"><span class="ttl">Under the hood: the progress percentage</span><p><code>metrics._percent()</code>: before a plan exists it follows the stations (scout 2%, standards 4%, analyst 6%, planner 10%); then it is 10 + 85 &times; merged tasks / tasks still in the plan (tasks dropped by a replan do not count); a run that is <code>done</code> with every task merged shows 100%.</p></div>
+  <div class="callout hood"><span class="ttl">Under the hood: the progress percentage</span><p><code>metrics._percent()</code>: before a plan exists it follows the stations (scout 2%, standards 4%, analyst 6%, planner 10%); then it is 10 + 85 &times; finished tasks / tasks still in the plan, where a finished task is <code>merged</code>, or <code>reviewed</code> in review mode (tasks dropped by a replan do not count). A run that is <code>done</code> with every task finished shows 100%, and so does a finished run that its options stopped before the tasks (after the spec or the plan).</p></div>
 
-  <h2><span class="n">11.2</span>New Run</h2>
+  <h2 id="s11-new"><span class="n">11.2</span>New Run</h2>
   <figure>
-    <div class="clip" style="width:118mm;height:111.4mm;margin:0 auto"><img src="assets/page-new-run.png" alt="New Run page" style="width:160mm;max-width:none"></div>
-    <figcaption><b>Figure 12.</b> The New Run form. Notice the <em>Empty repo</em> tick box next to the repository URL, and the optional freeze and checkpoint times, which turn a run into a rehearsal with its own clock.</figcaption>
+    <div class="clip" style="width:109mm;height:128.8mm;margin:0 auto"><img src="assets/page-new-run.png" alt="New Run page" style="width:150mm;max-width:none"></div>
+    <figcaption><b>Figure 13.</b> The New Run form. Notice the <em>Empty repo</em> tick box next to the repository URL, the optional freeze and checkpoint times, which turn a run into a rehearsal with its own clock, and the <em>Pipeline</em> box at the bottom, which sets how far the run goes.</figcaption>
   </figure>
   <table class="compact">
     <thead><tr><th style="width:24%">Field</th><th>Meaning</th></tr></thead>
@@ -29,31 +29,40 @@
       <tr><td>Problem statement</td><td>The organizers' text, pasted in, or loaded with <strong>Upload problem</strong> (<code>.md</code> or <code>.txt</code>).</td></tr>
       <tr><td>Standards and skills files</td><td>Any number of documents (PDF or text). They become the review checklist and task-matched reference material (chapter 5, Standards).</td></tr>
       <tr><td>Freeze time, Checkpoint time</td><td>Leave both empty on the day: the event-day defaults apply (13:30 and 15:30 on 12 December). Fill them in (HH:MM) for a rehearsal: the times then count from the run's start, on any day.</td></tr>
+      <tr><td>Pipeline</td><td><strong>Run until</strong>, <strong>Push to remote</strong>, <strong>Final QA</strong> and <strong>Deploy</strong>: how far the run goes and what it may do (below). The defaults are the normal, complete run.</td></tr>
     </tbody>
   </table>
   <p><strong>Start run</strong> checks that a problem is given, that exactly one of URL or <em>Empty repo</em> is set, and that times are HH:MM. The backend also refuses to start when a role has no usable model, and shows the reason. On success the page opens the new run's Factory Floor.</p>
 
+  <h3 id="s11-options">Run options (Pipeline)</h3>
+  <figure class="narrow">
+    <img src="assets/page-new-run-pipeline.png" alt="Pipeline box with Review, no merge selected" style="width:62%">
+    <figcaption><b>Figure 14.</b> The Pipeline box with <em>Run until: Review &mdash; no merge</em> (sample form). Notice that the three switches are greyed out, because a run that stops before merging never pushes, runs final QA or deploys, and the hint under them.</figcaption>
+  </figure>
+  <p><strong>Run until</strong> offers <em>Spec only</em>, <em>Plan</em>, <em>Review &mdash; no merge</em>, <em>Merge &mdash; no QA or deploy</em> and <em>Everything</em> (the default); section 5.2 lists the stations each one runs. The tick boxes start ticked. <strong>Push to remote</strong> ticked follows <code>push</code> in <code>config/factory.yaml</code>; unticked, the run never pushes. <strong>Final QA</strong> and <strong>Deploy</strong> unticked leave those stations out. A switch that the chosen stop makes irrelevant is greyed out, and a hint says &ldquo;This run stops before merging&rdquo; or &ldquo;This run stops before final QA and deploy&rdquo;. The choices are fixed for the life of the run.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>The form sends only what differs from the defaults: <code>stop_after</code>, and <code>push</code>, <code>final_qa</code> or <code>deploy</code> as <code>false</code>. <code>POST /api/runs</code> builds a <code>RunOptions</code> (<code>autominds/runoptions.py</code>) from them, stores it in <code>runs.options_json</code>, and returns it as <code>options</code> in <code>GET /api/runs/{id}</code>. The CLI equivalent is <code>autominds run --stop-after STAGE --no-push --no-qa --no-deploy</code> (chapter 12).</p></div>
+
   <h2 id="s11-floor"><span class="n">11.3</span>Factory Floor</h2>
-  <p>The Floor is the live view of one run. Figure 13 shows the whole page; the figures after it zoom in on each part. From the top:</p>
+  <p>The Floor is the live view of one run. Figure 15 shows the whole page; the figures after it zoom in on each part. From the top:</p>
   <figure>
     <img src="assets/page-floor-full.png" alt="Factory Floor, full page" style="width:64%;margin:0 auto">
-    <figcaption><b>Figure 13.</b> The Factory Floor of the sample run, top to bottom: header, station strip, &ldquo;stuck on&rdquo; line, question banner, metric tiles, tasks, controls, change-request box, artifacts and live log.</figcaption>
+    <figcaption><b>Figure 15.</b> The Factory Floor of the sample run, top to bottom: header, station strip, &ldquo;stuck on&rdquo; line, question banner, metric tiles, tasks, controls, change-request box, artifacts and live log.</figcaption>
   </figure>
 
   <ul>
-    <li><strong>Header.</strong> The run id, a status badge (it reads <em>awaiting change requests</em> while a finished run waits for late changes), and <em>live</em> or <em>reconnecting&hellip;</em> for the event stream.</li>
-    <li><strong>Station strip.</strong> Eleven chips, from Scout to Report. The current station is highlighted and those before it are marked done; when the run is done, all are.</li>
+    <li><strong>Header.</strong> The run id, a status badge (it reads <em>awaiting change requests</em> while a finished run waits for late changes), and <em>live</em> or <em>reconnecting&hellip;</em> for the event stream. A run with non-default options shows them on one line underneath, for example &ldquo;Runs until: Review &mdash; no merge &middot; Push off&rdquo;.</li>
+    <li><strong>Station strip.</strong> Eleven chips, from Scout to Report. The current station is highlighted and those before it are marked done; when the run is done, all are. A station the run's options leave out is greyed out and labelled &ldquo;(skipped)&rdquo;, never marked done.</li>
     <li><strong>Stuck on.</strong> Shown only when something needs attention: an open question (&ldquo;waiting for answer: &hellip;&rdquo;) or the latest blocked task with its reason. The same text is sent in status posts.</li>
     <li><strong>Question banner.</strong> Which agent is asking, the question, the default it will take, one button per option and a free-text answer. The countdown turns urgent in the last 30 seconds. Answering counts as a human input. If someone else answered first, or the question expired, the banner says &ldquo;question already closed&rdquo;.</li>
   </ul>
   <figure>
     <img src="assets/floor-top.png" alt="Station strip, stuck-on line and question banner">
-    <figcaption><b>Figure 14.</b> Header, station strip, <em>Stuck on</em> and the question banner (sample data). Notice the status badge and the <em>live</em> indicator next to the run id, and the countdown at the top right of the question. The seeded question was left open after the run finished, so its countdown shows an impossible 3042 minutes; a real question starts at 3:00.</figcaption>
+    <figcaption><b>Figure 16.</b> Header, station strip, <em>Stuck on</em> and the question banner (sample data). Notice the status badge and the <em>live</em> indicator next to the run id, and the countdown at the top right of the question. The seeded question was left open after the run finished, so its countdown shows an impossible 2534 minutes; a real question starts at 3:00.</figcaption>
   </figure>
 
   <figure>
     <img src="assets/floor-tiles.png" alt="Metric tiles">
-    <figcaption><b>Figure 15.</b> The metric tiles (sample data). Notice that <em>Tests written</em> (12) is exactly the final total (14) minus the baseline (2), and that <em>Human inputs</em> is shown on the main screen, not hidden.</figcaption>
+    <figcaption><b>Figure 17.</b> The metric tiles (sample data). Notice that <em>Tests written</em> (12) is exactly the final total (14) minus the baseline (2), and that <em>Human inputs</em> is shown on the main screen, not hidden.</figcaption>
   </figure>
   <table class="compact">
     <thead><tr><th style="width:18%">Tile</th><th>What it shows, and where the number comes from</th></tr></thead>
@@ -71,63 +80,111 @@
 
   <figure>
     <img src="assets/floor-tasks.png" alt="Tasks, controls and change request box">
-    <figcaption><b>Figure 16.</b> Tasks, Controls and the Change request box (sample data). Notice each task's attempt and review-round counts, and the reminder under the buttons that manual controls are counted.</figcaption>
+    <figcaption><b>Figure 18.</b> Tasks, Controls and the Change request box (sample data). Notice each task's attempt and review-round counts, and the reminder under the buttons that manual controls are counted.</figcaption>
   </figure>
   <ul>
-    <li><strong>Tasks.</strong> Each task with a status badge (<em>pending</em>, <em>developing</em>, <em>gating</em>, <em>reviewing</em>, <em>merged</em>, <em>blocked</em>, <em>skipped</em>), its title, its attempts and review rounds, and the blocked or skipped reason in red.</li>
+    <li><strong>Tasks.</strong> Each task with a status badge (<em>pending</em>, <em>developing</em>, <em>gating</em>, <em>reviewing</em>, <em>merged</em>, <em>reviewed</em>, <em>blocked</em>, <em>skipped</em>), its title, its attempts and review rounds, and the blocked or skipped reason in red. <em>Reviewed</em> is review mode's finished state and is green, like <em>merged</em>.</li>
     <li><strong>Controls.</strong> <strong>Pause</strong> (when running), <strong>Resume</strong> (when paused or failed) and <strong>Abort</strong> (asks for confirmation). Pause and abort take effect at the next step boundary. Each press is a human input.</li>
     <li><strong>Change request.</strong> Type the organizers' change and press <strong>Submit change request</strong>. It is logged as an external input, not as steering. The last five change-request events (received, applied) are listed under the box. An aborted run refuses change requests.</li>
   </ul>
 
   <figure>
     <img src="assets/floor-log.png" alt="Artifacts and live log">
-    <figcaption><b>Figure 17.</b> Artifacts and the live log (sample data; the seeded artifact names differ slightly from a real run's). Notice that each log line has a time, an event type and the actor, so the log reads like a factory diary.</figcaption>
+    <figcaption><b>Figure 19.</b> Artifacts and the live log (sample data). Notice that each log line has a time, an event type and the actor, so the log reads like a factory diary.</figcaption>
   </figure>
   <ul>
     <li><strong>Artifacts.</strong> One tab per readable artifact: <code>spec.md</code>, <code>plan.md</code>, <code>context.md</code>, <code>REPORT.md</code> and every <code>review_*.json</code> (shown pretty-printed). Pick a tab to read it.</li>
     <li><strong>Live log.</strong> The last 200 events, newest at the bottom; it follows new events while you are scrolled to the end.</li>
   </ul>
 
+  <h3>A run with options, on the Floor</h3>
+  <figure>
+    <img src="assets/floor-review-mode.png" alt="Factory Floor of a review-mode run">
+    <figcaption><b>Figure 20.</b> The Floor of the sample review-mode rehearsal (sample data). Notice the options line under the header, the Merge, QA and Deploy chips marked skipped, and the three tasks <em>reviewed</em> rather than merged. The <em>Commits</em> tile counts the three task commits, which stay on their own branches.</figcaption>
+  </figure>
+  <p>This rehearsal was started with <code>autominds run --stop-after review --no-push</code>. Every task was built, gated and reviewed on its own stacked branch; the target branch was not touched and nothing was pushed. The run is <em>done</em> and 100% complete, because it stopped exactly where it was told to. The work is read on the <strong>Repo</strong> and <strong>Changes</strong> pages (sections 11.6 and 11.7).</p>
+
   <h2 id="s11-obs"><span class="n">11.4</span>Observability</h2>
   <p>The Observability page answers &ldquo;who is doing what, with which model, and what did it cost?&rdquo; During the run it is the page humans should watch. It has six panels.</p>
   <figure>
     <img src="assets/obs-agents.png" alt="Agents panel">
-    <figcaption><b>Figure 18.</b> Agents (sample data). Notice the coloured left edge (each agent keeps the same colour on every chart), the status dot (idle, working or waiting), and that the developer and reviewer cards account for most calls and tokens.</figcaption>
+    <figcaption><b>Figure 21.</b> Agents (sample data). Notice the coloured left edge (each agent keeps the same colour on every chart), the status dot (idle, working or waiting), the <em>Transcript</em> link at the bottom of each card, and that the developer and reviewer cards account for most calls and tokens.</figcaption>
   </figure>
-  <p><strong>Agents.</strong> One card per agent that has done anything: status, current task and step (for the developer, the coding agent's latest action), model, number of calls, tokens in and out, cost, and time spent (the total duration of its station visits).</p>
+  <p><strong>Agents.</strong> One card per agent that has done anything: status, current task and step (for the developer, the coding agent's latest action), model, number of calls, tokens in and out, cost, and time spent (the total duration of its station visits). Its <strong>Transcript</strong> link opens that agent's transcript (section 11.5).</p>
   <figure>
     <img src="assets/obs-timeline.png" alt="Timeline">
-    <figcaption><b>Figure 19.</b> Timeline (sample data). Notice the repeating Developer &#8594; Gate &#8594; Reviewer &#8594; Merge pattern, once per task, and the legend: green done, amber running, red failed. Agents beyond the eight palette colours share a grey &ldquo;Other&rdquo; colour (here reporter and merge).</figcaption>
+    <figcaption><b>Figure 22.</b> Timeline (sample data). Notice the repeating Developer &#8594; Gate &#8594; Reviewer &#8594; Merge pattern, once per task, and the legend: green done, amber running, red failed. Agents beyond the eight palette colours share a grey &ldquo;Other&rdquo; colour (here reporter and merge).</figcaption>
   </figure>
-  <p><strong>Timeline.</strong> A Gantt chart: one lane per agent, one bar per station visit, coloured by outcome. Hovering a bar shows the station, task, duration and status.</p>
+  <p><strong>Timeline.</strong> A Gantt chart: one lane per agent, one bar per station visit, coloured by outcome. Hovering a bar shows the station, task, duration and status. A station left out by the run options appears as a thin grey mark, and hovering it shows the status <em>skipped</em>.</p>
   <figure>
     <img src="assets/obs-usage.png" alt="Usage charts">
-    <figcaption><b>Figure 20.</b> Usage (sample data). Notice the solid part of each bar (input tokens) dwarfs the lighter part (output tokens): most of the cost of a factory is reading, not writing.</figcaption>
+    <figcaption><b>Figure 23.</b> Usage (sample data). Notice the solid part of each bar (input tokens) dwarfs the lighter part (output tokens): most of the cost of a factory is reading, not writing.</figcaption>
   </figure>
   <p><strong>Usage.</strong> Three charts: tokens grouped by agent, model or task (the Agent, Model and Task buttons switch the first chart), cost by model, and tokens by task (&ldquo;No task&rdquo; collects the calls of stations outside the task loop). Each chart has a <strong>Show table</strong> link with the exact numbers.</p>
   <figure>
     <img src="assets/obs-llmcalls.png" alt="LLM calls">
-    <figcaption><b>Figure 21.</b> LLM calls (sample data). Notice the filters at the top and that each time is a link: it opens the full prompt and reply of that call.</figcaption>
+    <figcaption><b>Figure 24.</b> LLM calls (sample data). Notice the filters at the top and that each time is a link: it opens the full prompt and reply of that call.</figcaption>
   </figure>
   <p><strong>LLM calls.</strong> Every model call of the run, filterable by agent, model, task and status (ok or error), with tokens in and out, cost, latency and status. Clicking the time opens a drawer with the complete request, message by message with its role, any tool calls, and the complete response. Press Escape or <strong>Close</strong> to return.</p>
   <figure>
     <img src="assets/obs-audit.png" alt="Audit log">
-    <figcaption><b>Figure 22.</b> Audit log (sample data). Notice the <strong>Export JSON</strong> button and the expandable <em>Payload</em> under each summary.</figcaption>
+    <figcaption><b>Figure 25.</b> Audit log (sample data). Notice the <strong>Export JSON</strong> button and the expandable <em>Payload</em> under each summary.</figcaption>
   </figure>
   <p><strong>Audit log.</strong> Every event of the run in order, 200 at a time (<strong>Load more</strong> for older pages), filterable by type, agent, task id and text in the summary. A line such as &ldquo;3 new events &mdash; refresh&rdquo; appears when more have arrived. <strong>Export JSON</strong> downloads the complete log.</p>
   <figure>
     <img src="assets/obs-status.png" alt="Status posts">
-    <figcaption><b>Figure 23.</b> Status posts (sample data). Notice the HTTP code badge: green for a 2xx reply, red otherwise, with the error next to it.</figcaption>
+    <figcaption><b>Figure 26.</b> Status posts (sample data). Notice the HTTP code badge: green for a 2xx reply, red otherwise, with the error next to it.</figcaption>
   </figure>
   <p><strong>Status posts.</strong> Every post sent to the organizers: time, HTTP status and the exact payload.</p>
 
-  <h2 id="s11-models"><span class="n">11.5</span>Models</h2>
-  <p>The Models page has five panels, all covered in chapter 6: <strong>Active model set</strong> (Portal or Config file badge, and <em>Use config file instead</em>; Figure 5), <strong>Connect models</strong> (Figure 5), <strong>Role ladders</strong> (Figure 6), <strong>Providers and models</strong> with the <strong>Test</strong> buttons (Figure 7), and <strong>Probe</strong> with <strong>Run probe</strong>, <strong>Refresh</strong>, the score grid and the suggested ladders (Figure 8). In competition mode a closed model carries a &ldquo;refused in competition mode&rdquo; badge.</p>
+  <h2 id="s11-tx"><span class="n">11.5</span>Transcripts</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A transcript is the full record of what one agent did, in order: what it was asked and what it answered, the commands it ran and what they printed, and, for the coding agent, every step it took. It is the place to answer &ldquo;why did it do that?&rdquo;.</p></div>
+  <figure>
+    <img src="assets/transcripts.png" alt="Transcripts page with the reviewer selected">
+    <figcaption><b>Figure 27.</b> The reviewer's transcript for task 2 (sample data). Notice the agent list with each agent's counts, the <em>prompt template: reviewer</em> label in each call's header, and the role of every message: the first reply broke the reply format, so the second call sends the prompt, that reply and the error back, and gets valid JSON.</figcaption>
+  </figure>
+  <p>The left column lists every agent that has done anything, with its number of model calls and commands (and, for the developer, coding-agent steps). Pick one, or use the <strong>Transcript</strong> link on its Observability card, and optionally a <strong>Task</strong>. The right column shows that agent's items in time order:</p>
+  <ul>
+    <li><strong>LLM call.</strong> The model, the <em>prompt template</em> the request was written from (chapter 8), tokens in and out, latency, status and time. Below it, every message of the request with its role (System, User, Assistant, Tool); system messages and long messages are folded, click to open. Then the <strong>Reply</strong> and any tool calls the model asked for. A failed call shows its error.</li>
+    <li><strong>Command.</strong> The command line, the folder it ran in, the exit code (green for 0), the duration, and a folded <strong>Output</strong> with the end of what it printed.</li>
+    <li><strong>Coding-agent steps.</strong> The developer's OpenCode steps, grouped per task and attempt: its messages, each tool it used (click to see the input), and a &ldquo;step finished&rdquo; line with that step's tokens.</li>
+    <li><strong>Event.</strong> One line per key event of that agent: station entries and exits, Gate results, review verdicts, decisions, errors, fallbacks, escalations, task status changes, merges, questions and change requests.</li>
+  </ul>
+  <figure class="narrow">
+    <img src="assets/transcripts-developer.png" alt="Developer transcript: coding-agent steps and the agent command" style="width:70%">
+    <figcaption><b>Figure 28.</b> Further down the developer's transcript for task 2 (sample data). Notice the steps grouped under &ldquo;Task #2 &middot; attempt 1&rdquo;, the <em>bash</em> step opened to show its input, and below them the coding agent's own command line, with <em>exit 0</em>, its duration and its output: the same steps, in raw form.</figcaption>
+  </figure>
+  <p>For the developer, the transcript also holds the coding agent's model calls, labelled <code>developer_brief</code>, and one command per agent run: the <code>npx -y opencode-ai@1.19.6 run &hellip;</code> line, with the brief shown as <code>&lt;brief&gt;</code>. <strong>Load more</strong> fetches the next 500 items, and the page follows the run live.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>autominds/transcript.py</code> merges four sources by time: <code>llm_calls</code> (sorted by completion time), <code>tool_commands</code>, the OpenCode files <code>hands/task-&lt;n&gt;-&lt;attempt&gt;.jsonl</code> (text, tool use and step finished lines) and selected events. API: <code>GET /api/runs/{id}/transcript?agent=&amp;task=&amp;after=&amp;limit=</code> (500 items by default, at most 2,000; <code>after</code> is the <code>cursor</code> of the last item received) and <code>GET /api/runs/{id}/transcript/agents</code>. Every message, reply, command and output is cut at 20,000 characters, and an item that was cut is marked <em>truncated</em>. No API key can appear: the gateway adds the key to the outgoing request only and never stores it.</p></div>
 
-  <h2><span class="n">11.6</span>Bench</h2>
+  <h2 id="s11-repo"><span class="n">11.6</span>Repo</h2>
+  <figure>
+    <img src="assets/repo.png" alt="Repo page">
+    <figcaption><b>Figure 29.</b> The Repo page of the sample run (sample data). Notice the <em>Branch or commit</em> picker set to the target branch, the opened folders in the file tree with each file's size in bytes, and the line numbers in the file viewer.</figcaption>
+  </figure>
+  <p>A read-only view of the run's own copy of the repository. <strong>Branch or commit</strong> has two groups: <em>Branches</em> (the target and every task branch) and <em>Snapshots</em> (the run start, and the commits before and after the tasks), each with its label, task title and short commit id. Click a folder to open it and a file to read it. A binary file is not shown, only its size, and a file over 200 KB shows its first 200 KB. Nothing on this page changes the repository.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>GET /api/runs/{id}/repo/refs</code>, <code>/repo/tree?ref=</code> and <code>/repo/file?ref=&amp;path=</code> run read-only git commands through <code>autominds/workspace/gitread.py</code>, with a 10-second limit (the page says &ldquo;Git took too long&rdquo; on a timeout); they are not written to the audit log. Only refs the run knows are accepted (start, target, task branches and recorded task commits): anything else, such as <code>HEAD~1</code> or <code>--output=&hellip;</code>, is refused with HTTP 422. A path must be one git lists for that ref, or the answer is 404. A tree lists at most 5,000 files.</p></div>
+
+  <h2 id="s11-changes"><span class="n">11.7</span>Changes</h2>
+  <figure>
+    <img src="assets/changes-stages.png" alt="Changes page: stages and the files each task changed" style="width:84%;margin:0 auto">
+    <figcaption><b>Figure 30.</b> Stages on the Changes page of the review-mode rehearsal (sample data). Notice each station with the artifacts it wrote as buttons, the skipped Merge, Final QA and Deploy stations, and each task's own changed files: task 2 lists only what it added on top of task 1, because its branch starts where task 1's ends.</figcaption>
+  </figure>
+  <p><strong>Stages</strong> lists every station visit in order with its status and, as buttons, the artifacts it wrote; a button opens that artifact under the list (JSON pretty-printed), and <strong>Close</strong> hides it. Below, one card per task gives its status, its branch and the files it changed, each marked <em>added</em>, <em>modified</em> or <em>deleted</em> with its added and removed line counts. Clicking a file opens its diff, from where the task started to where it ended, in the Compare panel.</p>
+  <figure>
+    <img src="assets/changes-diff.png" alt="Compare panel with a diff">
+    <figcaption><b>Figure 31.</b> Compare from the run start to the target branch of the sample run (sample data). Notice the <em>From</em> and <em>To</em> pickers, the changed files with their counts and <em>View file</em> links, and the diff of <code>app/main.py</code>: rows marked &minus; (red) were removed, rows marked + (green) were added, and the two number columns are the old and new line numbers.</figcaption>
+  </figure>
+  <p><strong>Compare</strong> shows what changed between any two points of the run: pick <strong>From</strong> and <strong>To</strong> from the same branches and snapshots as on the Repo page. It opens at the run start and the target branch; in review mode, where the target has not moved, at the run start and the top task branch. Click a file to see its diff; <strong>View file</strong> (not offered for a deleted file) opens it on the Repo page at the <em>To</em> point.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>GET /api/runs/{id}/stages</code> returns the station visits with their artifacts, matched by the <code>station</code> and <code>task_id</code> that every <code>artifact.written</code> event carries (events of older runs are matched by time), and, per task, its base and head commits and changed files. <code>GET /api/runs/{id}/repo/compare?base=&amp;head=</code> returns the changed files, and with <code>&amp;path=</code> that file's unified diff. A diff is cut at 300 KB and a file list at 5,000 files, each with a <code>truncated</code> flag that the page reports.</p></div>
+
+  <h2 id="s11-models"><span class="n">11.8</span>Models</h2>
+  <p>The Models page has five panels, all covered in chapter 6: <strong>Active model set</strong> (Portal or Config file badge, and <em>Use config file instead</em>; Figure 6), <strong>Connect models</strong> (Figure 6), <strong>Role ladders</strong> (Figure 7), <strong>Providers and models</strong> with the <strong>Test</strong> buttons (Figure 8), and <strong>Probe</strong> with <strong>Run probe</strong>, <strong>Refresh</strong>, the score grid and the suggested ladders (Figure 9). In competition mode a closed model carries a &ldquo;refused in competition mode&rdquo; badge.</p>
+
+  <h2><span class="n">11.9</span>Bench</h2>
   <figure>
     <div class="clip" style="height:44mm"><img src="assets/page-bench.png" alt="Bench page"></div>
-    <figcaption><b>Figure 24.</b> The Bench page (<strong>sample rows, not results</strong>: the live bench has not been run). Notice the hidden pass rate shown as passed/total and a percentage, and the link from each row to the run that produced it.</figcaption>
+    <figcaption><b>Figure 32.</b> The Bench page (<strong>sample rows, not results</strong>: the live bench has not been run). Notice the hidden pass rate shown as passed/total and a percentage, and the link from each row to the run that produced it.</figcaption>
   </figure>
   <p>One row per bench problem run: problem, profile label, hidden pass rate, tokens, cost, duration in minutes and a link to the run's Floor. Rows are added by <code>autominds bench</code> (chapter 7).</p>
 </section>

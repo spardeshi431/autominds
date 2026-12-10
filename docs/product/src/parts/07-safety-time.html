@@ -94,7 +94,7 @@
     </g>
     <text x="20" y="224" font-size="8.8" fill="#736A85">Times are the defaults in config/factory.yaml: checkpoint_at 13:30, freeze_at 15:30, wind_down_min 30, final_min 10, date 2026-12-12.</text>
   </svg>
-  <figcaption><b>Figure 10.</b> The freeze clock's phases. Notice that the last half hour is split into three phases, each stricter than the one before.</figcaption>
+  <figcaption><b>Figure 11.</b> The freeze clock's phases. Notice that the last half hour is split into three phases, each stricter than the one before.</figcaption>
   </figure>
 
   <h2><span class="n">10.1</span>The four phases</h2>
@@ -121,6 +121,7 @@
     <li><strong>Checkpoint.</strong> At <code>checkpoint_at</code> (13:30) the factory pushes the target branch once more and logs a <code>checkpoint</code> event with the pushed commit's SHA. A failed checkpoint push is logged as the decision &ldquo;checkpoint push failed&rdquo; and retried a minute later. After a restart the checkpoint is not repeated if the event exists.</li>
     <li><strong>Failed pushes are retried.</strong> A failed push sets <code>push_failing</code> (the Commits tile shows a &ldquo;push failing&rdquo; badge); it is retried about once a minute at step boundaries, before the final stations, and at the very end.</li>
     <li><strong>Final push.</strong> Always attempted at the end of the run, whatever happened before: up to 3 tries 15 s apart (one try when frozen).</li>
+    <li><strong>Run options.</strong> A run with push switched off, or one that stops before merging, makes none of these pushes; its checkpoint is logged as &ldquo;checkpoint: push disabled&rdquo; (section 5.2).</li>
   </ul>
   <p>To check the 13:30 checkpoint on the day, find the <code>checkpoint</code> event in the Observability audit log and compare its <code>sha</code> with the remote branch (<code>git ls-remote &lt;fork&gt; &lt;branch&gt;</code>).</p>
 

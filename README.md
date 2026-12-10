@@ -51,11 +51,30 @@ uv run autominds start        # watchdog + server + portal at http://localhost:8
 Create the run in the portal (New Run: repo URL, problem statement, standards docs). Or headless:
 
 ```bash
-uv run autominds run --repo URL --problem problem.md [--standards std.md]... [--branch main] [--freeze HH:MM] [--checkpoint HH:MM]
+uv run autominds run --repo URL --problem problem.md [--standards std.md]... [--branch main] [--freeze HH:MM] [--checkpoint HH:MM] \
+                     [--stop-after spec|plan|review|merge|full] [--no-push] [--no-qa] [--no-deploy]
 uv run autominds run --empty --problem problem.md        # greenfield
 ```
 
-`run` exits 0 when the run is done, 1 on any other end state, 2 on bad arguments, 3 when another AutoMinds process holds the lock, 4 when the run is paused, 130 when interrupted with Ctrl-C (the run is paused). `resume` exits 2 for an unknown run id.
+`run` exits 0 when the run is done (including a run that stopped early as its options said), 1 on any other end state, 2 on bad arguments (including an unknown `--stop-after` value), 3 when another AutoMinds process holds the lock, 4 when the run is paused, 130 when interrupted with Ctrl-C (the run is paused). `resume` exits 2 for an unknown run id.
+
+### Run options
+
+By default a run goes all the way: each task is merged into the target branch and pushed, then final QA, deploy and the report run. A run can stop earlier or skip side effects: portal **New Run → Pipeline**, or the CLI flags above. The options are fixed for the life of the run.
+
+| portal "Run until" | CLI | stations that run | target branch |
+|---|---|---|---|
+| Spec only | `--stop-after spec` | scout, standards, analyst, report | untouched, nothing pushed |
+| Plan | `--stop-after plan` | + planner | untouched, nothing pushed |
+| Review — no merge | `--stop-after review` | + developer, gate and reviewer per task, on stacked branches (`autominds/task-N` starts from task N-1's reviewed tip) | untouched, nothing pushed; tasks end `reviewed` |
+| Merge — no QA or deploy | `--stop-after merge` | + merge after each task | merged; pushed unless push is off |
+| Everything (default) | `--stop-after full` | all stations | merged; pushed unless push is off |
+
+- `--no-push` (portal: untick **Push to remote**) never pushes the target: no merge, checkpoint or final push. Left unset, `push` in `config/factory.yaml` applies. Spec, plan and review runs never push anyway.
+- `--no-qa` and `--no-deploy` (portal: **Final QA**, **Deploy**) skip those stations; `--no-qa` also skips the coverage task.
+- Stations left out are recorded as `skipped` (a `stations` row with detail `run option` and a `decision` event `skipped <station> (run option)`). The Floor strip, the Observability timeline and the Changes page show them as skipped, and `REPORT.md` lists the options and the skipped stations. The report always runs; a finished early-stop run is `done` at 100%.
+- API: `POST /api/runs` takes the form fields `stop_after` (`spec`, `plan`, `review`, `merge`, `full`), `push`, `final_qa` and `deploy`; `GET /api/runs/{id}` returns them as `options` (stored in `runs.options_json`).
+- A run that never pushes cannot make the 13:30 checkpoint or the 15:30 submission: on the event day, keep the defaults.
 
 Other commands:
 
@@ -111,6 +130,28 @@ A role ladder is the ordered list of models one factory role may use. The first 
 
 On the Models page, **Role ladders** lets you edit each role: move a model up or down, remove it with the x button (a ladder keeps at least 1 model), **Add model** (at most 3 per role), **Auto-assign** to preview the automatic proposal, and **Save ladders** to apply. "What is a role ladder?" opens the same explanation in the portal, and each role shows what it does and why its ladder was chosen.
 
+## Inspecting a run
+
+When a run is open, the portal sidebar shows **Floor**, **Observability**, **Transcripts**, **Repo** and **Changes**. All of them update live; the last three are read-only views.
+
+- **Transcripts** (`/runs/<id>/transcripts`, or **Transcript** on an agent card in Observability): one agent's work in time order. LLM calls show the prompt template they were written from, every message with its role, the reply and any tool calls; commands show the exit code and the output tail; the coding agent's steps are grouped by task and attempt; key events are one line each. Filter by task. Every model call records its template name in `llm_calls.prompt_name` (`developer_brief` for the coding agent's own calls through the gateway).
+- **Repo** (`/runs/<id>/repo`): the run's repository at the target branch, a task branch, the run start, or before/after a task, with a file tree and a file viewer with line numbers.
+- **Changes** (`/runs/<id>/changes`): each station with the artifacts it wrote, each task's changed files, and **Compare** between any two points with per-file diffs.
+
+Read-only API:
+
+| endpoint | returns |
+|---|---|
+| `GET /api/runs/{id}/transcript?agent=&task=&after=&limit=` | transcript items: `llm_call`, `command`, `agent_step`, `event` (limit 500 by default, at most 2000; `after` is the last item's `cursor`); text cut at 20 000 characters with a `truncated` flag |
+| `GET /api/runs/{id}/transcript/agents` | each agent with its numbers of calls, commands and steps |
+| `GET /api/runs/{id}/repo/refs` | the refs the run may browse: run start (`start.json`), target, `autominds/task-*` branches, task commits |
+| `GET /api/runs/{id}/repo/tree?ref=` | the files of a ref (at most 5000) |
+| `GET /api/runs/{id}/repo/file?ref=&path=` | one file's text (at most 200 KB) or a binary flag |
+| `GET /api/runs/{id}/repo/compare?base=&head=[&path=]` | changed files with added/removed line counts; with `path`, that file's diff (at most 300 KB) |
+| `GET /api/runs/{id}/stages` | station visits with the artifacts each wrote; per task, its base and head commits and changed files |
+
+The repo endpoints accept only refs the run knows (anything else, such as `HEAD~1` or `--output=x`, gets 422) and paths git lists for that ref (otherwise 404). They run read-only git with a 10 s timeout (504 on timeout) and are not written to the audit log.
+
 ## How autonomy is measured
 
 - **Human inputs** are counted per run: answering a question the Analyst or Planner asks, a manual pause/resume/abort (portal, API, or CLI `resume`), and a manual (non-watchdog) server restart that resumes runs.
@@ -123,6 +164,7 @@ On the Models page, **Role ladders** lets you edit each role: move a model up or
 ```
                  ┌──────────────────────── Portal (React + Vite + TS) ────────────────────────┐
                  │  New Run · Factory Floor · Observability · Models · Runs & Bench            │
+                 │  Transcripts · Repo · Changes (per run, read-only)                          │
                  └───────────────▲───────────── REST + Server-Sent Events ─────────────────────┘
                                  │
 ┌────────────────────────────── Backend (Python 3.12, FastAPI) ──────────────────────────────────┐

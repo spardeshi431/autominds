@@ -17,7 +17,7 @@
       <tr><td>Analyst: change request</td><td>The current spec, the change request text, the schema</td><td>Adapter change requests are cut at 8,000 characters</td></tr>
       <tr><td>Planner</td><td>Spec, <code>context.md</code>, repo map, task limits, the plan schema</td><td><code>context.md</code> 6,000; repo map 8,000 characters</td></tr>
       <tr><td>Planner: replan</td><td>New spec, a diff of the spec, the old plan, the ids of finished tasks, repo map</td><td>Repo map 8,000 characters</td></tr>
-      <tr><td>Developer (hands)</td><td>The task brief (Figure 9); the agent then opens more files with its own tools</td><td>See Figure 9</td></tr>
+      <tr><td>Developer (hands)</td><td>The task brief (Figure 10); the agent then opens more files with its own tools</td><td>See Figure 10</td></tr>
       <tr><td>Reviewer</td><td>Task goal and criteria, contract items, standards checklist, lint result, modified test files, the diff</td><td>Diff 30,000 characters</td></tr>
       <tr><td>Final QA</td><td>Active criteria, names of all tests found, the mapping schema</td><td>Up to 800 test names</td></tr>
       <tr><td>Reporter</td><td>A short list of facts from the database (task counts, tests, commits, tokens, cost, deploy, acceptance)</td><td>Asks for at most 150 words; cut to 150</td></tr>
@@ -63,7 +63,7 @@
     <text x="577" y="279" text-anchor="middle" font-size="8.4" fill="#736A85">developer model</text>
     <text x="6" y="356" font-size="9" fill="#171717">Grey boxes are re-read for every attempt; the last two change from attempt to attempt.</text>
   </svg>
-  <figcaption><b>Figure 9.</b> How the developer's task brief is assembled. Notice how little of the repository goes in: a handful of files, cut to size, and a one-line-per-file code map. The agent fetches anything else it needs itself, through its tools.</figcaption>
+  <figcaption><b>Figure 10.</b> How the developer's task brief is assembled. Notice how little of the repository goes in: a handful of files, cut to size, and a one-line-per-file code map. The agent fetches anything else it needs itself, through its tools.</figcaption>
   </figure>
 
   <div class="callout hood long"><span class="ttl">Under the hood: <code>autominds/hands/brief.py</code>, <code>build_brief()</code></span>
@@ -84,6 +84,25 @@
     <li><strong>Speed and limits.</strong> Shorter prompts are answered faster and stay well inside every model's context window.</li>
   </ul>
   <div class="callout watch"><span class="ttl">Watch out</span><p>Trimming means a model may miss something outside its package. That is why the coding agent can open files itself, why the Gate checks the real code rather than trusting the brief, and why a failed attempt passes its exact error to the next one.</p></div>
+
+  <h3 id="s8-prompts">Prompt templates, and where each prompt is recorded</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Every station writes its request from a <strong>prompt template</strong>: a text file in <code>prompts/</code> with blanks that are filled in for the job at hand (the problem, the diff, the criteria). The template's name is saved with every model call, next to the full request and reply, so anyone can later see exactly what an agent was asked, word for word, and which template the request came from.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:30%">Template (<code>prompt_name</code>)</th><th>Used by</th></tr></thead>
+    <tbody>
+      <tr><td><code>scout_commands</code></td><td>Scout, only when the commands cannot be detected from the files</td></tr>
+      <tr><td><code>scout_summary</code></td><td>Scout: writing <code>context.md</code></td></tr>
+      <tr><td><code>standards</code></td><td>Standards, only when documents were uploaded</td></tr>
+      <tr><td><code>analyst</code>, <code>analyst_change</code></td><td>Analyst: the spec, and applying a change request</td></tr>
+      <tr><td><code>planner</code>, <code>replan</code></td><td>Planner: the plan, and the replan after a change request</td></tr>
+      <tr><td><code>developer_brief</code></td><td>Developer: the task brief; also the label of every call the coding agent makes through the gateway</td></tr>
+      <tr><td><code>reviewer</code></td><td>Reviewer</td></tr>
+      <tr><td><code>qa</code></td><td>Final QA: mapping the criteria to tests</td></tr>
+      <tr><td><code>reporter</code></td><td>Reporter: the summary paragraph</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 8.2. The prompt templates in <code>prompts/</code>. Two labels are not templates: <code>probe:&lt;check&gt;</code> for the probe's checks, and <code>model_test</code> for the <strong>Test</strong> button on the Models page.</p>
+  <div class="callout hood"><span class="ttl">Under the hood: <code>llm_calls.prompt_name</code></span><p>Stations pass the template name to <code>LLM.text()</code> or <code>LLM.json()</code> as <code>prompt_name</code>. The gateway stores it on every <code>llm_calls</code> row it writes for the request (retries, fallbacks and refusals included) and never sends it to the provider. The coding agent's calls arrive over HTTP without a label, so the gateway records them as <code>developer_brief</code>, the prompt the agent works from. The full request (every message with its role) and the full reply are in <code>request_json</code> and <code>response_json</code>; the LLM calls drawer on the Observability page and the Transcripts page show them.</p></div>
 </section>
 
 <section class="sub" id="s8-storage">
@@ -120,11 +139,11 @@
   <table class="compact">
     <thead><tr><th style="width:17%">Table</th><th>What it holds, in plain words</th><th style="width:33%">Main columns</th></tr></thead>
     <tbody>
-      <tr><td><code>runs</code></td><td>One row per run: what was asked and where it stands.</td><td>status, repo_url, target_branch, problem, current_station, freeze_at, checkpoint_at, human_inputs, external_inputs, push_failing, error</td></tr>
-      <tr><td><code>tasks</code></td><td>The plan's tasks and their progress.</td><td>title, kind, goal, status, attempts, review_rounds, model_key, branch, blocked_reason, merged_sha</td></tr>
+      <tr><td><code>runs</code></td><td>One row per run: what was asked and where it stands.</td><td>status, repo_url, target_branch, problem, current_station, freeze_at, checkpoint_at, human_inputs, external_inputs, push_failing, error, options_json (the run options)</td></tr>
+      <tr><td><code>tasks</code></td><td>The plan's tasks and their progress.</td><td>title, kind, goal, status, attempts, review_rounds, model_key, branch, blocked_reason, merged_sha, base_sha, head_sha, reviewed_at</td></tr>
       <tr><td><code>stations</code></td><td>Every station visit: when it started and ended, and how.</td><td>name, task_id, status, started_at, ended_at, detail</td></tr>
       <tr><td><code>events</code></td><td>The append-only audit log: every step and decision.</td><td>ts, actor, type, task_id, summary, payload_json</td></tr>
-      <tr><td><code>llm_calls</code></td><td>Every model call attempt, with the full prompt and reply.</td><td>agent, model_key, provider, latency_ms, prompt/completion tokens, cost_usd, status, error, request_json, response_json</td></tr>
+      <tr><td><code>llm_calls</code></td><td>Every model call attempt, with the full prompt and reply.</td><td>agent, model_key, provider, prompt_name, latency_ms, prompt/completion tokens, cost_usd, status, error, request_json, response_json</td></tr>
       <tr><td><code>tool_commands</code></td><td>Every shell command and agent run.</td><td>agent, cmd, cwd, exit_code, duration_ms, timed_out, output_tail</td></tr>
       <tr><td><code>agent_state</code></td><td>What each agent is doing right now (one row per agent).</td><td>status (idle, working, waiting), task_id, step, model_key</td></tr>
       <tr><td><code>human_questions</code></td><td>Questions to humans and what happened to them.</td><td>asked_by, question, options, default_answer, status, answer, deadline</td></tr>
@@ -137,12 +156,13 @@
       <tr><td><code>probe_results</code></td><td>One row per model and probe check.</td><td>model_key, check_name, score, latency_ms, tokens, run_id (batch)</td></tr>
     </tbody>
   </table>
-  <p class="tcap">Table 8.2. The fifteen tables (<code>autominds/db.py</code>). Every row also carries its run id; every timestamp is UTC.</p>
+  <p class="tcap">Table 8.3. The fifteen tables (<code>autominds/db.py</code>). Every row also carries its run id; every timestamp is UTC.</p>
 
   <h3>Every artifact, and what it holds</h3>
   <table class="compact">
     <thead><tr><th style="width:26%">Artifact</th><th style="width:20%">Written by</th><th>Holds</th></tr></thead>
     <tbody>
+      <tr><td><code>start.json</code></td><td>Scout</td><td>The commit and branch the run started from: the base of every comparison on the Changes page.</td></tr>
       <tr><td><code>context.md</code></td><td>Scout</td><td>A short guide to the repository for newcomers.</td></tr>
       <tr><td><code>commands.json</code></td><td>Scout (again on re-detection)</td><td>Stack; install, test, lint, build and run commands; port; test-report location.</td></tr>
       <tr><td><code>baseline.json</code></td><td>Scout</td><td>The starting test result, or <code>null</code> (greenfield or no test command).</td></tr>
@@ -163,12 +183,12 @@
       <tr><td><code>REPORT.md</code></td><td>Reporter</td><td>The final report.</td></tr>
     </tbody>
   </table>
-  <p>The Factory Floor's artifact viewer shows <code>spec.md</code>, <code>plan.md</code>, <code>context.md</code>, <code>REPORT.md</code> and the review files. Any artifact can be fetched with <code>GET /api/runs/{id}/artifacts/{name}</code>; only names registered in the <code>artifacts</code> table are served.</p>
+  <p>The Factory Floor's artifact viewer shows <code>spec.md</code>, <code>plan.md</code>, <code>context.md</code>, <code>REPORT.md</code> and the review files; the Changes page lists every artifact under the station that wrote it. Any artifact can be fetched with <code>GET /api/runs/{id}/artifacts/{name}</code>; only names registered in the <code>artifacts</code> table are served.</p>
 </section>
 
 <section class="sub" id="s8-resume">
   <h2><span class="n">8.3</span>The audit trail, and resuming after a crash</h2>
-  <p>Every state change is an <strong>event</strong>: a numbered entry with a time (UTC), an actor (which agent or service), a type such as <code>station.enter</code> or <code>gate.result</code>, the task it concerns, a one-line summary and a payload of details. Events are written to the <code>events</code> table and, at the same moment, appended as one JSON line to <code>runs/&lt;run_id&gt;/events.jsonl</code>, a plain-text copy that survives even if the database is lost. The Observability page's <strong>Export JSON</strong> button downloads the whole log of a run (<code>GET /api/runs/{id}/audit.json</code>). Large bodies are not copied into events: an <code>llm.call</code> event points to its <code>llm_calls</code> row by <code>call_id</code>, a <code>tool.command</code> event to its <code>tool_commands</code> row. The full list of event types is in Appendix A.4.</p>
+  <p>Every state change is an <strong>event</strong>: a numbered entry with a time (UTC), an actor (which agent or service), a type such as <code>station.enter</code> or <code>gate.result</code>, the task it concerns, a one-line summary and a payload of details. Events are written to the <code>events</code> table and, at the same moment, appended as one JSON line to <code>runs/&lt;run_id&gt;/events.jsonl</code>, a plain-text copy that survives even if the database is lost. The Observability page's <strong>Export JSON</strong> button downloads the whole log of a run (<code>GET /api/runs/{id}/audit.json</code>). Large bodies are not copied into events: an <code>llm.call</code> event points to its <code>llm_calls</code> row by <code>call_id</code>, a <code>tool.command</code> event to its <code>tool_commands</code> row. The full list of event types is in Appendix A.4. The portal's Transcripts page (chapter 11) joins these records per agent: model calls, commands, the coding agent's steps and the key events, in time order.</p>
 
   <div class="callout plain"><span class="ttl">In plain words: what survives a crash</span><p>Everything that was finished survives, because it was written down the moment it finished: merged work is committed and pushed, completed stations left their files, and every counter is in the database. What is lost is only the attempt that was in the middle of happening; it is started again cleanly on a fresh branch.</p></div>
   <p>A run resumes in three ways: automatically when the watchdog restarts the server, from the portal's <strong>Resume</strong> button, or with <code>autominds resume RUN_ID</code>. On resume the factory:</p>

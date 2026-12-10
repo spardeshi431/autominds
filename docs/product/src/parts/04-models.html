@@ -42,7 +42,7 @@
     <line x1="392" y1="196" x2="450" y2="190" stroke="#FF174F" stroke-width="1.4" marker-end="url(#a4r)"/>
     <text x="8" y="240" font-size="9" fill="#171717">Every attempt, failed or successful, writes exactly one row to the <tspan font-family="JetBrains Mono, monospace" font-size="8.5">llm_calls</tspan> table.</text>
   </svg>
-  <figcaption><b>Figure 4.</b> How one call is served. Notice the two different reactions to trouble: a short wait and a retry on the same model for temporary errors, and an immediate switch to the next model for everything else. The ladder shown is the sample developer ladder from Figure 6.</figcaption>
+  <figcaption><b>Figure 5.</b> How one call is served. Notice the two different reactions to trouble: a short wait and a retry on the same model for temporary errors, and an immediate switch to the next model for everything else. The ladder shown is the sample developer ladder from Figure 7.</figcaption>
   </figure>
 
   <div class="callout hood"><span class="ttl">Under the hood: <code>autominds/gateway/core.py</code></span>
@@ -83,7 +83,7 @@
   <p>On the day nobody has to edit a configuration file. The <strong>Models</strong> page connects the organizers' models in a few steps, and the change applies at once, even to a run already in progress.</p>
   <figure>
     <img style="width:88%;margin:0 auto" src="assets/models-active-connect.png" alt="Active model set and Connect models panel">
-    <figcaption><b>Figure 5.</b> Models page, <em>Active model set</em> and <em>Connect models</em> (sample data: the provider &ldquo;organizers&rdquo; and its URL are placeholders). Notice the <strong>Portal</strong> badge, the key box showing only <code>key set &hellip;wxyz</code> (the last four characters, never the key), and the two models with their short keys, guessed families and the <em>Open weight</em> and <em>JSON mode</em> ticks.</figcaption>
+    <figcaption><b>Figure 6.</b> Models page, <em>Active model set</em> and <em>Connect models</em> (sample data: the provider &ldquo;organizers&rdquo; and its URL are placeholders). Notice the <strong>Portal</strong> badge, the key box showing only <code>key set &hellip;wxyz</code> (the last four characters, never the key), and the two models with their short keys, guessed families and the <em>Open weight</em> and <em>JSON mode</em> ticks.</figcaption>
   </figure>
   <ol>
     <li><strong>Enter the provider.</strong> Under <em>Connect models</em>, type a provider name (for example <code>organizers</code>), the base URL (for example <code>https://host/v1</code>) and the API key.</li>
@@ -92,12 +92,12 @@
     <li><strong>More providers.</strong> <strong>Add provider</strong> repeats the steps for another provider.</li>
     <li><strong>Preview ladders</strong> shows the automatic role ladders without saving anything.</li>
     <li><strong>Save &amp; use.</strong> The set is validated, saved, and applied immediately to new and running runs.</li>
-    <li><strong>Check the ladders</strong> in <em>Role ladders</em> (Figure 6), edit them if needed, and press <strong>Save ladders</strong>.</li>
-    <li><strong>Test</strong> each model in the <em>Providers and models</em> table (Figure 7, section 6.5).</li>
+    <li><strong>Check the ladders</strong> in <em>Role ladders</em> (Figure 7), edit them if needed, and press <strong>Save ladders</strong>.</li>
+    <li><strong>Test</strong> each model in the <em>Providers and models</em> table (Figure 8, section 6.5).</li>
   </ol>
   <figure>
     <img style="width:86%;margin:0 auto" src="assets/models-ladders.png" alt="Role ladders panel">
-    <figcaption><b>Figure 6.</b> <em>Role ladders</em> with the explainer open (sample data). With two models connected, the larger coding model <code>qwen3-coder-480b</code> leads the analyst, planner and developer ladders, while the smaller <code>llama-3.3-70b</code> leads the light roles and the reviewer (below the crop). Notice the automatic reason under each ladder and the &#8593; &#8595; &#10005; buttons and <em>Add model</em> list for editing.</figcaption>
+    <figcaption><b>Figure 7.</b> <em>Role ladders</em> with the explainer open (sample data). With two models connected, the larger coding model <code>qwen3-coder-480b</code> leads the analyst, planner and developer ladders, while the smaller <code>llama-3.3-70b</code> leads the light roles and the reviewer (below the crop). Notice the automatic reason under each ladder and the &#8593; &#8595; &#10005; buttons and <em>Add model</em> list for editing.</figcaption>
   </figure>
 
   <h3>Where things are stored</h3>
@@ -125,7 +125,7 @@
     <div class="card"><h4>Three or more</h4><p>Developer: coding models first, then by size. Reviewer: other families than the developer's first choice first, then by size. Planner and analyst: largest first. Light roles: fast or small first. At most 3 per ladder.</p></div>
   </div>
   <h3>The real example: Qwen3-Coder-480B with Llama-3.3-70B</h3>
-  <p>Figure 6 shows the two-model case with <code>Qwen/Qwen3-Coder-480B-A35B-Instruct</code> and <code>meta-llama/Llama-3.3-70B-Instruct</code>. The Qwen id contains the word <em>coder</em> and the size 480B; the Llama id says 70B. Neither id contains a &ldquo;fast&rdquo; word, so the smaller model counts as the fast one. The result:</p>
+  <p>Figure 7 shows the two-model case with <code>Qwen/Qwen3-Coder-480B-A35B-Instruct</code> and <code>meta-llama/Llama-3.3-70B-Instruct</code>. The Qwen id contains the word <em>coder</em> and the size 480B; the Llama id says 70B. Neither id contains a &ldquo;fast&rdquo; word, so the smaller model counts as the fast one. The result:</p>
   <table class="compact">
     <thead><tr><th style="width:36%">Roles</th><th style="width:26%">Ladder</th><th>Reason shown in the portal</th></tr></thead>
     <tbody>
@@ -148,7 +148,7 @@
   <h2><span class="n">6.5</span>Testing a model</h2>
   <figure>
     <img src="assets/models-providers.png" alt="Providers and models table">
-    <figcaption><b>Figure 7.</b> <em>Providers and models</em> (sample data). Notice the <strong>Test</strong> button per model, the role chips showing every ladder the model is on, the <em>open weight</em> licence badge, and the prices of $0.00: models connected in the portal carry no prices, so their cost shows as zero.</figcaption>
+    <figcaption><b>Figure 8.</b> <em>Providers and models</em> (sample data). Notice the <strong>Test</strong> button per model, the role chips showing every ladder the model is on, the <em>open weight</em> licence badge, and the prices of $0.00: models connected in the portal carry no prices, so their cost shows as zero.</figcaption>
   </figure>
   <p>The <strong>Test</strong> button sends one tiny request to exactly that model: one attempt, no retries, no fallback, so a model that is down cannot hide behind a working one. It shows the latency and token count, or the error. When the model's JSON mode is on, the test asks for <code>{"ok": true}</code> in JSON mode, so a server that rejects JSON mode fails here rather than in the middle of a run. The command-line equivalent is <code>autominds models test KEY</code>, which prints the latency and tokens and exits with code 1 on any failure, including a closed model refused in competition mode.</p>
   <h2 id="s6-probe"><span class="n">6.6</span>The probe</h2>
@@ -164,7 +164,7 @@
   </table>
   <figure>
     <img style="width:86%;margin:0 auto" src="assets/models-probe.png" alt="Probe grid and suggested ladder">
-    <figcaption><b>Figure 8.</b> The probe grid and the suggested ladders (<strong>sample scores, not a measured result</strong>). Notice how the suggestions follow from the grid: <code>qwen3-coder</code> and <code>deepseek-v3.2</code> both score 1.00 on bugfix and json_plan, and qwen3-coder answered faster, so the developer ladder starts with it; the reviewer ladder starts with <code>glm-4.7</code> (it caught the bug, and it is not a Qwen model like the developer's first choice).</figcaption>
+    <figcaption><b>Figure 9.</b> The probe grid and the suggested ladders (<strong>sample scores, not a measured result</strong>). Notice how the suggestions follow from the grid: <code>qwen3-coder</code> and <code>deepseek-v3.2</code> both score 1.00 on bugfix and json_plan, and qwen3-coder answered faster, so the developer ladder starts with it; the reviewer ladder starts with <code>glm-4.7</code> (it caught the bug, and it is not a Qwen model like the developer's first choice).</figcaption>
   </figure>
   <h3>From scores to suggested ladders</h3>
   <ul>
@@ -178,6 +178,6 @@
     <li><strong>Models connected in the portal:</strong> press <strong>Run probe</strong> on the Models page (it runs in the background; press <strong>Refresh</strong> after a few minutes). When the batch covers every model, <strong>Auto-assign</strong> in <em>Role ladders</em> ranks by the probe scores; then <strong>Save ladders</strong>.</li>
     <li><strong>Models from <code>config/models.yaml</code>:</strong> run <code>autominds probe</code> (optionally <code>--keys a,b</code>), review <code>config/models.suggested.yaml</code>, copy the <code>roles:</code> you accept into <code>config/models.yaml</code>, and restart.</li>
   </ul>
-  <div class="callout watch"><span class="ttl">Watch out</span><p>No live probe has been run yet: it needs a model API key. The scores in Figure 8 are sample data. The probe's duration on the day has not been measured.</p></div>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>No live probe has been run yet: it needs a model API key. The scores in Figure 9 are sample data. The probe's duration on the day has not been measured.</p></div>
 
 </section>

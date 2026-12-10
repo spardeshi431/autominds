@@ -128,7 +128,7 @@ pre .k { color: var(--violet); font-weight: 600; }
 .qa p { margin-bottom: 2mm; }
 .qa .item { break-inside: avoid; }
 dl.gloss { margin: 0; columns: 3; column-gap: 5.5mm; }
-dl.gloss div { break-inside: avoid; margin: 0 0 2.3mm; }
+dl.gloss div { break-inside: avoid; margin: 0 0 2.0mm; }
 dl.gloss dt { font-weight: 600; color: var(--violet); font-size: 9pt; line-height: 1.35; }
 dl.gloss dd { margin: 0; font-size: 8.6pt; line-height: 1.4; }
 .letter { font-family: Urbanist, sans-serif; font-weight: 800; color: var(--turq); font-size: 13pt; margin: 2mm 0 1mm; break-after: avoid; column-span: none; }
@@ -144,8 +144,8 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
 /* ---------- contents ---------- */
 .toc { margin-top: 2mm; }
 .toc ol { list-style: none; padding: 0; margin: 0; }
-.toc li.l1 { display: flex; align-items: baseline; padding: .9mm 0 .4mm; border-bottom: 1px solid var(--g2); margin: 0; font-family: Urbanist, sans-serif; font-weight: 700; font-size: 11pt; line-height: 1.3; break-inside: avoid; }
-.toc li.l2 { display: flex; align-items: baseline; padding: 0 0 0 11mm; margin: 0; font-size: 8.6pt; line-height: 1.32; color: #333; }
+.toc li.l1 { display: flex; align-items: baseline; padding: .8mm 0 .35mm; border-bottom: 1px solid var(--g2); margin: 0; font-family: Urbanist, sans-serif; font-weight: 700; font-size: 11pt; line-height: 1.3; break-inside: avoid; }
+.toc li.l2 { display: flex; align-items: baseline; padding: 0 0 0 11mm; margin: 0; font-size: 8.6pt; line-height: 1.28; color: #333; }
 .toc .n { color: var(--violet); width: 11mm; flex: none; }
 .toc .t { flex: 1; }
 .toc .t a { color: inherit; }
@@ -227,6 +227,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li class="l2"><span class="t"><a href="#st-dev">Developer, Gate, Reviewer, Merge</a></span><span class="dots"></span><span class="pg" data-for="st-dev">0</span></li>
     <li class="l2"><span class="t"><a href="#st-qa">Final QA, Deployer, Reporter</a></span><span class="dots"></span><span class="pg" data-for="st-qa">0</span></li>
     <li class="l2"><span class="t"><a href="#s5-rules">The rules that keep the work honest</a></span><span class="dots"></span><span class="pg" data-for="s5-rules">0</span></li>
+    <li class="l2"><span class="t"><a href="#s5-options">Stopping early, skipped stations and review mode</a></span><span class="dots"></span><span class="pg" data-for="s5-options">0</span></li>
     <li class="l1"><span class="n">6</span><span class="t"><a href="#s6">Models</a></span><span class="dots"></span><span class="pg" data-for="s6">0</span></li>
     <li class="l2"><span class="t"><a href="#s6-gateway">The Model Gateway</a></span><span class="dots"></span><span class="pg" data-for="s6-gateway">0</span></li>
     <li class="l2"><span class="t"><a href="#s6-ladders">Roles and role ladders</a></span><span class="dots"></span><span class="pg" data-for="s6-ladders">0</span></li>
@@ -240,13 +241,16 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li class="l2"><span class="t"><a href="#s7-services">Intake, status reporter, watchdog, broker, clock</a></span><span class="dots"></span><span class="pg" data-for="s7-services">0</span></li>
     <li class="l1"><span class="n">8</span><span class="t"><a href="#s8">Context: what the models see and how AutoMinds remembers</a></span><span class="dots"></span><span class="pg" data-for="s8">0</span></li>
     <li class="l2"><span class="t"><a href="#s8-llm">What each model call sees</a></span><span class="dots"></span><span class="pg" data-for="s8-llm">0</span></li>
+    <li class="l2"><span class="t"><a href="#s8-prompts">Prompt templates and where each prompt is recorded</a></span><span class="dots"></span><span class="pg" data-for="s8-prompts">0</span></li>
     <li class="l2"><span class="t"><a href="#s8-storage">Where everything is stored</a></span><span class="dots"></span><span class="pg" data-for="s8-storage">0</span></li>
     <li class="l2"><span class="t"><a href="#s8-resume">The audit trail and resuming after a crash</a></span><span class="dots"></span><span class="pg" data-for="s8-resume">0</span></li>
     <li class="l1"><span class="n">9</span><span class="t"><a href="#s9">Safety, honesty and the rules</a></span><span class="dots"></span><span class="pg" data-for="s9">0</span></li>
     <li class="l1"><span class="n">10</span><span class="t"><a href="#s10">Time: checkpoint, freeze and late change requests</a></span><span class="dots"></span><span class="pg" data-for="s10">0</span></li>
     <li class="l1"><span class="n">11</span><span class="t"><a href="#s11">Portal tour</a></span><span class="dots"></span><span class="pg" data-for="s11">0</span></li>
+    <li class="l2"><span class="t"><a href="#s11-new">New Run and run options</a></span><span class="dots"></span><span class="pg" data-for="s11-new">0</span></li>
     <li class="l2"><span class="t"><a href="#s11-floor">Factory Floor</a></span><span class="dots"></span><span class="pg" data-for="s11-floor">0</span></li>
     <li class="l2"><span class="t"><a href="#s11-obs">Observability</a></span><span class="dots"></span><span class="pg" data-for="s11-obs">0</span></li>
+    <li class="l2"><span class="t"><a href="#s11-tx">Transcripts, Repo and Changes</a></span><span class="dots"></span><span class="pg" data-for="s11-tx">0</span></li>
     <li class="l2"><span class="t"><a href="#s11-models">Models and Bench</a></span><span class="dots"></span><span class="pg" data-for="s11-models">0</span></li>
     <li class="l1"><span class="n">12</span><span class="t"><a href="#s12">Running it</a></span><span class="dots"></span><span class="pg" data-for="s12">0</span></li>
     <li class="l1"><span class="n">13</span><span class="t"><a href="#s13">Glossary</a></span><span class="dots"></span><span class="pg" data-for="s13">0</span></li>

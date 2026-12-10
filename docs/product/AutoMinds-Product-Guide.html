@@ -128,7 +128,7 @@ pre .k { color: var(--violet); font-weight: 600; }
 .qa p { margin-bottom: 2mm; }
 .qa .item { break-inside: avoid; }
 dl.gloss { margin: 0; columns: 3; column-gap: 5.5mm; }
-dl.gloss div { break-inside: avoid; margin: 0 0 2.3mm; }
+dl.gloss div { break-inside: avoid; margin: 0 0 2.0mm; }
 dl.gloss dt { font-weight: 600; color: var(--violet); font-size: 9pt; line-height: 1.35; }
 dl.gloss dd { margin: 0; font-size: 8.6pt; line-height: 1.4; }
 .letter { font-family: Urbanist, sans-serif; font-weight: 800; color: var(--turq); font-size: 13pt; margin: 2mm 0 1mm; break-after: avoid; column-span: none; }
@@ -144,8 +144,8 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
 /* ---------- contents ---------- */
 .toc { margin-top: 2mm; }
 .toc ol { list-style: none; padding: 0; margin: 0; }
-.toc li.l1 { display: flex; align-items: baseline; padding: .9mm 0 .4mm; border-bottom: 1px solid var(--g2); margin: 0; font-family: Urbanist, sans-serif; font-weight: 700; font-size: 11pt; line-height: 1.3; break-inside: avoid; }
-.toc li.l2 { display: flex; align-items: baseline; padding: 0 0 0 11mm; margin: 0; font-size: 8.6pt; line-height: 1.32; color: #333; }
+.toc li.l1 { display: flex; align-items: baseline; padding: .8mm 0 .35mm; border-bottom: 1px solid var(--g2); margin: 0; font-family: Urbanist, sans-serif; font-weight: 700; font-size: 11pt; line-height: 1.3; break-inside: avoid; }
+.toc li.l2 { display: flex; align-items: baseline; padding: 0 0 0 11mm; margin: 0; font-size: 8.6pt; line-height: 1.28; color: #333; }
 .toc .n { color: var(--violet); width: 11mm; flex: none; }
 .toc .t { flex: 1; }
 .toc .t a { color: inherit; }
@@ -227,35 +227,39 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li class="l2"><span class="t"><a href="#st-dev">Developer, Gate, Reviewer, Merge</a></span><span class="dots"></span><span class="pg" data-for="st-dev">21</span></li>
     <li class="l2"><span class="t"><a href="#st-qa">Final QA, Deployer, Reporter</a></span><span class="dots"></span><span class="pg" data-for="st-qa">24</span></li>
     <li class="l2"><span class="t"><a href="#s5-rules">The rules that keep the work honest</a></span><span class="dots"></span><span class="pg" data-for="s5-rules">25</span></li>
-    <li class="l1"><span class="n">6</span><span class="t"><a href="#s6">Models</a></span><span class="dots"></span><span class="pg" data-for="s6">28</span></li>
-    <li class="l2"><span class="t"><a href="#s6-gateway">The Model Gateway</a></span><span class="dots"></span><span class="pg" data-for="s6-gateway">28</span></li>
-    <li class="l2"><span class="t"><a href="#s6-ladders">Roles and role ladders</a></span><span class="dots"></span><span class="pg" data-for="s6-ladders">29</span></li>
-    <li class="l2"><span class="t"><a href="#s6-connect">Connecting models from the portal</a></span><span class="dots"></span><span class="pg" data-for="s6-connect">30</span></li>
-    <li class="l2"><span class="t"><a href="#s6-auto">Automatic assignment</a></span><span class="dots"></span><span class="pg" data-for="s6-auto">33</span></li>
-    <li class="l2"><span class="t"><a href="#s6-probe">The probe</a></span><span class="dots"></span><span class="pg" data-for="s6-probe">35</span></li>
-    <li class="l1"><span class="n">7</span><span class="t"><a href="#s7">Runners and helper services</a></span><span class="dots"></span><span class="pg" data-for="s7">37</span></li>
-    <li class="l2"><span class="t"><a href="#s7-hands">The coding-agent runner (&ldquo;hands&rdquo;)</a></span><span class="dots"></span><span class="pg" data-for="s7-hands">37</span></li>
-    <li class="l2"><span class="t"><a href="#s7-tests">The test runner</a></span><span class="dots"></span><span class="pg" data-for="s7-tests">39</span></li>
-    <li class="l2"><span class="t"><a href="#s7-bench">Bench runner and bake-off script</a></span><span class="dots"></span><span class="pg" data-for="s7-bench">40</span></li>
-    <li class="l2"><span class="t"><a href="#s7-services">Intake, status reporter, watchdog, broker, clock</a></span><span class="dots"></span><span class="pg" data-for="s7-services">41</span></li>
-    <li class="l1"><span class="n">8</span><span class="t"><a href="#s8">Context: what the models see and how AutoMinds remembers</a></span><span class="dots"></span><span class="pg" data-for="s8">44</span></li>
-    <li class="l2"><span class="t"><a href="#s8-llm">What each model call sees</a></span><span class="dots"></span><span class="pg" data-for="s8-llm">44</span></li>
-    <li class="l2"><span class="t"><a href="#s8-storage">Where everything is stored</a></span><span class="dots"></span><span class="pg" data-for="s8-storage">46</span></li>
-    <li class="l2"><span class="t"><a href="#s8-resume">The audit trail and resuming after a crash</a></span><span class="dots"></span><span class="pg" data-for="s8-resume">48</span></li>
-    <li class="l1"><span class="n">9</span><span class="t"><a href="#s9">Safety, honesty and the rules</a></span><span class="dots"></span><span class="pg" data-for="s9">50</span></li>
-    <li class="l1"><span class="n">10</span><span class="t"><a href="#s10">Time: checkpoint, freeze and late change requests</a></span><span class="dots"></span><span class="pg" data-for="s10">52</span></li>
-    <li class="l1"><span class="n">11</span><span class="t"><a href="#s11">Portal tour</a></span><span class="dots"></span><span class="pg" data-for="s11">55</span></li>
-    <li class="l2"><span class="t"><a href="#s11-floor">Factory Floor</a></span><span class="dots"></span><span class="pg" data-for="s11-floor">57</span></li>
-    <li class="l2"><span class="t"><a href="#s11-obs">Observability</a></span><span class="dots"></span><span class="pg" data-for="s11-obs">60</span></li>
-    <li class="l2"><span class="t"><a href="#s11-models">Models and Bench</a></span><span class="dots"></span><span class="pg" data-for="s11-models">63</span></li>
-    <li class="l1"><span class="n">12</span><span class="t"><a href="#s12">Running it</a></span><span class="dots"></span><span class="pg" data-for="s12">65</span></li>
-    <li class="l1"><span class="n">13</span><span class="t"><a href="#s13">Glossary</a></span><span class="dots"></span><span class="pg" data-for="s13">70</span></li>
-    <li class="l1"><span class="n">14</span><span class="t"><a href="#s14">Frequently asked questions</a></span><span class="dots"></span><span class="pg" data-for="s14">73</span></li>
-    <li class="l1"><span class="n">A</span><span class="t"><a href="#s15">Appendix</a></span><span class="dots"></span><span class="pg" data-for="s15">75</span></li>
-    <li class="l2"><span class="t"><a href="#ap-api">A.1 API endpoints</a></span><span class="dots"></span><span class="pg" data-for="ap-api">75</span></li>
-    <li class="l2"><span class="t"><a href="#ap-status">A.2 Status payload and run metrics</a></span><span class="dots"></span><span class="pg" data-for="ap-status">76</span></li>
-    <li class="l2"><span class="t"><a href="#ap-limits">A.3 Limits and timings</a></span><span class="dots"></span><span class="pg" data-for="ap-limits">77</span></li>
-    <li class="l2"><span class="t"><a href="#ap-events">A.4 Event types</a></span><span class="dots"></span><span class="pg" data-for="ap-events">78</span></li>
+    <li class="l2"><span class="t"><a href="#s5-options">Stopping early, skipped stations and review mode</a></span><span class="dots"></span><span class="pg" data-for="s5-options">27</span></li>
+    <li class="l1"><span class="n">6</span><span class="t"><a href="#s6">Models</a></span><span class="dots"></span><span class="pg" data-for="s6">31</span></li>
+    <li class="l2"><span class="t"><a href="#s6-gateway">The Model Gateway</a></span><span class="dots"></span><span class="pg" data-for="s6-gateway">31</span></li>
+    <li class="l2"><span class="t"><a href="#s6-ladders">Roles and role ladders</a></span><span class="dots"></span><span class="pg" data-for="s6-ladders">32</span></li>
+    <li class="l2"><span class="t"><a href="#s6-connect">Connecting models from the portal</a></span><span class="dots"></span><span class="pg" data-for="s6-connect">33</span></li>
+    <li class="l2"><span class="t"><a href="#s6-auto">Automatic assignment</a></span><span class="dots"></span><span class="pg" data-for="s6-auto">36</span></li>
+    <li class="l2"><span class="t"><a href="#s6-probe">The probe</a></span><span class="dots"></span><span class="pg" data-for="s6-probe">38</span></li>
+    <li class="l1"><span class="n">7</span><span class="t"><a href="#s7">Runners and helper services</a></span><span class="dots"></span><span class="pg" data-for="s7">40</span></li>
+    <li class="l2"><span class="t"><a href="#s7-hands">The coding-agent runner (&ldquo;hands&rdquo;)</a></span><span class="dots"></span><span class="pg" data-for="s7-hands">40</span></li>
+    <li class="l2"><span class="t"><a href="#s7-tests">The test runner</a></span><span class="dots"></span><span class="pg" data-for="s7-tests">42</span></li>
+    <li class="l2"><span class="t"><a href="#s7-bench">Bench runner and bake-off script</a></span><span class="dots"></span><span class="pg" data-for="s7-bench">43</span></li>
+    <li class="l2"><span class="t"><a href="#s7-services">Intake, status reporter, watchdog, broker, clock</a></span><span class="dots"></span><span class="pg" data-for="s7-services">44</span></li>
+    <li class="l1"><span class="n">8</span><span class="t"><a href="#s8">Context: what the models see and how AutoMinds remembers</a></span><span class="dots"></span><span class="pg" data-for="s8">47</span></li>
+    <li class="l2"><span class="t"><a href="#s8-llm">What each model call sees</a></span><span class="dots"></span><span class="pg" data-for="s8-llm">47</span></li>
+    <li class="l2"><span class="t"><a href="#s8-prompts">Prompt templates and where each prompt is recorded</a></span><span class="dots"></span><span class="pg" data-for="s8-prompts">49</span></li>
+    <li class="l2"><span class="t"><a href="#s8-storage">Where everything is stored</a></span><span class="dots"></span><span class="pg" data-for="s8-storage">50</span></li>
+    <li class="l2"><span class="t"><a href="#s8-resume">The audit trail and resuming after a crash</a></span><span class="dots"></span><span class="pg" data-for="s8-resume">52</span></li>
+    <li class="l1"><span class="n">9</span><span class="t"><a href="#s9">Safety, honesty and the rules</a></span><span class="dots"></span><span class="pg" data-for="s9">54</span></li>
+    <li class="l1"><span class="n">10</span><span class="t"><a href="#s10">Time: checkpoint, freeze and late change requests</a></span><span class="dots"></span><span class="pg" data-for="s10">56</span></li>
+    <li class="l1"><span class="n">11</span><span class="t"><a href="#s11">Portal tour</a></span><span class="dots"></span><span class="pg" data-for="s11">59</span></li>
+    <li class="l2"><span class="t"><a href="#s11-new">New Run and run options</a></span><span class="dots"></span><span class="pg" data-for="s11-new">60</span></li>
+    <li class="l2"><span class="t"><a href="#s11-floor">Factory Floor</a></span><span class="dots"></span><span class="pg" data-for="s11-floor">61</span></li>
+    <li class="l2"><span class="t"><a href="#s11-obs">Observability</a></span><span class="dots"></span><span class="pg" data-for="s11-obs">65</span></li>
+    <li class="l2"><span class="t"><a href="#s11-tx">Transcripts, Repo and Changes</a></span><span class="dots"></span><span class="pg" data-for="s11-tx">69</span></li>
+    <li class="l2"><span class="t"><a href="#s11-models">Models and Bench</a></span><span class="dots"></span><span class="pg" data-for="s11-models">74</span></li>
+    <li class="l1"><span class="n">12</span><span class="t"><a href="#s12">Running it</a></span><span class="dots"></span><span class="pg" data-for="s12">76</span></li>
+    <li class="l1"><span class="n">13</span><span class="t"><a href="#s13">Glossary</a></span><span class="dots"></span><span class="pg" data-for="s13">81</span></li>
+    <li class="l1"><span class="n">14</span><span class="t"><a href="#s14">Frequently asked questions</a></span><span class="dots"></span><span class="pg" data-for="s14">84</span></li>
+    <li class="l1"><span class="n">A</span><span class="t"><a href="#s15">Appendix</a></span><span class="dots"></span><span class="pg" data-for="s15">86</span></li>
+    <li class="l2"><span class="t"><a href="#ap-api">A.1 API endpoints</a></span><span class="dots"></span><span class="pg" data-for="ap-api">86</span></li>
+    <li class="l2"><span class="t"><a href="#ap-status">A.2 Status payload and run metrics</a></span><span class="dots"></span><span class="pg" data-for="ap-status">88</span></li>
+    <li class="l2"><span class="t"><a href="#ap-limits">A.3 Limits and timings</a></span><span class="dots"></span><span class="pg" data-for="ap-limits">88</span></li>
+    <li class="l2"><span class="t"><a href="#ap-events">A.4 Event types</a></span><span class="dots"></span><span class="pg" data-for="ap-events">90</span></li>
   </ol>
   </nav>
 </section>
@@ -335,7 +339,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <p><code>autominds/gateway/usage.py</code>: <code>cost_usd = (prompt_tokens &times; price_in_per_m + completion_tokens &times; price_out_per_m) / 1,000,000</code>, with prices from the model's entry in the active model set. Token counts come from the provider's <code>usage</code> object; when it is missing, <code>estimate_tokens</code> uses <code>ceil(len(text) / 4)</code> and the row is flagged <code>tokens_estimated = 1</code>. For OpenRouter the gateway also asks for usage accounting and stores the provider's own cost figure next to ours in <code>provider_cost_usd</code>.</p>
   </div>
   <div class="callout watch"><span class="ttl">Watch out</span>
-    <p>Models connected from the portal are saved with prices of $0 per million tokens, because the Connect form has no price fields. Their cost then shows as $0.00 (see Figure 7). Token counts are still recorded; the organizers' own meter is the reference for spend on the day.</p>
+    <p>Models connected from the portal are saved with prices of $0 per million tokens, because the Connect form has no price fields. Their cost then shows as $0.00 (see Figure 8). Token counts are still recorded; the organizers' own meter is the reference for spend on the day.</p>
   </div>
 
   <h3>Context window</h3>
@@ -452,7 +456,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td>Code freeze</td><td>Only green work is merged, every merge is pushed at once, new work stops 30 minutes before the freeze, and a final push runs 10 minutes before it.</td><td>10</td></tr>
       <tr><td>Change request mid-run</td><td>Three intake paths (portal box, API, adapter) feed one inbox. The spec is updated, only the remaining work is replanned, and the run continues.</td><td>7, 10</td></tr>
       <tr><td>Honest status posts</td><td>A background reporter fills a configurable template from database queries and posts it on a timer; each post and its reply code is logged.</td><td>7</td></tr>
-      <tr><td>Monitoring UI</td><td>A portal with a live Factory Floor, an Observability page (agents, timeline, cost, every model call, audit log) and a Models page.</td><td>11</td></tr>
+      <tr><td>Monitoring UI</td><td>A portal with a live Factory Floor, an Observability page (agents, timeline, cost, every model call, audit log), per-agent transcripts, a read-only repository browser with comparisons, and a Models page.</td><td>11</td></tr>
     </tbody>
   </table>
 
@@ -481,7 +485,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <!-- portal -->
     <rect x="70" y="8" width="500" height="54" rx="8" fill="#F7F0FD" stroke="#9900E6" stroke-width="1.5"/>
     <text x="320" y="30" text-anchor="middle" font-size="12" font-weight="700" fill="#9900E6">Portal (React + Vite + TypeScript)</text>
-    <text x="320" y="48" text-anchor="middle" font-size="9.5" fill="#171717">Runs &#183; New Run &#183; Factory Floor &#183; Observability &#183; Models &#183; Bench</text>
+    <text x="320" y="48" text-anchor="middle" font-size="9" fill="#171717">Runs &#183; New Run &#183; Factory Floor &#183; Observability &#183; Transcripts &#183; Repo &#183; Changes &#183; Models &#183; Bench</text>
     <line x1="320" y1="64" x2="320" y2="94" stroke="#736A85" stroke-width="1.4" marker-start="url(#a2)" marker-end="url(#a2)"/>
     <text x="330" y="83" font-size="9" fill="#736A85">REST (JSON under /api) + server-sent events</text>
     <!-- backend -->
@@ -621,7 +625,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
 <section class="chapter" id="s5">
   <h1 class="ch"><span class="num">Chapter 5</span>The stations, one by one</h1>
   <div class="ch-rule"></div>
-  <p class="lede">A station is one worker on the line with one job. This chapter describes all eleven: what each one reads, what it writes, which model role it uses, how it can fail and how the factory recovers, and the exact limits that apply. The chapter ends with the rules that keep the work honest.</p>
+  <p class="lede">A station is one worker on the line with one job. This chapter describes all eleven: what each one reads, what it writes, which model role it uses, how it can fail and how the factory recovers, and the exact limits that apply. The chapter ends with the rules that keep the work honest, and with the run options that stop a run early.</p>
 
   <table class="compact">
     <thead><tr><th style="width:4%">#</th><th style="width:13%">Station</th><th>Its job in one line</th><th style="width:13%">Model role</th><th style="width:30%">Writes</th></tr></thead>
@@ -639,7 +643,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td>11</td><td>Reporter</td><td>Write the final report from the database</td><td>reporter</td><td><code>REPORT.md</code></td></tr>
     </tbody>
   </table>
-  <p class="tcap">Table 5.1. The eleven stations. Artifacts are written to <code>runs/&lt;run_id&gt;/artifacts/</code> and listed in the <code>artifacts</code> table.</p>
+  <p class="tcap">Table 5.1. The eleven stations. Artifacts are written to <code>runs/&lt;run_id&gt;/artifacts/</code> and listed in the <code>artifacts</code> table. A run's options can leave out stations 4 to 10 (section 5.2); Scout, Standards, Analyst and Reporter always run.</p>
 
   <div class="callout hood"><span class="ttl">Under the hood: what every station has in common</span>
     <p>Every station runs through <code>Orchestrator._station()</code>. Before it starts, a <strong>boundary check</strong> (<code>_boundary</code>) looks for a pause or abort request, checks the token budget, and ticks the freeze clock (phase changes, the checkpoint push, retries of a failed push). The station then gets a <code>stations</code> row with status <code>running</code>, the run's <code>current_station</code> is updated, a <code>station.enter</code> event is emitted and the agent's status becomes <code>working</code>. On success the row becomes <code>done</code>; on an exception it becomes <code>failed</code> with the error text, and a <code>station.exit</code> event is emitted either way. Top-level stations already <code>done</code> are not run again after a restart; their result is rebuilt from their artifact files.</p>
@@ -755,6 +759,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <dt>Merge</dt><dd><code>git merge --no-ff</code> into the target with the message <code>merge: task-&lt;n&gt; &lt;title&gt;</code>, then <code>git push</code> to <code>origin</code> (or the first remote if there is no <code>origin</code>), when pushing is enabled (<code>push: true</code>) and a remote exists.</dd>
     <dt>Fails when</dt><dd>The merge conflicts: it is aborted, the attempt counts as failed, and the next attempt starts again from the current target. A failed <em>push</em> does not fail the task: the run is flagged <code>push_failing</code> and the push is retried about once a minute and again at the end.</dd>
     <dt>Afterwards</dt><dd>The new test totals become the reference for the next task, the repo map is rebuilt, and commands are re-detected if there is still no test command.</dd>
+    <dt>Run options</dt><dd>Merge does not run in a run that stops at the spec, the plan or the review (section 5.2). With push switched off it still merges, locally, and pushes nothing.</dd>
   </dl>
 
   <!-- FINAL QA -->
@@ -839,6 +844,87 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   <p>From the <strong>wind-down</strong> (30 minutes before the freeze) no new task starts: tasks not yet started are marked skipped with the reason <code>freeze</code>, and a task already in progress gets one last attempt, with no escalation. When the clock reaches the <strong>final phase</strong> (10 minutes before the freeze), any task still in progress is stopped and <strong>parked</strong>: blocked with the reason <code>freeze</code>, its edits committed on its own branch, never merged. If the freeze itself has already passed, the edits are dropped instead, because nothing may be committed after the freeze. Chapter 10 covers the clock.</p>
 </section>
 
+<!-- ================================================================ RUN OPTIONS -->
+<section class="sub" id="s5-options">
+  <h2><span class="n">5.2</span>Stopping early, skipped stations and review mode</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>By default a run goes all the way: it builds every task, merges each one into the target branch, pushes it, checks the finished result and starts the app. Sometimes you want less: only a spec to read, only a plan, or the code built and reviewed but not shipped yet. Each run can be told how far to go (<strong>Run until</strong>) and whether to push, run the final QA and deploy. Whatever you choose, the factory still writes its report, and it says plainly which stations it left out.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:22%">Run until (portal)</th><th style="width:14%"><code>--stop-after</code></th><th>Stations that run</th><th style="width:26%">Target branch</th></tr></thead>
+    <tbody>
+      <tr><td>Spec only</td><td><code>spec</code></td><td>Scout, Standards, Analyst, then the Reporter</td><td>Untouched, nothing pushed</td></tr>
+      <tr><td>Plan</td><td><code>plan</code></td><td>As above, plus the Planner</td><td>Untouched, nothing pushed</td></tr>
+      <tr><td>Review &mdash; no merge</td><td><code>review</code></td><td>As above, plus Developer, Gate and Reviewer for every task, on stacked branches</td><td>Untouched, nothing pushed</td></tr>
+      <tr><td>Merge &mdash; no QA or deploy</td><td><code>merge</code></td><td>As above, plus Merge after each task</td><td>Merged; pushed unless push is off</td></tr>
+      <tr><td>Everything (the default)</td><td><code>full</code></td><td>All eleven stations</td><td>Merged; pushed unless push is off</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 5.3. How far a run goes (<code>autominds/runoptions.py</code>). The Reporter always runs.</p>
+  <p>Three switches sit next to <em>Run until</em>:</p>
+  <ul>
+    <li><strong>Push to remote</strong> (CLI: <code>--no-push</code> switches it off). Ticked, the run follows <code>push</code> in <code>config/factory.yaml</code>; unticked, it never pushes the target: not after a merge, not at the checkpoint, not at the end. It matters only for <em>Merge</em> and <em>Everything</em>, because the shorter runs never push.</li>
+    <li><strong>Final QA</strong> (<code>--no-qa</code>). Off: no full-suite check of the target and no coverage task.</li>
+    <li><strong>Deploy</strong> (<code>--no-deploy</code>). Off: the app is not started.</li>
+  </ul>
+  <p>Final QA and Deploy matter only for <em>Everything</em>. The portal greys out the switches that a <em>Run until</em> choice makes irrelevant.</p>
+
+  <h3>Skipped stations</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A station the options leave out does not silently vanish, and it is never shown as done or as failed. It is recorded as <strong>skipped</strong>, with the reason &ldquo;run option&rdquo;, and the Floor, the Changes page and the report all say so. A run that stopped where it was told to is simply <em>done</em>, and its progress reads 100%.</p></div>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>The options are stored as JSON in <code>runs.options_json</code> when the run is created, and never change. For each station they leave out, <code>Orchestrator._skip_stations()</code> writes one <code>stations</code> row with status <code>skipped</code> and detail <code>run option</code>, and a <code>decision</code> event &ldquo;skipped &lt;station&gt; (run option)&rdquo;, in pipeline order. After a <em>spec</em> or <em>plan</em> stop, a change request still pending is marked <em>deferred</em> (&ldquo;the run stops after the plan&rdquo;). <code>REPORT.md</code> opens with a line such as <code>Run options: run until review (no merge) | push off | final QA off | deploy off</code>, then <code>Skipped by run options: merge, final_qa, deploy</code>, and says <em>skipped (run option)</em> under Acceptance and Deploy. The progress percentage counts a <code>reviewed</code> task like a merged one, and is 100% for a finished run that its options stopped before the tasks.</p></div>
+
+  <h3>Review mode: stacked branches, the target untouched</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>In review mode the factory does all the real work (it writes the code, runs the tests and has every change reviewed) but ships nothing. Instead of merging a finished task into the team's branch, it leaves it on the task's own branch and starts the next task on top of it, like a stack of trays. The last branch of the stack holds all the work. The target branch stays exactly as it was when the run started, and nothing at all is pushed, so people can read the result before anything is merged.</p></div>
+  <figure>
+  <svg viewBox="0 0 640 262" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" role="img" aria-label="Merged tasks compared with stacked branches">
+    <line x1="322" y1="8" x2="322" y2="236" stroke="#EBE9EF" stroke-width="1.2"/>
+    <text x="10" y="18" font-size="10" font-weight="700" fill="#171717">Everything (the default): merge after each task</text>
+    <text x="336" y="18" font-size="10" font-weight="700" fill="#171717">Review &#8212; no merge: stacked branches</text>
+    <!-- left: merge after each task -->
+    <g fill="none" stroke="#11CAE6" stroke-width="1.8">
+      <path d="M40,150 C56,150 62,100 80,100 C98,100 104,150 120,150"/>
+      <path d="M120,150 C136,150 142,100 160,100 C178,100 184,150 200,150"/>
+      <path d="M200,150 C216,150 222,100 240,100 C258,100 264,150 280,150"/>
+    </g>
+    <line x1="28" y1="150" x2="300" y2="150" stroke="#9900E6" stroke-width="2.4"/>
+    <circle cx="40" cy="150" r="6" fill="#fff" stroke="#9900E6" stroke-width="2"/>
+    <g fill="#9900E6"><circle cx="120" cy="150" r="6"/><circle cx="200" cy="150" r="6"/><circle cx="280" cy="150" r="6"/></g>
+    <g fill="#11CAE6"><circle cx="80" cy="100" r="5"/><circle cx="160" cy="100" r="5"/><circle cx="240" cy="100" r="5"/></g>
+    <g font-size="8.3" fill="#0a8fa3" text-anchor="middle" font-family="JetBrains Mono, monospace"><text x="80" y="88">task-1</text><text x="160" y="88">task-2</text><text x="240" y="88">task-3</text></g>
+    <text x="28" y="174" font-size="9" font-weight="600" fill="#9900E6">main: each task merged, then pushed</text>
+    <g font-size="8.8" fill="#171717"><text x="28" y="200">Each task branch starts from main, which</text><text x="28" y="213">already holds every earlier task.</text></g>
+    <!-- right: stacked branches -->
+    <g fill="none" stroke="#11CAE6" stroke-width="1.8">
+      <path d="M360,180 C382,180 398,140 420,140"/>
+      <path d="M420,140 C442,140 468,100 490,100"/>
+      <path d="M490,100 C512,100 538,60 560,60"/>
+    </g>
+    <line x1="348" y1="180" x2="630" y2="180" stroke="#9900E6" stroke-width="2.4"/>
+    <circle cx="360" cy="180" r="6" fill="#fff" stroke="#9900E6" stroke-width="2"/>
+    <g fill="#11CAE6"><circle cx="420" cy="140" r="5"/><circle cx="490" cy="100" r="5"/><circle cx="560" cy="60" r="5"/></g>
+    <g font-size="8.3" fill="#0a8fa3" font-family="JetBrains Mono, monospace"><text x="426" y="157">autominds/task-1</text><text x="496" y="117">autominds/task-2</text><text x="570" y="63">task-3</text></g>
+    <text x="570" y="76" font-size="8.4" fill="#736A85">holds tasks 1 to 3</text>
+    <text x="348" y="200" font-size="9" font-weight="600" fill="#9900E6">main: untouched, nothing pushed</text>
+    <g font-size="8.8" fill="#171717"><text x="348" y="222">Each task branch starts from the one before it,</text><text x="348" y="235">so later tasks build on earlier, reviewed work.</text></g>
+    <!-- legend -->
+    <g font-size="8.6" fill="#736A85">
+      <circle cx="16" cy="252" r="4.5" fill="#fff" stroke="#9900E6" stroke-width="1.8"/><text x="26" y="255">run start</text>
+      <circle cx="96" cy="252" r="4.5" fill="#9900E6"/><text x="106" y="255">merge commit on main</text>
+      <circle cx="222" cy="252" r="4" fill="#11CAE6"/><text x="232" y="255">task commit on its own branch</text>
+    </g>
+  </svg>
+  <figcaption><b>Figure 4.</b> The target branch in a normal run and in review mode. Notice that in review mode <code>main</code> never moves, and that the last task branch already contains the work of the tasks before it.</figcaption>
+  </figure>
+  <div class="callout hood long"><span class="ttl">Under the hood</span>
+    <ul>
+      <li><strong>Where a branch starts.</strong> <code>Orchestrator._task_start()</code>: the first task branch starts at the target head, each later one at the tip of the task reviewed last (the <code>tasks</code> row with status <code>reviewed</code> and the newest <code>reviewed_at</code>). That start is also the Gate's base commit, so each task is judged on its own changes.</li>
+      <li><strong>Instead of Merge.</strong> After the Reviewer, <code>commit_task()</code> commits the work on <code>autominds/task-&lt;n&gt;</code> with the usual message. The task becomes <code>reviewed</code>, and its <code>head_sha</code> (the branch tip) and <code>reviewed_at</code> are written in the same update. A task that depends on a reviewed task may run, as if it were merged.</li>
+      <li><strong>No pushes.</strong> <code>RunOptions.effective_push()</code> is false for <em>spec</em>, <em>plan</em> and <em>review</em>, whatever <code>push</code> says: the target is not pushed, a checkpoint is recorded as &ldquo;checkpoint: push disabled&rdquo;, and the task branches stay local, in <code>runs/&lt;run_id&gt;/repo</code>.</li>
+      <li><strong>Reference totals.</strong> The test totals to beat come from the newest reviewed task's Gate result, and the contract items of reviewed tasks count as delivered, exactly as merged ones do in a normal run.</li>
+      <li><strong>In every run.</strong> Each task records <code>base_sha</code> (where its branch started) and <code>head_sha</code> (its merge commit, or its reviewed tip), and the Scout writes <code>start.json</code> with the commit the run started from. The Repo and Changes pages (chapter 11) use them.</li>
+    </ul>
+  </div>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>A run that stops before merging, or has push switched off, never pushes. It cannot make the 13:30 checkpoint or the 15:30 submission. On the event day the real run keeps the defaults (<em>Everything</em>, push ticked); the other choices are for rehearsals and dry runs.</p></div>
+</section>
+
 <!-- ================================================================ 6. MODELS -->
 <section class="chapter" id="s6">
   <h1 class="ch"><span class="num">Chapter 6</span>Models</h1>
@@ -882,7 +968,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <line x1="392" y1="196" x2="450" y2="190" stroke="#FF174F" stroke-width="1.4" marker-end="url(#a4r)"/>
     <text x="8" y="240" font-size="9" fill="#171717">Every attempt, failed or successful, writes exactly one row to the <tspan font-family="JetBrains Mono, monospace" font-size="8.5">llm_calls</tspan> table.</text>
   </svg>
-  <figcaption><b>Figure 4.</b> How one call is served. Notice the two different reactions to trouble: a short wait and a retry on the same model for temporary errors, and an immediate switch to the next model for everything else. The ladder shown is the sample developer ladder from Figure 6.</figcaption>
+  <figcaption><b>Figure 5.</b> How one call is served. Notice the two different reactions to trouble: a short wait and a retry on the same model for temporary errors, and an immediate switch to the next model for everything else. The ladder shown is the sample developer ladder from Figure 7.</figcaption>
   </figure>
 
   <div class="callout hood"><span class="ttl">Under the hood: <code>autominds/gateway/core.py</code></span>
@@ -923,7 +1009,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   <p>On the day nobody has to edit a configuration file. The <strong>Models</strong> page connects the organizers' models in a few steps, and the change applies at once, even to a run already in progress.</p>
   <figure>
     <img style="width:88%;margin:0 auto" src="assets/models-active-connect.png" alt="Active model set and Connect models panel">
-    <figcaption><b>Figure 5.</b> Models page, <em>Active model set</em> and <em>Connect models</em> (sample data: the provider &ldquo;organizers&rdquo; and its URL are placeholders). Notice the <strong>Portal</strong> badge, the key box showing only <code>key set &hellip;wxyz</code> (the last four characters, never the key), and the two models with their short keys, guessed families and the <em>Open weight</em> and <em>JSON mode</em> ticks.</figcaption>
+    <figcaption><b>Figure 6.</b> Models page, <em>Active model set</em> and <em>Connect models</em> (sample data: the provider &ldquo;organizers&rdquo; and its URL are placeholders). Notice the <strong>Portal</strong> badge, the key box showing only <code>key set &hellip;wxyz</code> (the last four characters, never the key), and the two models with their short keys, guessed families and the <em>Open weight</em> and <em>JSON mode</em> ticks.</figcaption>
   </figure>
   <ol>
     <li><strong>Enter the provider.</strong> Under <em>Connect models</em>, type a provider name (for example <code>organizers</code>), the base URL (for example <code>https://host/v1</code>) and the API key.</li>
@@ -932,12 +1018,12 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li><strong>More providers.</strong> <strong>Add provider</strong> repeats the steps for another provider.</li>
     <li><strong>Preview ladders</strong> shows the automatic role ladders without saving anything.</li>
     <li><strong>Save &amp; use.</strong> The set is validated, saved, and applied immediately to new and running runs.</li>
-    <li><strong>Check the ladders</strong> in <em>Role ladders</em> (Figure 6), edit them if needed, and press <strong>Save ladders</strong>.</li>
-    <li><strong>Test</strong> each model in the <em>Providers and models</em> table (Figure 7, section 6.5).</li>
+    <li><strong>Check the ladders</strong> in <em>Role ladders</em> (Figure 7), edit them if needed, and press <strong>Save ladders</strong>.</li>
+    <li><strong>Test</strong> each model in the <em>Providers and models</em> table (Figure 8, section 6.5).</li>
   </ol>
   <figure>
     <img style="width:86%;margin:0 auto" src="assets/models-ladders.png" alt="Role ladders panel">
-    <figcaption><b>Figure 6.</b> <em>Role ladders</em> with the explainer open (sample data). With two models connected, the larger coding model <code>qwen3-coder-480b</code> leads the analyst, planner and developer ladders, while the smaller <code>llama-3.3-70b</code> leads the light roles and the reviewer (below the crop). Notice the automatic reason under each ladder and the &#8593; &#8595; &#10005; buttons and <em>Add model</em> list for editing.</figcaption>
+    <figcaption><b>Figure 7.</b> <em>Role ladders</em> with the explainer open (sample data). With two models connected, the larger coding model <code>qwen3-coder-480b</code> leads the analyst, planner and developer ladders, while the smaller <code>llama-3.3-70b</code> leads the light roles and the reviewer (below the crop). Notice the automatic reason under each ladder and the &#8593; &#8595; &#10005; buttons and <em>Add model</em> list for editing.</figcaption>
   </figure>
 
   <h3>Where things are stored</h3>
@@ -965,7 +1051,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <div class="card"><h4>Three or more</h4><p>Developer: coding models first, then by size. Reviewer: other families than the developer's first choice first, then by size. Planner and analyst: largest first. Light roles: fast or small first. At most 3 per ladder.</p></div>
   </div>
   <h3>The real example: Qwen3-Coder-480B with Llama-3.3-70B</h3>
-  <p>Figure 6 shows the two-model case with <code>Qwen/Qwen3-Coder-480B-A35B-Instruct</code> and <code>meta-llama/Llama-3.3-70B-Instruct</code>. The Qwen id contains the word <em>coder</em> and the size 480B; the Llama id says 70B. Neither id contains a &ldquo;fast&rdquo; word, so the smaller model counts as the fast one. The result:</p>
+  <p>Figure 7 shows the two-model case with <code>Qwen/Qwen3-Coder-480B-A35B-Instruct</code> and <code>meta-llama/Llama-3.3-70B-Instruct</code>. The Qwen id contains the word <em>coder</em> and the size 480B; the Llama id says 70B. Neither id contains a &ldquo;fast&rdquo; word, so the smaller model counts as the fast one. The result:</p>
   <table class="compact">
     <thead><tr><th style="width:36%">Roles</th><th style="width:26%">Ladder</th><th>Reason shown in the portal</th></tr></thead>
     <tbody>
@@ -988,7 +1074,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   <h2><span class="n">6.5</span>Testing a model</h2>
   <figure>
     <img src="assets/models-providers.png" alt="Providers and models table">
-    <figcaption><b>Figure 7.</b> <em>Providers and models</em> (sample data). Notice the <strong>Test</strong> button per model, the role chips showing every ladder the model is on, the <em>open weight</em> licence badge, and the prices of $0.00: models connected in the portal carry no prices, so their cost shows as zero.</figcaption>
+    <figcaption><b>Figure 8.</b> <em>Providers and models</em> (sample data). Notice the <strong>Test</strong> button per model, the role chips showing every ladder the model is on, the <em>open weight</em> licence badge, and the prices of $0.00: models connected in the portal carry no prices, so their cost shows as zero.</figcaption>
   </figure>
   <p>The <strong>Test</strong> button sends one tiny request to exactly that model: one attempt, no retries, no fallback, so a model that is down cannot hide behind a working one. It shows the latency and token count, or the error. When the model's JSON mode is on, the test asks for <code>{"ok": true}</code> in JSON mode, so a server that rejects JSON mode fails here rather than in the middle of a run. The command-line equivalent is <code>autominds models test KEY</code>, which prints the latency and tokens and exits with code 1 on any failure, including a closed model refused in competition mode.</p>
   <h2 id="s6-probe"><span class="n">6.6</span>The probe</h2>
@@ -1004,7 +1090,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   </table>
   <figure>
     <img style="width:86%;margin:0 auto" src="assets/models-probe.png" alt="Probe grid and suggested ladder">
-    <figcaption><b>Figure 8.</b> The probe grid and the suggested ladders (<strong>sample scores, not a measured result</strong>). Notice how the suggestions follow from the grid: <code>qwen3-coder</code> and <code>deepseek-v3.2</code> both score 1.00 on bugfix and json_plan, and qwen3-coder answered faster, so the developer ladder starts with it; the reviewer ladder starts with <code>glm-4.7</code> (it caught the bug, and it is not a Qwen model like the developer's first choice).</figcaption>
+    <figcaption><b>Figure 9.</b> The probe grid and the suggested ladders (<strong>sample scores, not a measured result</strong>). Notice how the suggestions follow from the grid: <code>qwen3-coder</code> and <code>deepseek-v3.2</code> both score 1.00 on bugfix and json_plan, and qwen3-coder answered faster, so the developer ladder starts with it; the reviewer ladder starts with <code>glm-4.7</code> (it caught the bug, and it is not a Qwen model like the developer's first choice).</figcaption>
   </figure>
   <h3>From scores to suggested ladders</h3>
   <ul>
@@ -1018,7 +1104,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li><strong>Models connected in the portal:</strong> press <strong>Run probe</strong> on the Models page (it runs in the background; press <strong>Refresh</strong> after a few minutes). When the batch covers every model, <strong>Auto-assign</strong> in <em>Role ladders</em> ranks by the probe scores; then <strong>Save ladders</strong>.</li>
     <li><strong>Models from <code>config/models.yaml</code>:</strong> run <code>autominds probe</code> (optionally <code>--keys a,b</code>), review <code>config/models.suggested.yaml</code>, copy the <code>roles:</code> you accept into <code>config/models.yaml</code>, and restart.</li>
   </ul>
-  <div class="callout watch"><span class="ttl">Watch out</span><p>No live probe has been run yet: it needs a model API key. The scores in Figure 8 are sample data. The probe's duration on the day has not been measured.</p></div>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>No live probe has been run yet: it needs a model API key. The scores in Figure 9 are sample data. The probe's duration on the day has not been measured.</p></div>
 
 </section>
 
@@ -1065,7 +1151,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td>No git writes</td><td>OpenCode's permission file denies <code>git push*</code>, <code>git commit*</code>, <code>git checkout*</code>, <code>git reset*</code> and <code>sudo *</code>; every other shell command and file edit is allowed. The brief tells both agents: &ldquo;NEVER touch git &hellip; The factory commits for you.&rdquo;</td></tr>
       <tr><td>Time limit</td><td>20 minutes per run (<code>hands_timeout_s</code>), never past the start of the final phase. On timeout the exit code is 124.</td></tr>
       <tr><td>Clean stop</td><td>The agent starts in its own process group; on every exit (success, failure or timeout) the whole group is killed, so no test server or watcher is left behind.</td></tr>
-      <tr><td>Transcript</td><td>Every output line is kept: OpenCode in <code>runs/&lt;run_id&gt;/hands/task-&lt;n&gt;-&lt;k&gt;.jsonl</code>, mini-swe-agent in <code>task-&lt;n&gt;-&lt;k&gt;.traj.json</code> (plus the brief in <code>task-&lt;n&gt;-&lt;k&gt;.brief.json</code>). One <code>tool_commands</code> row keeps the last 20,000 characters.</td></tr>
+      <tr><td>Transcript</td><td>Every output line is kept: OpenCode in <code>runs/&lt;run_id&gt;/hands/task-&lt;n&gt;-&lt;k&gt;.jsonl</code>, mini-swe-agent in <code>task-&lt;n&gt;-&lt;k&gt;.traj.json</code> (plus the brief in <code>task-&lt;n&gt;-&lt;k&gt;.brief.json</code>). One <code>tool_commands</code> row keeps the last 20,000 characters. The portal's Transcripts page shows the OpenCode steps, grouped by attempt; for mini-swe-agent it shows the model calls and the command, not the <code>.traj.json</code> file.</td></tr>
     </tbody>
   </table>
   <div class="callout watch"><span class="ttl">Watch out</span><p>The git deny rules are enforced by OpenCode's own permission system. mini-swe-agent has no such switch: for it the &ldquo;never touch git&rdquo; rule is an instruction in the brief. In both cases the factory, not the agent, stages and commits the work, and only after the Gate passes.</p></div>
@@ -1112,7 +1198,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td><code>java-inventory</code></td><td>Low-stock alerts on a Spring Boot 3 API (Maven, slower suite)</td><td>90 min</td><td>None</td></tr>
     </tbody>
   </table>
-  <div class="callout watch"><span class="ttl">Watch out</span><p>The bench needs a model key and <strong>has not been run live yet</strong>. The Bench page in Figure 24 shows sample rows. A bench session forces status posts and intake adapters off, so it never posts to the organizers; it takes the single-instance lock and serves the portal on port 8100 while it runs. <code>--profile</code> is only a label stored on the result rows; <code>--models</code> loads another models file for that session.</p></div>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The bench needs a model key and <strong>has not been run live yet</strong>. The Bench page in Figure 32 shows sample rows. A bench session forces status posts and intake adapters off, so it never posts to the organizers; it takes the single-instance lock and serves the portal on port 8100 while it runs. <code>--profile</code> is only a label stored on the result rows; <code>--models</code> loads another models file for that session.</p></div>
 
   <h3>The bake-off script</h3>
   <p><code>scripts/bakeoff.py</code> answers one question: which coding agent works better through our gateway? It gives one agent (<code>--hands opencode</code> or <code>miniswe</code>) one model (<code>--model</code>) and the whole problem statement as a single task, then runs the hidden tests, repeating <code>--repeat</code> times (default 2). Each run uses a throwaway data folder and a free port, never the real <code>data/</code> or <code>runs/</code>. It prints, and with <code>--out</code> appends, CSV rows with the columns <code>hands, model, repeat, ok, hidden_passed, hidden_total, llm_calls, tokens_in, tokens_out, cost_usd, duration_s</code>.</p>
@@ -1177,7 +1263,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td>Analyst: change request</td><td>The current spec, the change request text, the schema</td><td>Adapter change requests are cut at 8,000 characters</td></tr>
       <tr><td>Planner</td><td>Spec, <code>context.md</code>, repo map, task limits, the plan schema</td><td><code>context.md</code> 6,000; repo map 8,000 characters</td></tr>
       <tr><td>Planner: replan</td><td>New spec, a diff of the spec, the old plan, the ids of finished tasks, repo map</td><td>Repo map 8,000 characters</td></tr>
-      <tr><td>Developer (hands)</td><td>The task brief (Figure 9); the agent then opens more files with its own tools</td><td>See Figure 9</td></tr>
+      <tr><td>Developer (hands)</td><td>The task brief (Figure 10); the agent then opens more files with its own tools</td><td>See Figure 10</td></tr>
       <tr><td>Reviewer</td><td>Task goal and criteria, contract items, standards checklist, lint result, modified test files, the diff</td><td>Diff 30,000 characters</td></tr>
       <tr><td>Final QA</td><td>Active criteria, names of all tests found, the mapping schema</td><td>Up to 800 test names</td></tr>
       <tr><td>Reporter</td><td>A short list of facts from the database (task counts, tests, commits, tokens, cost, deploy, acceptance)</td><td>Asks for at most 150 words; cut to 150</td></tr>
@@ -1223,7 +1309,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <text x="577" y="279" text-anchor="middle" font-size="8.4" fill="#736A85">developer model</text>
     <text x="6" y="356" font-size="9" fill="#171717">Grey boxes are re-read for every attempt; the last two change from attempt to attempt.</text>
   </svg>
-  <figcaption><b>Figure 9.</b> How the developer's task brief is assembled. Notice how little of the repository goes in: a handful of files, cut to size, and a one-line-per-file code map. The agent fetches anything else it needs itself, through its tools.</figcaption>
+  <figcaption><b>Figure 10.</b> How the developer's task brief is assembled. Notice how little of the repository goes in: a handful of files, cut to size, and a one-line-per-file code map. The agent fetches anything else it needs itself, through its tools.</figcaption>
   </figure>
 
   <div class="callout hood long"><span class="ttl">Under the hood: <code>autominds/hands/brief.py</code>, <code>build_brief()</code></span>
@@ -1244,6 +1330,25 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li><strong>Speed and limits.</strong> Shorter prompts are answered faster and stay well inside every model's context window.</li>
   </ul>
   <div class="callout watch"><span class="ttl">Watch out</span><p>Trimming means a model may miss something outside its package. That is why the coding agent can open files itself, why the Gate checks the real code rather than trusting the brief, and why a failed attempt passes its exact error to the next one.</p></div>
+
+  <h3 id="s8-prompts">Prompt templates, and where each prompt is recorded</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Every station writes its request from a <strong>prompt template</strong>: a text file in <code>prompts/</code> with blanks that are filled in for the job at hand (the problem, the diff, the criteria). The template's name is saved with every model call, next to the full request and reply, so anyone can later see exactly what an agent was asked, word for word, and which template the request came from.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:30%">Template (<code>prompt_name</code>)</th><th>Used by</th></tr></thead>
+    <tbody>
+      <tr><td><code>scout_commands</code></td><td>Scout, only when the commands cannot be detected from the files</td></tr>
+      <tr><td><code>scout_summary</code></td><td>Scout: writing <code>context.md</code></td></tr>
+      <tr><td><code>standards</code></td><td>Standards, only when documents were uploaded</td></tr>
+      <tr><td><code>analyst</code>, <code>analyst_change</code></td><td>Analyst: the spec, and applying a change request</td></tr>
+      <tr><td><code>planner</code>, <code>replan</code></td><td>Planner: the plan, and the replan after a change request</td></tr>
+      <tr><td><code>developer_brief</code></td><td>Developer: the task brief; also the label of every call the coding agent makes through the gateway</td></tr>
+      <tr><td><code>reviewer</code></td><td>Reviewer</td></tr>
+      <tr><td><code>qa</code></td><td>Final QA: mapping the criteria to tests</td></tr>
+      <tr><td><code>reporter</code></td><td>Reporter: the summary paragraph</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 8.2. The prompt templates in <code>prompts/</code>. Two labels are not templates: <code>probe:&lt;check&gt;</code> for the probe's checks, and <code>model_test</code> for the <strong>Test</strong> button on the Models page.</p>
+  <div class="callout hood"><span class="ttl">Under the hood: <code>llm_calls.prompt_name</code></span><p>Stations pass the template name to <code>LLM.text()</code> or <code>LLM.json()</code> as <code>prompt_name</code>. The gateway stores it on every <code>llm_calls</code> row it writes for the request (retries, fallbacks and refusals included) and never sends it to the provider. The coding agent's calls arrive over HTTP without a label, so the gateway records them as <code>developer_brief</code>, the prompt the agent works from. The full request (every message with its role) and the full reply are in <code>request_json</code> and <code>response_json</code>; the LLM calls drawer on the Observability page and the Transcripts page show them.</p></div>
 </section>
 
 <section class="sub" id="s8-storage">
@@ -1280,11 +1385,11 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   <table class="compact">
     <thead><tr><th style="width:17%">Table</th><th>What it holds, in plain words</th><th style="width:33%">Main columns</th></tr></thead>
     <tbody>
-      <tr><td><code>runs</code></td><td>One row per run: what was asked and where it stands.</td><td>status, repo_url, target_branch, problem, current_station, freeze_at, checkpoint_at, human_inputs, external_inputs, push_failing, error</td></tr>
-      <tr><td><code>tasks</code></td><td>The plan's tasks and their progress.</td><td>title, kind, goal, status, attempts, review_rounds, model_key, branch, blocked_reason, merged_sha</td></tr>
+      <tr><td><code>runs</code></td><td>One row per run: what was asked and where it stands.</td><td>status, repo_url, target_branch, problem, current_station, freeze_at, checkpoint_at, human_inputs, external_inputs, push_failing, error, options_json (the run options)</td></tr>
+      <tr><td><code>tasks</code></td><td>The plan's tasks and their progress.</td><td>title, kind, goal, status, attempts, review_rounds, model_key, branch, blocked_reason, merged_sha, base_sha, head_sha, reviewed_at</td></tr>
       <tr><td><code>stations</code></td><td>Every station visit: when it started and ended, and how.</td><td>name, task_id, status, started_at, ended_at, detail</td></tr>
       <tr><td><code>events</code></td><td>The append-only audit log: every step and decision.</td><td>ts, actor, type, task_id, summary, payload_json</td></tr>
-      <tr><td><code>llm_calls</code></td><td>Every model call attempt, with the full prompt and reply.</td><td>agent, model_key, provider, latency_ms, prompt/completion tokens, cost_usd, status, error, request_json, response_json</td></tr>
+      <tr><td><code>llm_calls</code></td><td>Every model call attempt, with the full prompt and reply.</td><td>agent, model_key, provider, prompt_name, latency_ms, prompt/completion tokens, cost_usd, status, error, request_json, response_json</td></tr>
       <tr><td><code>tool_commands</code></td><td>Every shell command and agent run.</td><td>agent, cmd, cwd, exit_code, duration_ms, timed_out, output_tail</td></tr>
       <tr><td><code>agent_state</code></td><td>What each agent is doing right now (one row per agent).</td><td>status (idle, working, waiting), task_id, step, model_key</td></tr>
       <tr><td><code>human_questions</code></td><td>Questions to humans and what happened to them.</td><td>asked_by, question, options, default_answer, status, answer, deadline</td></tr>
@@ -1297,12 +1402,13 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td><code>probe_results</code></td><td>One row per model and probe check.</td><td>model_key, check_name, score, latency_ms, tokens, run_id (batch)</td></tr>
     </tbody>
   </table>
-  <p class="tcap">Table 8.2. The fifteen tables (<code>autominds/db.py</code>). Every row also carries its run id; every timestamp is UTC.</p>
+  <p class="tcap">Table 8.3. The fifteen tables (<code>autominds/db.py</code>). Every row also carries its run id; every timestamp is UTC.</p>
 
   <h3>Every artifact, and what it holds</h3>
   <table class="compact">
     <thead><tr><th style="width:26%">Artifact</th><th style="width:20%">Written by</th><th>Holds</th></tr></thead>
     <tbody>
+      <tr><td><code>start.json</code></td><td>Scout</td><td>The commit and branch the run started from: the base of every comparison on the Changes page.</td></tr>
       <tr><td><code>context.md</code></td><td>Scout</td><td>A short guide to the repository for newcomers.</td></tr>
       <tr><td><code>commands.json</code></td><td>Scout (again on re-detection)</td><td>Stack; install, test, lint, build and run commands; port; test-report location.</td></tr>
       <tr><td><code>baseline.json</code></td><td>Scout</td><td>The starting test result, or <code>null</code> (greenfield or no test command).</td></tr>
@@ -1323,12 +1429,12 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td><code>REPORT.md</code></td><td>Reporter</td><td>The final report.</td></tr>
     </tbody>
   </table>
-  <p>The Factory Floor's artifact viewer shows <code>spec.md</code>, <code>plan.md</code>, <code>context.md</code>, <code>REPORT.md</code> and the review files. Any artifact can be fetched with <code>GET /api/runs/{id}/artifacts/{name}</code>; only names registered in the <code>artifacts</code> table are served.</p>
+  <p>The Factory Floor's artifact viewer shows <code>spec.md</code>, <code>plan.md</code>, <code>context.md</code>, <code>REPORT.md</code> and the review files; the Changes page lists every artifact under the station that wrote it. Any artifact can be fetched with <code>GET /api/runs/{id}/artifacts/{name}</code>; only names registered in the <code>artifacts</code> table are served.</p>
 </section>
 
 <section class="sub" id="s8-resume">
   <h2><span class="n">8.3</span>The audit trail, and resuming after a crash</h2>
-  <p>Every state change is an <strong>event</strong>: a numbered entry with a time (UTC), an actor (which agent or service), a type such as <code>station.enter</code> or <code>gate.result</code>, the task it concerns, a one-line summary and a payload of details. Events are written to the <code>events</code> table and, at the same moment, appended as one JSON line to <code>runs/&lt;run_id&gt;/events.jsonl</code>, a plain-text copy that survives even if the database is lost. The Observability page's <strong>Export JSON</strong> button downloads the whole log of a run (<code>GET /api/runs/{id}/audit.json</code>). Large bodies are not copied into events: an <code>llm.call</code> event points to its <code>llm_calls</code> row by <code>call_id</code>, a <code>tool.command</code> event to its <code>tool_commands</code> row. The full list of event types is in Appendix A.4.</p>
+  <p>Every state change is an <strong>event</strong>: a numbered entry with a time (UTC), an actor (which agent or service), a type such as <code>station.enter</code> or <code>gate.result</code>, the task it concerns, a one-line summary and a payload of details. Events are written to the <code>events</code> table and, at the same moment, appended as one JSON line to <code>runs/&lt;run_id&gt;/events.jsonl</code>, a plain-text copy that survives even if the database is lost. The Observability page's <strong>Export JSON</strong> button downloads the whole log of a run (<code>GET /api/runs/{id}/audit.json</code>). Large bodies are not copied into events: an <code>llm.call</code> event points to its <code>llm_calls</code> row by <code>call_id</code>, a <code>tool.command</code> event to its <code>tool_commands</code> row. The full list of event types is in Appendix A.4. The portal's Transcripts page (chapter 11) joins these records per agent: model calls, commands, the coding agent's steps and the key events, in time order.</p>
 
   <div class="callout plain"><span class="ttl">In plain words: what survives a crash</span><p>Everything that was finished survives, because it was written down the moment it finished: merged work is committed and pushed, completed stations left their files, and every counter is in the database. What is lost is only the attempt that was in the middle of happening; it is started again cleanly on a fresh branch.</p></div>
   <p>A run resumes in three ways: automatically when the watchdog restarts the server, from the portal's <strong>Resume</strong> button, or with <code>autominds resume RUN_ID</code>. On resume the factory:</p>
@@ -1439,7 +1545,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     </g>
     <text x="20" y="224" font-size="8.8" fill="#736A85">Times are the defaults in config/factory.yaml: checkpoint_at 13:30, freeze_at 15:30, wind_down_min 30, final_min 10, date 2026-12-12.</text>
   </svg>
-  <figcaption><b>Figure 10.</b> The freeze clock's phases. Notice that the last half hour is split into three phases, each stricter than the one before.</figcaption>
+  <figcaption><b>Figure 11.</b> The freeze clock's phases. Notice that the last half hour is split into three phases, each stricter than the one before.</figcaption>
   </figure>
 
   <h2><span class="n">10.1</span>The four phases</h2>
@@ -1466,6 +1572,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li><strong>Checkpoint.</strong> At <code>checkpoint_at</code> (13:30) the factory pushes the target branch once more and logs a <code>checkpoint</code> event with the pushed commit's SHA. A failed checkpoint push is logged as the decision &ldquo;checkpoint push failed&rdquo; and retried a minute later. After a restart the checkpoint is not repeated if the event exists.</li>
     <li><strong>Failed pushes are retried.</strong> A failed push sets <code>push_failing</code> (the Commits tile shows a &ldquo;push failing&rdquo; badge); it is retried about once a minute at step boundaries, before the final stations, and at the very end.</li>
     <li><strong>Final push.</strong> Always attempted at the end of the run, whatever happened before: up to 3 tries 15 s apart (one try when frozen).</li>
+    <li><strong>Run options.</strong> A run with push switched off, or one that stops before merging, makes none of these pushes; its checkpoint is logged as &ldquo;checkpoint: push disabled&rdquo; (section 5.2).</li>
   </ul>
   <p>To check the 13:30 checkpoint on the day, find the <code>checkpoint</code> event in the Observability audit log and compare its <code>sha</code> with the remote branch (<code>git ls-remote &lt;fork&gt; &lt;branch&gt;</code>).</p>
 
@@ -1489,21 +1596,21 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   <h1 class="ch"><span class="num">Chapter 11</span>Portal tour</h1>
   <div class="ch-rule"></div>
   <p class="lede">The portal is the web page served by AutoMinds at <code>http://localhost:8100</code>. It is where a run is started and where everyone watches it. It updates live: the backend streams every new event to the open page, and the run's numbers are refreshed every two seconds. This chapter walks through every page and explains every element.</p>
-  <div class="callout watch"><span class="ttl">Watch out: every screenshot shows sample data</span><p>The screenshots were taken against seeded demonstration data (the Todo API run, sample probe scores and sample bench rows). Some values are artefacts of that seeding, for example a question still open after the run finished. Nothing in them is a measured result.</p></div>
-  <p>A dark sidebar on the left holds the four main pages: <strong>Runs</strong>, <strong>New Run</strong>, <strong>Models</strong> and <strong>Bench</strong>. When a run is open, two more links appear under its id: <strong>Floor</strong> and <strong>Observability</strong>.</p>
+  <div class="callout watch"><span class="ttl">Watch out: every screenshot shows sample data</span><p>The screenshots were taken against seeded demonstration data (the Todo API run, a smaller review-mode rehearsal of it, sample probe scores and sample bench rows). Some values are artefacts of that seeding, for example a question still open after the run finished. Nothing in them is a measured result.</p></div>
+  <p>A dark sidebar on the left holds the four main pages: <strong>Runs</strong>, <strong>New Run</strong>, <strong>Models</strong> and <strong>Bench</strong>. When a run is open, five more links appear under its id: <strong>Floor</strong>, <strong>Observability</strong>, <strong>Transcripts</strong>, <strong>Repo</strong> and <strong>Changes</strong>.</p>
 
   <h2><span class="n">11.1</span>Runs</h2>
   <figure>
     <div class="clip" style="height:34mm"><img src="assets/page-runs.png" alt="Runs page"></div>
-    <figcaption><b>Figure 11.</b> The Runs page (sample data). Notice that every column, including cost, tokens and duration, is computed by the backend from recorded rows, and that each run links to its Floor and Observability pages.</figcaption>
+    <figcaption><b>Figure 12.</b> The Runs page (sample data). Notice that every column, including cost, tokens and duration, is computed by the backend from recorded rows, and that each run links to its Floor and Observability pages.</figcaption>
   </figure>
   <p>One row per run, newest first. <strong>Title</strong> is the first line of the problem statement (up to 80 characters), with the run id underneath. <strong>Status</strong> is a coloured badge: <em>running</em> (blue), <em>done</em> (green), <em>paused</em> (amber), <em>failed</em> or <em>aborted</em> (red). <strong>Complete</strong> is the progress percentage (below). <strong>Duration</strong> runs until the run's last event once it has stopped. The list is also available as <code>GET /api/runs</code>, which is the quickest way to find a run id from a terminal.</p>
-  <div class="callout hood"><span class="ttl">Under the hood: the progress percentage</span><p><code>metrics._percent()</code>: before a plan exists it follows the stations (scout 2%, standards 4%, analyst 6%, planner 10%); then it is 10 + 85 &times; merged tasks / tasks still in the plan (tasks dropped by a replan do not count); a run that is <code>done</code> with every task merged shows 100%.</p></div>
+  <div class="callout hood"><span class="ttl">Under the hood: the progress percentage</span><p><code>metrics._percent()</code>: before a plan exists it follows the stations (scout 2%, standards 4%, analyst 6%, planner 10%); then it is 10 + 85 &times; finished tasks / tasks still in the plan, where a finished task is <code>merged</code>, or <code>reviewed</code> in review mode (tasks dropped by a replan do not count). A run that is <code>done</code> with every task finished shows 100%, and so does a finished run that its options stopped before the tasks (after the spec or the plan).</p></div>
 
-  <h2><span class="n">11.2</span>New Run</h2>
+  <h2 id="s11-new"><span class="n">11.2</span>New Run</h2>
   <figure>
-    <div class="clip" style="width:118mm;height:111.4mm;margin:0 auto"><img src="assets/page-new-run.png" alt="New Run page" style="width:160mm;max-width:none"></div>
-    <figcaption><b>Figure 12.</b> The New Run form. Notice the <em>Empty repo</em> tick box next to the repository URL, and the optional freeze and checkpoint times, which turn a run into a rehearsal with its own clock.</figcaption>
+    <div class="clip" style="width:109mm;height:128.8mm;margin:0 auto"><img src="assets/page-new-run.png" alt="New Run page" style="width:150mm;max-width:none"></div>
+    <figcaption><b>Figure 13.</b> The New Run form. Notice the <em>Empty repo</em> tick box next to the repository URL, the optional freeze and checkpoint times, which turn a run into a rehearsal with its own clock, and the <em>Pipeline</em> box at the bottom, which sets how far the run goes.</figcaption>
   </figure>
   <table class="compact">
     <thead><tr><th style="width:24%">Field</th><th>Meaning</th></tr></thead>
@@ -1514,31 +1621,40 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td>Problem statement</td><td>The organizers' text, pasted in, or loaded with <strong>Upload problem</strong> (<code>.md</code> or <code>.txt</code>).</td></tr>
       <tr><td>Standards and skills files</td><td>Any number of documents (PDF or text). They become the review checklist and task-matched reference material (chapter 5, Standards).</td></tr>
       <tr><td>Freeze time, Checkpoint time</td><td>Leave both empty on the day: the event-day defaults apply (13:30 and 15:30 on 12 December). Fill them in (HH:MM) for a rehearsal: the times then count from the run's start, on any day.</td></tr>
+      <tr><td>Pipeline</td><td><strong>Run until</strong>, <strong>Push to remote</strong>, <strong>Final QA</strong> and <strong>Deploy</strong>: how far the run goes and what it may do (below). The defaults are the normal, complete run.</td></tr>
     </tbody>
   </table>
   <p><strong>Start run</strong> checks that a problem is given, that exactly one of URL or <em>Empty repo</em> is set, and that times are HH:MM. The backend also refuses to start when a role has no usable model, and shows the reason. On success the page opens the new run's Factory Floor.</p>
 
+  <h3 id="s11-options">Run options (Pipeline)</h3>
+  <figure class="narrow">
+    <img src="assets/page-new-run-pipeline.png" alt="Pipeline box with Review, no merge selected" style="width:62%">
+    <figcaption><b>Figure 14.</b> The Pipeline box with <em>Run until: Review &mdash; no merge</em> (sample form). Notice that the three switches are greyed out, because a run that stops before merging never pushes, runs final QA or deploys, and the hint under them.</figcaption>
+  </figure>
+  <p><strong>Run until</strong> offers <em>Spec only</em>, <em>Plan</em>, <em>Review &mdash; no merge</em>, <em>Merge &mdash; no QA or deploy</em> and <em>Everything</em> (the default); section 5.2 lists the stations each one runs. The tick boxes start ticked. <strong>Push to remote</strong> ticked follows <code>push</code> in <code>config/factory.yaml</code>; unticked, the run never pushes. <strong>Final QA</strong> and <strong>Deploy</strong> unticked leave those stations out. A switch that the chosen stop makes irrelevant is greyed out, and a hint says &ldquo;This run stops before merging&rdquo; or &ldquo;This run stops before final QA and deploy&rdquo;. The choices are fixed for the life of the run.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>The form sends only what differs from the defaults: <code>stop_after</code>, and <code>push</code>, <code>final_qa</code> or <code>deploy</code> as <code>false</code>. <code>POST /api/runs</code> builds a <code>RunOptions</code> (<code>autominds/runoptions.py</code>) from them, stores it in <code>runs.options_json</code>, and returns it as <code>options</code> in <code>GET /api/runs/{id}</code>. The CLI equivalent is <code>autominds run --stop-after STAGE --no-push --no-qa --no-deploy</code> (chapter 12).</p></div>
+
   <h2 id="s11-floor"><span class="n">11.3</span>Factory Floor</h2>
-  <p>The Floor is the live view of one run. Figure 13 shows the whole page; the figures after it zoom in on each part. From the top:</p>
+  <p>The Floor is the live view of one run. Figure 15 shows the whole page; the figures after it zoom in on each part. From the top:</p>
   <figure>
     <img src="assets/page-floor-full.png" alt="Factory Floor, full page" style="width:64%;margin:0 auto">
-    <figcaption><b>Figure 13.</b> The Factory Floor of the sample run, top to bottom: header, station strip, &ldquo;stuck on&rdquo; line, question banner, metric tiles, tasks, controls, change-request box, artifacts and live log.</figcaption>
+    <figcaption><b>Figure 15.</b> The Factory Floor of the sample run, top to bottom: header, station strip, &ldquo;stuck on&rdquo; line, question banner, metric tiles, tasks, controls, change-request box, artifacts and live log.</figcaption>
   </figure>
 
   <ul>
-    <li><strong>Header.</strong> The run id, a status badge (it reads <em>awaiting change requests</em> while a finished run waits for late changes), and <em>live</em> or <em>reconnecting&hellip;</em> for the event stream.</li>
-    <li><strong>Station strip.</strong> Eleven chips, from Scout to Report. The current station is highlighted and those before it are marked done; when the run is done, all are.</li>
+    <li><strong>Header.</strong> The run id, a status badge (it reads <em>awaiting change requests</em> while a finished run waits for late changes), and <em>live</em> or <em>reconnecting&hellip;</em> for the event stream. A run with non-default options shows them on one line underneath, for example &ldquo;Runs until: Review &mdash; no merge &middot; Push off&rdquo;.</li>
+    <li><strong>Station strip.</strong> Eleven chips, from Scout to Report. The current station is highlighted and those before it are marked done; when the run is done, all are. A station the run's options leave out is greyed out and labelled &ldquo;(skipped)&rdquo;, never marked done.</li>
     <li><strong>Stuck on.</strong> Shown only when something needs attention: an open question (&ldquo;waiting for answer: &hellip;&rdquo;) or the latest blocked task with its reason. The same text is sent in status posts.</li>
     <li><strong>Question banner.</strong> Which agent is asking, the question, the default it will take, one button per option and a free-text answer. The countdown turns urgent in the last 30 seconds. Answering counts as a human input. If someone else answered first, or the question expired, the banner says &ldquo;question already closed&rdquo;.</li>
   </ul>
   <figure>
     <img src="assets/floor-top.png" alt="Station strip, stuck-on line and question banner">
-    <figcaption><b>Figure 14.</b> Header, station strip, <em>Stuck on</em> and the question banner (sample data). Notice the status badge and the <em>live</em> indicator next to the run id, and the countdown at the top right of the question. The seeded question was left open after the run finished, so its countdown shows an impossible 3042 minutes; a real question starts at 3:00.</figcaption>
+    <figcaption><b>Figure 16.</b> Header, station strip, <em>Stuck on</em> and the question banner (sample data). Notice the status badge and the <em>live</em> indicator next to the run id, and the countdown at the top right of the question. The seeded question was left open after the run finished, so its countdown shows an impossible 2534 minutes; a real question starts at 3:00.</figcaption>
   </figure>
 
   <figure>
     <img src="assets/floor-tiles.png" alt="Metric tiles">
-    <figcaption><b>Figure 15.</b> The metric tiles (sample data). Notice that <em>Tests written</em> (12) is exactly the final total (14) minus the baseline (2), and that <em>Human inputs</em> is shown on the main screen, not hidden.</figcaption>
+    <figcaption><b>Figure 17.</b> The metric tiles (sample data). Notice that <em>Tests written</em> (12) is exactly the final total (14) minus the baseline (2), and that <em>Human inputs</em> is shown on the main screen, not hidden.</figcaption>
   </figure>
   <table class="compact">
     <thead><tr><th style="width:18%">Tile</th><th>What it shows, and where the number comes from</th></tr></thead>
@@ -1556,63 +1672,111 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
 
   <figure>
     <img src="assets/floor-tasks.png" alt="Tasks, controls and change request box">
-    <figcaption><b>Figure 16.</b> Tasks, Controls and the Change request box (sample data). Notice each task's attempt and review-round counts, and the reminder under the buttons that manual controls are counted.</figcaption>
+    <figcaption><b>Figure 18.</b> Tasks, Controls and the Change request box (sample data). Notice each task's attempt and review-round counts, and the reminder under the buttons that manual controls are counted.</figcaption>
   </figure>
   <ul>
-    <li><strong>Tasks.</strong> Each task with a status badge (<em>pending</em>, <em>developing</em>, <em>gating</em>, <em>reviewing</em>, <em>merged</em>, <em>blocked</em>, <em>skipped</em>), its title, its attempts and review rounds, and the blocked or skipped reason in red.</li>
+    <li><strong>Tasks.</strong> Each task with a status badge (<em>pending</em>, <em>developing</em>, <em>gating</em>, <em>reviewing</em>, <em>merged</em>, <em>reviewed</em>, <em>blocked</em>, <em>skipped</em>), its title, its attempts and review rounds, and the blocked or skipped reason in red. <em>Reviewed</em> is review mode's finished state and is green, like <em>merged</em>.</li>
     <li><strong>Controls.</strong> <strong>Pause</strong> (when running), <strong>Resume</strong> (when paused or failed) and <strong>Abort</strong> (asks for confirmation). Pause and abort take effect at the next step boundary. Each press is a human input.</li>
     <li><strong>Change request.</strong> Type the organizers' change and press <strong>Submit change request</strong>. It is logged as an external input, not as steering. The last five change-request events (received, applied) are listed under the box. An aborted run refuses change requests.</li>
   </ul>
 
   <figure>
     <img src="assets/floor-log.png" alt="Artifacts and live log">
-    <figcaption><b>Figure 17.</b> Artifacts and the live log (sample data; the seeded artifact names differ slightly from a real run's). Notice that each log line has a time, an event type and the actor, so the log reads like a factory diary.</figcaption>
+    <figcaption><b>Figure 19.</b> Artifacts and the live log (sample data). Notice that each log line has a time, an event type and the actor, so the log reads like a factory diary.</figcaption>
   </figure>
   <ul>
     <li><strong>Artifacts.</strong> One tab per readable artifact: <code>spec.md</code>, <code>plan.md</code>, <code>context.md</code>, <code>REPORT.md</code> and every <code>review_*.json</code> (shown pretty-printed). Pick a tab to read it.</li>
     <li><strong>Live log.</strong> The last 200 events, newest at the bottom; it follows new events while you are scrolled to the end.</li>
   </ul>
 
+  <h3>A run with options, on the Floor</h3>
+  <figure>
+    <img src="assets/floor-review-mode.png" alt="Factory Floor of a review-mode run">
+    <figcaption><b>Figure 20.</b> The Floor of the sample review-mode rehearsal (sample data). Notice the options line under the header, the Merge, QA and Deploy chips marked skipped, and the three tasks <em>reviewed</em> rather than merged. The <em>Commits</em> tile counts the three task commits, which stay on their own branches.</figcaption>
+  </figure>
+  <p>This rehearsal was started with <code>autominds run --stop-after review --no-push</code>. Every task was built, gated and reviewed on its own stacked branch; the target branch was not touched and nothing was pushed. The run is <em>done</em> and 100% complete, because it stopped exactly where it was told to. The work is read on the <strong>Repo</strong> and <strong>Changes</strong> pages (sections 11.6 and 11.7).</p>
+
   <h2 id="s11-obs"><span class="n">11.4</span>Observability</h2>
   <p>The Observability page answers &ldquo;who is doing what, with which model, and what did it cost?&rdquo; During the run it is the page humans should watch. It has six panels.</p>
   <figure>
     <img src="assets/obs-agents.png" alt="Agents panel">
-    <figcaption><b>Figure 18.</b> Agents (sample data). Notice the coloured left edge (each agent keeps the same colour on every chart), the status dot (idle, working or waiting), and that the developer and reviewer cards account for most calls and tokens.</figcaption>
+    <figcaption><b>Figure 21.</b> Agents (sample data). Notice the coloured left edge (each agent keeps the same colour on every chart), the status dot (idle, working or waiting), the <em>Transcript</em> link at the bottom of each card, and that the developer and reviewer cards account for most calls and tokens.</figcaption>
   </figure>
-  <p><strong>Agents.</strong> One card per agent that has done anything: status, current task and step (for the developer, the coding agent's latest action), model, number of calls, tokens in and out, cost, and time spent (the total duration of its station visits).</p>
+  <p><strong>Agents.</strong> One card per agent that has done anything: status, current task and step (for the developer, the coding agent's latest action), model, number of calls, tokens in and out, cost, and time spent (the total duration of its station visits). Its <strong>Transcript</strong> link opens that agent's transcript (section 11.5).</p>
   <figure>
     <img src="assets/obs-timeline.png" alt="Timeline">
-    <figcaption><b>Figure 19.</b> Timeline (sample data). Notice the repeating Developer &#8594; Gate &#8594; Reviewer &#8594; Merge pattern, once per task, and the legend: green done, amber running, red failed. Agents beyond the eight palette colours share a grey &ldquo;Other&rdquo; colour (here reporter and merge).</figcaption>
+    <figcaption><b>Figure 22.</b> Timeline (sample data). Notice the repeating Developer &#8594; Gate &#8594; Reviewer &#8594; Merge pattern, once per task, and the legend: green done, amber running, red failed. Agents beyond the eight palette colours share a grey &ldquo;Other&rdquo; colour (here reporter and merge).</figcaption>
   </figure>
-  <p><strong>Timeline.</strong> A Gantt chart: one lane per agent, one bar per station visit, coloured by outcome. Hovering a bar shows the station, task, duration and status.</p>
+  <p><strong>Timeline.</strong> A Gantt chart: one lane per agent, one bar per station visit, coloured by outcome. Hovering a bar shows the station, task, duration and status. A station left out by the run options appears as a thin grey mark, and hovering it shows the status <em>skipped</em>.</p>
   <figure>
     <img src="assets/obs-usage.png" alt="Usage charts">
-    <figcaption><b>Figure 20.</b> Usage (sample data). Notice the solid part of each bar (input tokens) dwarfs the lighter part (output tokens): most of the cost of a factory is reading, not writing.</figcaption>
+    <figcaption><b>Figure 23.</b> Usage (sample data). Notice the solid part of each bar (input tokens) dwarfs the lighter part (output tokens): most of the cost of a factory is reading, not writing.</figcaption>
   </figure>
   <p><strong>Usage.</strong> Three charts: tokens grouped by agent, model or task (the Agent, Model and Task buttons switch the first chart), cost by model, and tokens by task (&ldquo;No task&rdquo; collects the calls of stations outside the task loop). Each chart has a <strong>Show table</strong> link with the exact numbers.</p>
   <figure>
     <img src="assets/obs-llmcalls.png" alt="LLM calls">
-    <figcaption><b>Figure 21.</b> LLM calls (sample data). Notice the filters at the top and that each time is a link: it opens the full prompt and reply of that call.</figcaption>
+    <figcaption><b>Figure 24.</b> LLM calls (sample data). Notice the filters at the top and that each time is a link: it opens the full prompt and reply of that call.</figcaption>
   </figure>
   <p><strong>LLM calls.</strong> Every model call of the run, filterable by agent, model, task and status (ok or error), with tokens in and out, cost, latency and status. Clicking the time opens a drawer with the complete request, message by message with its role, any tool calls, and the complete response. Press Escape or <strong>Close</strong> to return.</p>
   <figure>
     <img src="assets/obs-audit.png" alt="Audit log">
-    <figcaption><b>Figure 22.</b> Audit log (sample data). Notice the <strong>Export JSON</strong> button and the expandable <em>Payload</em> under each summary.</figcaption>
+    <figcaption><b>Figure 25.</b> Audit log (sample data). Notice the <strong>Export JSON</strong> button and the expandable <em>Payload</em> under each summary.</figcaption>
   </figure>
   <p><strong>Audit log.</strong> Every event of the run in order, 200 at a time (<strong>Load more</strong> for older pages), filterable by type, agent, task id and text in the summary. A line such as &ldquo;3 new events &mdash; refresh&rdquo; appears when more have arrived. <strong>Export JSON</strong> downloads the complete log.</p>
   <figure>
     <img src="assets/obs-status.png" alt="Status posts">
-    <figcaption><b>Figure 23.</b> Status posts (sample data). Notice the HTTP code badge: green for a 2xx reply, red otherwise, with the error next to it.</figcaption>
+    <figcaption><b>Figure 26.</b> Status posts (sample data). Notice the HTTP code badge: green for a 2xx reply, red otherwise, with the error next to it.</figcaption>
   </figure>
   <p><strong>Status posts.</strong> Every post sent to the organizers: time, HTTP status and the exact payload.</p>
 
-  <h2 id="s11-models"><span class="n">11.5</span>Models</h2>
-  <p>The Models page has five panels, all covered in chapter 6: <strong>Active model set</strong> (Portal or Config file badge, and <em>Use config file instead</em>; Figure 5), <strong>Connect models</strong> (Figure 5), <strong>Role ladders</strong> (Figure 6), <strong>Providers and models</strong> with the <strong>Test</strong> buttons (Figure 7), and <strong>Probe</strong> with <strong>Run probe</strong>, <strong>Refresh</strong>, the score grid and the suggested ladders (Figure 8). In competition mode a closed model carries a &ldquo;refused in competition mode&rdquo; badge.</p>
+  <h2 id="s11-tx"><span class="n">11.5</span>Transcripts</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A transcript is the full record of what one agent did, in order: what it was asked and what it answered, the commands it ran and what they printed, and, for the coding agent, every step it took. It is the place to answer &ldquo;why did it do that?&rdquo;.</p></div>
+  <figure>
+    <img src="assets/transcripts.png" alt="Transcripts page with the reviewer selected">
+    <figcaption><b>Figure 27.</b> The reviewer's transcript for task 2 (sample data). Notice the agent list with each agent's counts, the <em>prompt template: reviewer</em> label in each call's header, and the role of every message: the first reply broke the reply format, so the second call sends the prompt, that reply and the error back, and gets valid JSON.</figcaption>
+  </figure>
+  <p>The left column lists every agent that has done anything, with its number of model calls and commands (and, for the developer, coding-agent steps). Pick one, or use the <strong>Transcript</strong> link on its Observability card, and optionally a <strong>Task</strong>. The right column shows that agent's items in time order:</p>
+  <ul>
+    <li><strong>LLM call.</strong> The model, the <em>prompt template</em> the request was written from (chapter 8), tokens in and out, latency, status and time. Below it, every message of the request with its role (System, User, Assistant, Tool); system messages and long messages are folded, click to open. Then the <strong>Reply</strong> and any tool calls the model asked for. A failed call shows its error.</li>
+    <li><strong>Command.</strong> The command line, the folder it ran in, the exit code (green for 0), the duration, and a folded <strong>Output</strong> with the end of what it printed.</li>
+    <li><strong>Coding-agent steps.</strong> The developer's OpenCode steps, grouped per task and attempt: its messages, each tool it used (click to see the input), and a &ldquo;step finished&rdquo; line with that step's tokens.</li>
+    <li><strong>Event.</strong> One line per key event of that agent: station entries and exits, Gate results, review verdicts, decisions, errors, fallbacks, escalations, task status changes, merges, questions and change requests.</li>
+  </ul>
+  <figure class="narrow">
+    <img src="assets/transcripts-developer.png" alt="Developer transcript: coding-agent steps and the agent command" style="width:70%">
+    <figcaption><b>Figure 28.</b> Further down the developer's transcript for task 2 (sample data). Notice the steps grouped under &ldquo;Task #2 &middot; attempt 1&rdquo;, the <em>bash</em> step opened to show its input, and below them the coding agent's own command line, with <em>exit 0</em>, its duration and its output: the same steps, in raw form.</figcaption>
+  </figure>
+  <p>For the developer, the transcript also holds the coding agent's model calls, labelled <code>developer_brief</code>, and one command per agent run: the <code>npx -y opencode-ai@1.19.6 run &hellip;</code> line, with the brief shown as <code>&lt;brief&gt;</code>. <strong>Load more</strong> fetches the next 500 items, and the page follows the run live.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>autominds/transcript.py</code> merges four sources by time: <code>llm_calls</code> (sorted by completion time), <code>tool_commands</code>, the OpenCode files <code>hands/task-&lt;n&gt;-&lt;attempt&gt;.jsonl</code> (text, tool use and step finished lines) and selected events. API: <code>GET /api/runs/{id}/transcript?agent=&amp;task=&amp;after=&amp;limit=</code> (500 items by default, at most 2,000; <code>after</code> is the <code>cursor</code> of the last item received) and <code>GET /api/runs/{id}/transcript/agents</code>. Every message, reply, command and output is cut at 20,000 characters, and an item that was cut is marked <em>truncated</em>. No API key can appear: the gateway adds the key to the outgoing request only and never stores it.</p></div>
 
-  <h2><span class="n">11.6</span>Bench</h2>
+  <h2 id="s11-repo"><span class="n">11.6</span>Repo</h2>
+  <figure>
+    <img src="assets/repo.png" alt="Repo page">
+    <figcaption><b>Figure 29.</b> The Repo page of the sample run (sample data). Notice the <em>Branch or commit</em> picker set to the target branch, the opened folders in the file tree with each file's size in bytes, and the line numbers in the file viewer.</figcaption>
+  </figure>
+  <p>A read-only view of the run's own copy of the repository. <strong>Branch or commit</strong> has two groups: <em>Branches</em> (the target and every task branch) and <em>Snapshots</em> (the run start, and the commits before and after the tasks), each with its label, task title and short commit id. Click a folder to open it and a file to read it. A binary file is not shown, only its size, and a file over 200 KB shows its first 200 KB. Nothing on this page changes the repository.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>GET /api/runs/{id}/repo/refs</code>, <code>/repo/tree?ref=</code> and <code>/repo/file?ref=&amp;path=</code> run read-only git commands through <code>autominds/workspace/gitread.py</code>, with a 10-second limit (the page says &ldquo;Git took too long&rdquo; on a timeout); they are not written to the audit log. Only refs the run knows are accepted (start, target, task branches and recorded task commits): anything else, such as <code>HEAD~1</code> or <code>--output=&hellip;</code>, is refused with HTTP 422. A path must be one git lists for that ref, or the answer is 404. A tree lists at most 5,000 files.</p></div>
+
+  <h2 id="s11-changes"><span class="n">11.7</span>Changes</h2>
+  <figure>
+    <img src="assets/changes-stages.png" alt="Changes page: stages and the files each task changed" style="width:84%;margin:0 auto">
+    <figcaption><b>Figure 30.</b> Stages on the Changes page of the review-mode rehearsal (sample data). Notice each station with the artifacts it wrote as buttons, the skipped Merge, Final QA and Deploy stations, and each task's own changed files: task 2 lists only what it added on top of task 1, because its branch starts where task 1's ends.</figcaption>
+  </figure>
+  <p><strong>Stages</strong> lists every station visit in order with its status and, as buttons, the artifacts it wrote; a button opens that artifact under the list (JSON pretty-printed), and <strong>Close</strong> hides it. Below, one card per task gives its status, its branch and the files it changed, each marked <em>added</em>, <em>modified</em> or <em>deleted</em> with its added and removed line counts. Clicking a file opens its diff, from where the task started to where it ended, in the Compare panel.</p>
+  <figure>
+    <img src="assets/changes-diff.png" alt="Compare panel with a diff">
+    <figcaption><b>Figure 31.</b> Compare from the run start to the target branch of the sample run (sample data). Notice the <em>From</em> and <em>To</em> pickers, the changed files with their counts and <em>View file</em> links, and the diff of <code>app/main.py</code>: rows marked &minus; (red) were removed, rows marked + (green) were added, and the two number columns are the old and new line numbers.</figcaption>
+  </figure>
+  <p><strong>Compare</strong> shows what changed between any two points of the run: pick <strong>From</strong> and <strong>To</strong> from the same branches and snapshots as on the Repo page. It opens at the run start and the target branch; in review mode, where the target has not moved, at the run start and the top task branch. Click a file to see its diff; <strong>View file</strong> (not offered for a deleted file) opens it on the Repo page at the <em>To</em> point.</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>GET /api/runs/{id}/stages</code> returns the station visits with their artifacts, matched by the <code>station</code> and <code>task_id</code> that every <code>artifact.written</code> event carries (events of older runs are matched by time), and, per task, its base and head commits and changed files. <code>GET /api/runs/{id}/repo/compare?base=&amp;head=</code> returns the changed files, and with <code>&amp;path=</code> that file's unified diff. A diff is cut at 300 KB and a file list at 5,000 files, each with a <code>truncated</code> flag that the page reports.</p></div>
+
+  <h2 id="s11-models"><span class="n">11.8</span>Models</h2>
+  <p>The Models page has five panels, all covered in chapter 6: <strong>Active model set</strong> (Portal or Config file badge, and <em>Use config file instead</em>; Figure 6), <strong>Connect models</strong> (Figure 6), <strong>Role ladders</strong> (Figure 7), <strong>Providers and models</strong> with the <strong>Test</strong> buttons (Figure 8), and <strong>Probe</strong> with <strong>Run probe</strong>, <strong>Refresh</strong>, the score grid and the suggested ladders (Figure 9). In competition mode a closed model carries a &ldquo;refused in competition mode&rdquo; badge.</p>
+
+  <h2><span class="n">11.9</span>Bench</h2>
   <figure>
     <div class="clip" style="height:44mm"><img src="assets/page-bench.png" alt="Bench page"></div>
-    <figcaption><b>Figure 24.</b> The Bench page (<strong>sample rows, not results</strong>: the live bench has not been run). Notice the hidden pass rate shown as passed/total and a percentage, and the link from each row to the run that produced it.</figcaption>
+    <figcaption><b>Figure 32.</b> The Bench page (<strong>sample rows, not results</strong>: the live bench has not been run). Notice the hidden pass rate shown as passed/total and a percentage, and the link from each row to the run that produced it.</figcaption>
   </figure>
   <p>One row per bench problem run: problem, profile label, hidden pass rate, tokens, cost, duration in minutes and a link to the run's Floor. Rows are added by <code>autominds bench</code> (chapter 7).</p>
 </section>
@@ -1657,9 +1821,9 @@ cp .env.example .env                            <span class="c"># then fill in t
   <table class="compact">
     <thead><tr><th style="width:15%">Exit code</th><th>Meaning (for <code>run</code> and <code>resume</code>)</th></tr></thead>
     <tbody>
-      <tr><td>0</td><td>The run is <code>done</code>.</td></tr>
+      <tr><td>0</td><td>The run is <code>done</code>, including a run that stopped early where its options said.</td></tr>
       <tr><td>1</td><td>Any other end state (<code>failed</code>, <code>aborted</code>).</td></tr>
-      <tr><td>2</td><td>Bad arguments (for example both or neither of <code>--repo</code> and <code>--empty</code>, a bad HH:MM), or an unknown run id for <code>resume</code>.</td></tr>
+      <tr><td>2</td><td>Bad arguments (for example both or neither of <code>--repo</code> and <code>--empty</code>, a bad HH:MM, an unknown <code>--stop-after</code> value), or an unknown run id for <code>resume</code>.</td></tr>
       <tr><td>3</td><td>Another AutoMinds process holds the lock on <code>data/</code>.</td></tr>
       <tr><td>4</td><td>The run was paused (continue with <code>autominds resume RUN_ID</code>).</td></tr>
       <tr><td>130</td><td>Interrupted with Ctrl-C; the run is paused first.</td></tr>
@@ -1672,7 +1836,7 @@ cp .env.example .env                            <span class="c"># then fill in t
     <tbody>
       <tr><td><code>autominds start [--port N] [--host H]</code></td><td>Run the server under the watchdog, restarting it if it dies. Exit 3 from the server (lock held or start-up failure) is final: the watchdog stops.</td></tr>
       <tr><td><code>autominds serve [--port N] [--host H]</code></td><td>Run the server (gateway, API, portal). <code>--port</code> defaults to <code>port</code> in <code>factory.yaml</code> (8100); <code>--host</code> to <code>127.0.0.1</code>; <code>0.0.0.0</code> exposes the gateway to the network without authentication.</td></tr>
-      <tr><td><code>autominds run --problem FILE (--repo URL | --empty) [--standards FILE]... [--branch main] [--freeze HH:MM] [--checkpoint HH:MM] [--port N]</code></td><td>Create and run a run in-process, printing progress. <code>--standards</code> can be repeated. <code>--freeze</code> and <code>--checkpoint</code> make it a rehearsal with its own clock.</td></tr>
+      <tr><td><code>autominds run --problem FILE (--repo URL | --empty) [--standards FILE]... [--branch main] [--freeze HH:MM] [--checkpoint HH:MM] [--stop-after STAGE] [--no-push] [--no-qa] [--no-deploy] [--port N]</code></td><td>Create and run a run in-process, printing progress. <code>--standards</code> can be repeated. <code>--freeze</code> and <code>--checkpoint</code> make it a rehearsal with its own clock. <code>--stop-after</code> sets how far it goes: <code>spec</code>, <code>plan</code>, <code>review</code> (no merge), <code>merge</code> (no final QA or deploy) or <code>full</code> (the default). <code>--no-push</code> never pushes the target branch, <code>--no-qa</code> skips final QA and its coverage task, <code>--no-deploy</code> skips the deploy (section 5.2).</td></tr>
       <tr><td><code>autominds resume RUN_ID [--port N]</code></td><td>Resume a failed or paused run and follow it. Counts as a human input.</td></tr>
       <tr><td><code>autominds bench [--problems GLOB] [--profile NAME] [--models PATH] [--port N]</code></td><td>Run bench problems one after another (default glob <code>bench/problems/*</code>); status posts and intake adapters are forced off.</td></tr>
       <tr><td><code>autominds probe [--keys a,b]</code></td><td>Run the four capability checks per model (default: all allowed models) and write <code>config/models.suggested.yaml</code>.</td></tr>
@@ -1719,8 +1883,8 @@ cp .env.example .env                            <span class="c"># then fill in t
       <tr><td>Friday or 9:00</td><td>Build (<code>uv sync</code>, portal build). <code>.env</code> in place. <code>autominds models test KEY</code> for every open-weight model. Confirm the <code>clock</code> block (date 2026-12-12, Asia/Kolkata, 13:30, 15:30). Point <code>status.yaml</code> at the organizers' URL but keep it disabled. <code>git push --dry-run</code> works on the fork. Java: Maven pre-warmed. No stray process holds <code>data/autominds.lock</code>.</td></tr>
       <tr><td>9:00 &ndash; 9:45</td><td>Collect the model endpoints and key, the status URL and format, the standards documents, and how change requests will be delivered.</td></tr>
       <tr><td>9:45 &ndash; 10:30</td><td>Start <code>autominds start</code>. Models page: <strong>Connect models</strong>, <strong>Discover</strong>, <strong>Save &amp; use</strong>, check <strong>Role ladders</strong>, <strong>Test</strong> each model. Optionally <strong>Run probe</strong> and <strong>Auto-assign</strong>. Add intake adapters if the organizers give a URL or file. Dry run on <code>py-todo-api</code> with the bench (abort it if not done by 10:20; never Ctrl-C it). Then set <code>enabled: true</code> and the <code>fields</code>, and check with <code>autominds status test RUN_ID</code>.</td></tr>
-      <tr><td>10:30</td><td>Fork the target repo. In the portal: <strong>New Run</strong> with the fork URL, the problem statement and the standards documents. Leave the times empty.</td></tr>
-      <tr><td>During the run</td><td>Watch the Observability page. Do not touch: answering, pausing, resuming, aborting and manual restarts are counted. Paste the organizers' change request into the Floor's box (or let the adapter fetch it).</td></tr>
+      <tr><td>10:30</td><td>Fork the target repo. In the portal: <strong>New Run</strong> with the fork URL, the problem statement and the standards documents. Leave the times empty and the Pipeline at its defaults (<em>Everything</em>, push ticked), so the run merges, pushes, checks and deploys.</td></tr>
+      <tr><td>During the run</td><td>Watch the Observability page; Transcripts, Repo and Changes are read-only and safe to open. Do not touch: answering, pausing, resuming, aborting and manual restarts are counted. Paste the organizers' change request into the Floor's box (or let the adapter fetch it).</td></tr>
       <tr><td>13:30</td><td>Check the <code>checkpoint</code> event in the audit log and compare its <code>sha</code> with the remote branch.</td></tr>
       <tr><td>15:00, 15:20</td><td>Check the <code>clock.phase</code> events: wind-down, then final. Both may lag by one agent run.</td></tr>
       <tr><td>15:30</td><td>Freeze. Confirm the final push on the remote, then leave the run alone.</td></tr>
@@ -1771,6 +1935,7 @@ cp .env.example .env                            <span class="c"># then fill in t
     <div><dt>Checkpoint</dt><dd>A push of a working version at 13:30, required by the event, logged with its commit SHA.</dd></div>
     <div><dt>Closed model</dt><dd>A model available only through its vendor's service; its weights are not published. Refused in competition mode.</dd></div>
     <div><dt>Coding agent</dt><dd>An agent that reads and edits files and runs commands in a code repository. AutoMinds borrows OpenCode or mini-swe-agent.</dd></div>
+    <div><dt>Compare</dt><dd>Showing what changed between two points of a run&rsquo;s repository, such as the run start and the target branch: the changed files and, per file, the diff. Done on the Changes page.</dd></div>
     <div><dt>Competition mode</dt><dd>The setting (<code>competition_mode: true</code>) that refuses every model not marked open-weight.</dd></div>
     <div><dt>Context (of a model call)</dt><dd>Everything sent to the model in one request. The model knows nothing else.</dd></div>
     <div><dt><code>context.md</code></dt><dd>The Scout's short guide to the repository, used by the Analyst, the Planner and a blocked task's retry.</dd></div>
@@ -1778,7 +1943,7 @@ cp .env.example .env                            <span class="c"># then fill in t
     <div><dt>Contract</dt><dd>The exact names the problem uses (routes, functions, fields, files, flags, response shapes), copied verbatim and checked in the code.</dd></div>
     <div><dt>Coverage task</dt><dd>One extra task, added at most once, to write tests for criteria Final QA found uncovered.</dd></div>
     <div><dt>Deny-list</dt><dd>Patterns of shell commands that are never run, such as <code>sudo</code> or a forced push.</dd></div>
-    <div><dt>Diff</dt><dd>The lines a change adds and removes. The Reviewer reads it; the Gate limits its size.</dd></div>
+    <div><dt>Diff</dt><dd>The lines a change adds and removes. The Reviewer reads it, the Gate limits its size, and the Changes page shows it with + and &minus; rows.</dd></div>
     <div><dt>Discover</dt><dd>The portal button that asks a provider for its list of models.</dd></div>
     <div><dt>Escalation</dt><dd>Moving a task to the next, usually stronger, model after 3 failed attempts; also a JSON call moving to the next model after invalid replies.</dd></div>
     <div><dt>Event</dt><dd>One recorded step: time, actor, type, task, summary and details. Stored in the database and in <code>events.jsonl</code>.</dd></div>
@@ -1817,6 +1982,7 @@ cp .env.example .env                            <span class="c"># then fill in t
     <div><dt>Portal</dt><dd>AutoMinds' web interface at <code>http://localhost:8100</code>.</dd></div>
     <div><dt>Probe</dt><dd>Four small capability checks per model, scored 0 to 1, used to suggest ladders.</dd></div>
     <div><dt>Prompt</dt><dd>The text sent to a model. AutoMinds keeps its prompt templates in <code>prompts/</code>.</dd></div>
+    <div><dt>Prompt template</dt><dd>A prompt file in <code>prompts/</code> with blanks that are filled in for each job. Its name is stored with every model call, as <code>prompt_name</code>.</dd></div>
     <div><dt>Provider</dt><dd>A service that hosts models and answers requests, such as OpenRouter or the organizers' server.</dd></div>
     <div><dt>Push</dt><dd>Sending commits from the run's local repository to the team's fork on the git host.</dd></div>
     <div><dt>Repo map</dt><dd>A list of every source file with its functions and classes, built by code without a model.</dd></div>
@@ -1824,17 +1990,21 @@ cp .env.example .env                            <span class="c"># then fill in t
     <div><dt>Reporter</dt><dd>The station that writes <code>REPORT.md</code> from the database.</dd></div>
     <div><dt>Resume</dt><dd>Continuing a stopped run from where it was, reusing every finished step.</dd></div>
     <div><dt>Retry</dt><dd>Trying the same model again after a short wait, for temporary errors.</dd></div>
+    <div><dt>Review mode</dt><dd>A run that stops after review: every task is built, gated and reviewed on stacked branches, nothing is merged and nothing is pushed. Its tasks end as <em>reviewed</em>.</dd></div>
     <div><dt>Review round</dt><dd>One pass of the Reviewer asking for changes and the Developer addressing them; at most 2 per task.</dd></div>
     <div><dt>Reviewer</dt><dd>The station where a second model reviews each change before it is merged.</dd></div>
     <div><dt>Role</dt><dd>A kind of model work (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each with its own ladder.</dd></div>
     <div><dt>Run</dt><dd>One execution of the factory on one repository and problem, with its own id, folder and records.</dd></div>
+    <div><dt>Run until</dt><dd>The New Run choice (CLI <code>--stop-after</code>) of how far a run goes: spec, plan, review, merge, or everything (the default).</dd></div>
     <div><dt>Runner</dt><dd>Code that starts something (a process, a loop, a rehearsal), watches it, stops it on a limit and records what happened.</dd></div>
     <div><dt>Schema</dt><dd>A description of the fields and types a JSON reply must have.</dd></div>
     <div><dt>Scout</dt><dd>The first station: clone, detect commands, run the baseline, map the code, write <code>context.md</code>.</dd></div>
     <div><dt>Server-sent events (SSE)</dt><dd>A web format for a stream of messages from server to browser; used for model streaming and the portal's live updates.</dd></div>
     <div><dt>Skill (reference document)</dt><dd>An uploaded standards document handed to the coding agent when its topic matches the task.</dd></div>
+    <div><dt>Skipped station</dt><dd>A station that the run options leave out. It is recorded as skipped, never as done or failed, and shown greyed out.</dd></div>
     <div><dt>Spec</dt><dd>The Analyst's output: summary, acceptance criteria, contract, assumptions.</dd></div>
     <div><dt>SQLite</dt><dd>A complete database stored in one file, <code>data/autominds.db</code>.</dd></div>
+    <div><dt>Stacked branches</dt><dd>Review mode&rsquo;s task branches: each starts from the previous reviewed task&rsquo;s branch, so later tasks build on earlier work while the target stays untouched.</dd></div>
     <div><dt>Standards checklist</dt><dd>The short list of numbered rules the Reviewer checks, condensed from the uploaded standards.</dd></div>
     <div><dt>Station</dt><dd>One step of the production line, with one job and a typed output.</dd></div>
     <div><dt>Status post</dt><dd>A progress report sent to the organizers' URL every few minutes, filled from the database.</dd></div>
@@ -1846,6 +2016,7 @@ cp .env.example .env                            <span class="c"># then fill in t
     <div><dt>Token</dt><dd>The unit models read and write, about four characters of English text; prices are per million tokens.</dd></div>
     <div><dt>Token budget</dt><dd>A run's token limit (5 million): a warning at 80%; at 100%, no more escalations or coverage task.</dd></div>
     <div><dt>Tool call</dt><dd>A model's structured request for an action, such as running a command, carried out by the agent program.</dd></div>
+    <div><dt>Transcript</dt><dd>The time-ordered record of one agent&rsquo;s work: model calls with their full prompts and replies, commands with their output, the coding agent&rsquo;s steps and key events. Shown on the Transcripts page.</dd></div>
     <div><dt>Watchdog</dt><dd>The supervisor that restarts the server if it dies, so runs resume without a human.</dd></div>
     <div><dt>Wind-down</dt><dd>The phase from 30 minutes before the freeze: no new tasks start.</dd></div>
     <div><dt>Workspace</dt><dd>The run's own clone of the repository, <code>runs/&lt;run_id&gt;/repo</code>, where all work happens.</dd></div>
@@ -1913,6 +2084,15 @@ cp .env.example .env                            <span class="c"># then fill in t
 
   <div class="item"><h3>What does &ldquo;awaiting change requests&rdquo; mean on the Floor?</h3>
   <p>The work is finished and reported, but it is not yet 15:00 on the event day. The run stays open so that a late change request can still be applied. At the wind-down it finishes by itself.</p></div>
+
+  <div class="item"><h3>Can I run only up to review, without pushing?</h3>
+  <p>Yes: set <strong>Run until</strong> to <em>Review &mdash; no merge</em> (or <code>autominds run --stop-after review</code>). Every task is built, tested and reviewed on its own branch, each stacked on the one before; nothing is merged into the target branch and nothing at all is pushed. Read the result on the Repo and Changes pages. Not for the real submission: such a run never pushes.</p></div>
+
+  <div class="item"><h3>How do I see exactly what prompt an agent got?</h3>
+  <p>Open <strong>Transcripts</strong> (or the <strong>Transcript</strong> link on the agent's Observability card) and pick the agent, and a task if you like. Each model call shows the template it was written from and every message, word for word, with its role, followed by the reply.</p></div>
+
+  <div class="item"><h3>How do I compare what changed after a stage?</h3>
+  <p>Open <strong>Changes</strong>. Each station lists the artifacts it wrote, and each task lists the files it changed: click one for its diff. To compare any two points, such as the run start and a task branch, pick them under <strong>From</strong> and <strong>To</strong>.</p></div>
   </div>
 </section>
 
@@ -1930,8 +2110,8 @@ cp .env.example .env                            <span class="c"># then fill in t
       <tr><td>POST</td><td><code>/g/{run}/{agent}/{task}/v1/chat/completions</code></td><td>The Model Gateway (OpenAI-compatible; streaming supported). <code>task</code> is <code>-</code> for none.</td></tr>
       <tr><td>GET</td><td><code>/g/{run}/{agent}/{task}/v1/models</code></td><td>The allowed model keys, in OpenAI list format.</td></tr>
       <tr><td>GET</td><td><code>/api/runs</code></td><td>All runs, newest first, with progress, cost, tokens and duration.</td></tr>
-      <tr><td>POST</td><td><code>/api/runs</code></td><td>Create and start a run. Form fields: <code>problem</code>, <code>repo_url</code> or <code>empty=true</code>, <code>target_branch</code>, <code>freeze_at</code>, <code>checkpoint_at</code>, <code>standards</code> (files). Returns <code>run_id</code>.</td></tr>
-      <tr><td>GET</td><td><code>/api/runs/{id}</code></td><td>The run row, its metrics, stations, tasks and artifact list.</td></tr>
+      <tr><td>POST</td><td><code>/api/runs</code></td><td>Create and start a run. Form fields: <code>problem</code>, <code>repo_url</code> or <code>empty=true</code>, <code>target_branch</code>, <code>freeze_at</code>, <code>checkpoint_at</code>, <code>standards</code> (files), and the run options <code>stop_after</code> (<code>spec</code>, <code>plan</code>, <code>review</code>, <code>merge</code>, <code>full</code>), <code>push</code>, <code>final_qa</code>, <code>deploy</code>. Returns <code>run_id</code>.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}</code></td><td>The run row, its metrics, stations, tasks, artifact list and <code>options</code>.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/events</code></td><td>Events; filters <code>after</code>, <code>type</code>, <code>agent</code>, <code>task</code>, <code>limit</code> (default 500, at most 2,000).</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/audit.json</code></td><td>The whole event log as a downloadable JSON file.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/stream</code></td><td>Server-sent events: each new event, metrics every 2 s, a heartbeat every 15 s; resumes from <code>Last-Event-ID</code>.</td></tr>
@@ -1940,6 +2120,13 @@ cp .env.example .env                            <span class="c"># then fill in t
       <tr><td>GET</td><td><code>/api/runs/{id}/usage?group=agent|model|task</code></td><td>Calls, tokens and cost grouped.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/llm-calls</code></td><td>Call summaries; filters <code>agent</code>, <code>model</code>, <code>task</code>.</td></tr>
       <tr><td>GET</td><td><code>/api/llm-calls/{call_id}</code></td><td>One call with its full request and response.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/transcript</code></td><td>One time-ordered list of model calls, commands, coding-agent steps and key events; filters <code>agent</code>, <code>task</code>, <code>after</code> (a cursor), <code>limit</code> (default 500, at most 2,000).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/transcript/agents</code></td><td>Every agent with its numbers of calls, commands and steps.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/refs</code></td><td>The branches and commits of the run that may be browsed: start, target, task branches, task commits.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/tree?ref=</code></td><td>Every file of a ref, with its size (at most 5,000).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/file?ref=&amp;path=</code></td><td>One file's text (at most 200 KB), or a binary flag.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/compare?base=&amp;head=[&amp;path=]</code></td><td>Changed files between two refs with line counts; with <code>path</code>, that file's diff (at most 300 KB).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/stages</code></td><td>Station visits with the artifacts each wrote, and each task's base, head and changed files.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/artifacts/{name}</code></td><td>An artifact's text (registered names only).</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/status-posts</code></td><td>Every status post with payload and HTTP status.</td></tr>
       <tr><td>GET</td><td><code>/api/runs/{id}/questions</code></td><td>Questions asked to humans in this run.</td></tr>
@@ -1957,6 +2144,7 @@ cp .env.example .env                            <span class="c"># then fill in t
     </tbody>
   </table>
 
+  <div class="keep">
   <h2 id="ap-status"><span class="n">A.2</span>Status payload and run metrics</h2>
   <p>The status payload is whatever <code>fields</code> in <code>config/status.yaml</code> say. The shipped templates are:</p>
   <pre><code>team:             "AutoMinds"
@@ -1967,13 +2155,14 @@ commits:          "{{ m.commits }}"
 cost:             "${{ '%.2f'|format(m.cost_usd) }}"
 stuck_on:         "{{ m.stuck_on }}"
 percent_complete: "{{ m.percent_complete|round|int }}"</code></pre>
+  </div>
   <p>Templates can use any of these metrics (<code>RunMetrics</code>, computed by <code>compute_metrics()</code> from the database):</p>
   <table class="compact">
     <thead><tr><th style="width:26%">Metric <code>m.&hellip;</code></th><th>Meaning</th></tr></thead>
     <tbody>
-      <tr><td><code>tasks_total</code>, <code>tasks_done</code>, <code>tasks_blocked</code></td><td>Tasks in the plan; merged; blocked.</td></tr>
+      <tr><td><code>tasks_total</code>, <code>tasks_done</code>, <code>tasks_blocked</code></td><td>Tasks in the plan; merged (or reviewed, in review mode); blocked.</td></tr>
       <tr><td><code>current_task_index</code>, <code>current_task_title</code></td><td>The task in progress (or the next one), by position in the plan.</td></tr>
-      <tr><td><code>percent_complete</code></td><td>Station-based before the plan, then 10 + 85 &times; merged / tasks in the plan; 100 when done with every task merged.</td></tr>
+      <tr><td><code>percent_complete</code></td><td>Station-based before the plan, then 10 + 85 &times; done / tasks in the plan; 100 when done with every task merged or reviewed, or when the run options stopped it before the tasks.</td></tr>
       <tr><td><code>station</code>, <code>phase</code></td><td>The current station; the clock phase from the latest <code>clock.phase</code> event.</td></tr>
       <tr><td><code>stuck_on</code></td><td>&ldquo;waiting for answer: &hellip;&rdquo;, &ldquo;task N: reason&rdquo; for the latest blocked task, or &ldquo;nothing&rdquo;.</td></tr>
       <tr><td><code>tests_passing</code>, <code>tests_failing</code>, <code>tests_total</code></td><td>From the latest Gate or Final QA test run (failing includes errors).</td></tr>
@@ -2022,6 +2211,8 @@ percent_complete: "{{ m.percent_complete|round|int }}"</code></pre>
       <tr><td>Watchdog: restarts in a row; reset after; pause; stop grace</td><td>20; 300 s; 2 s; 15 s</td><td><code>watchdog.py</code></td></tr>
       <tr><td>Probe: bugfix test limit; max output tokens</td><td>60 s; 2,048</td><td><code>probe/checks.py</code></td></tr>
       <tr><td>Model discovery: time; size</td><td>10 s; 1 MB</td><td><code>api/routes.py</code></td></tr>
+      <tr><td>Repo browser: git query; tree; file; diff</td><td>10 s; 5,000 files; 200 KB; 300 KB</td><td><code>workspace/gitread.py</code></td></tr>
+      <tr><td>Transcript: page; text per message or output; coding-agent file</td><td>500 (max 2,000); 20,000 chars; 20,000 lines or 20 MB</td><td><code>transcript.py</code></td></tr>
     </tbody>
   </table>
 
@@ -2030,7 +2221,7 @@ percent_complete: "{{ m.percent_complete|round|int }}"</code></pre>
   <table class="compact">
     <thead><tr><th style="width:30%">Type</th><th>Emitted when</th></tr></thead>
     <tbody>
-      <tr><td><code>run.created</code></td><td>A run is created (repo URL, target branch, standards documents).</td></tr>
+      <tr><td><code>run.created</code></td><td>A run is created (repo URL, target branch, standards documents, run options).</td></tr>
       <tr><td><code>run.started</code></td><td>A run starts or resumes (<code>resumed</code> in the payload).</td></tr>
       <tr><td><code>run.finished</code>, <code>run.failed</code>, <code>run.paused</code>, <code>run.aborted</code></td><td>A run ends in that status; a failure carries the error and the end of its traceback.</td></tr>
       <tr><td><code>station.enter</code>, <code>station.exit</code></td><td>A station starts, and finishes or fails.</td></tr>
@@ -2038,11 +2229,11 @@ percent_complete: "{{ m.percent_complete|round|int }}"</code></pre>
       <tr><td><code>tool.command</code></td><td>A shell command ran (command id, exit code, duration, timed out).</td></tr>
       <tr><td><code>tool.denied</code></td><td>A command was refused by the deny-list.</td></tr>
       <tr><td><code>hands.step</code></td><td>One step of the coding agent (text, tool use, step finished).</td></tr>
-      <tr><td><code>artifact.written</code></td><td>An artifact file was written.</td></tr>
-      <tr><td><code>task.status</code></td><td>A task changed status (developing, gating, reviewing, merged, blocked, skipped).</td></tr>
+      <tr><td><code>artifact.written</code></td><td>An artifact file was written (with the station and task that wrote it).</td></tr>
+      <tr><td><code>task.status</code></td><td>A task changed status (developing, gating, reviewing, merged, reviewed, blocked, skipped).</td></tr>
       <tr><td><code>gate.result</code></td><td>The Gate passed or failed a task, with the reasons.</td></tr>
       <tr><td><code>review.verdict</code></td><td>The Reviewer approved or requested changes, with the model and items.</td></tr>
-      <tr><td><code>decision</code></td><td>Any decision with its reason: ambiguity resolved, deploy result, skipped task, deferred change request, checkpoint push failed, budget used, model set updated, and more.</td></tr>
+      <tr><td><code>decision</code></td><td>Any decision with its reason: ambiguity resolved, deploy result, skipped task, station skipped by a run option, deferred change request, checkpoint push failed, budget used, model set updated, and more.</td></tr>
       <tr><td><code>human.question</code>, <code>human.answer</code>, <code>human.timeout</code></td><td>A question was asked, answered, or timed out to its default.</td></tr>
       <tr><td><code>change_request.received</code>, <code>change_request.applied</code></td><td>A change request arrived (with its source), or was applied (with spec and plan versions).</td></tr>
       <tr><td><code>replan</code></td><td>The plan was updated after a change request (titles before and after).</td></tr>

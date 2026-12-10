@@ -23,6 +23,7 @@
     <div><dt>Checkpoint</dt><dd>A push of a working version at 13:30, required by the event, logged with its commit SHA.</dd></div>
     <div><dt>Closed model</dt><dd>A model available only through its vendor's service; its weights are not published. Refused in competition mode.</dd></div>
     <div><dt>Coding agent</dt><dd>An agent that reads and edits files and runs commands in a code repository. AutoMinds borrows OpenCode or mini-swe-agent.</dd></div>
+    <div><dt>Compare</dt><dd>Showing what changed between two points of a run&rsquo;s repository, such as the run start and the target branch: the changed files and, per file, the diff. Done on the Changes page.</dd></div>
     <div><dt>Competition mode</dt><dd>The setting (<code>competition_mode: true</code>) that refuses every model not marked open-weight.</dd></div>
     <div><dt>Context (of a model call)</dt><dd>Everything sent to the model in one request. The model knows nothing else.</dd></div>
     <div><dt><code>context.md</code></dt><dd>The Scout's short guide to the repository, used by the Analyst, the Planner and a blocked task's retry.</dd></div>
@@ -30,7 +31,7 @@
     <div><dt>Contract</dt><dd>The exact names the problem uses (routes, functions, fields, files, flags, response shapes), copied verbatim and checked in the code.</dd></div>
     <div><dt>Coverage task</dt><dd>One extra task, added at most once, to write tests for criteria Final QA found uncovered.</dd></div>
     <div><dt>Deny-list</dt><dd>Patterns of shell commands that are never run, such as <code>sudo</code> or a forced push.</dd></div>
-    <div><dt>Diff</dt><dd>The lines a change adds and removes. The Reviewer reads it; the Gate limits its size.</dd></div>
+    <div><dt>Diff</dt><dd>The lines a change adds and removes. The Reviewer reads it, the Gate limits its size, and the Changes page shows it with + and &minus; rows.</dd></div>
     <div><dt>Discover</dt><dd>The portal button that asks a provider for its list of models.</dd></div>
     <div><dt>Escalation</dt><dd>Moving a task to the next, usually stronger, model after 3 failed attempts; also a JSON call moving to the next model after invalid replies.</dd></div>
     <div><dt>Event</dt><dd>One recorded step: time, actor, type, task, summary and details. Stored in the database and in <code>events.jsonl</code>.</dd></div>
@@ -69,6 +70,7 @@
     <div><dt>Portal</dt><dd>AutoMinds' web interface at <code>http://localhost:8100</code>.</dd></div>
     <div><dt>Probe</dt><dd>Four small capability checks per model, scored 0 to 1, used to suggest ladders.</dd></div>
     <div><dt>Prompt</dt><dd>The text sent to a model. AutoMinds keeps its prompt templates in <code>prompts/</code>.</dd></div>
+    <div><dt>Prompt template</dt><dd>A prompt file in <code>prompts/</code> with blanks that are filled in for each job. Its name is stored with every model call, as <code>prompt_name</code>.</dd></div>
     <div><dt>Provider</dt><dd>A service that hosts models and answers requests, such as OpenRouter or the organizers' server.</dd></div>
     <div><dt>Push</dt><dd>Sending commits from the run's local repository to the team's fork on the git host.</dd></div>
     <div><dt>Repo map</dt><dd>A list of every source file with its functions and classes, built by code without a model.</dd></div>
@@ -76,17 +78,21 @@
     <div><dt>Reporter</dt><dd>The station that writes <code>REPORT.md</code> from the database.</dd></div>
     <div><dt>Resume</dt><dd>Continuing a stopped run from where it was, reusing every finished step.</dd></div>
     <div><dt>Retry</dt><dd>Trying the same model again after a short wait, for temporary errors.</dd></div>
+    <div><dt>Review mode</dt><dd>A run that stops after review: every task is built, gated and reviewed on stacked branches, nothing is merged and nothing is pushed. Its tasks end as <em>reviewed</em>.</dd></div>
     <div><dt>Review round</dt><dd>One pass of the Reviewer asking for changes and the Developer addressing them; at most 2 per task.</dd></div>
     <div><dt>Reviewer</dt><dd>The station where a second model reviews each change before it is merged.</dd></div>
     <div><dt>Role</dt><dd>A kind of model work (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each with its own ladder.</dd></div>
     <div><dt>Run</dt><dd>One execution of the factory on one repository and problem, with its own id, folder and records.</dd></div>
+    <div><dt>Run until</dt><dd>The New Run choice (CLI <code>--stop-after</code>) of how far a run goes: spec, plan, review, merge, or everything (the default).</dd></div>
     <div><dt>Runner</dt><dd>Code that starts something (a process, a loop, a rehearsal), watches it, stops it on a limit and records what happened.</dd></div>
     <div><dt>Schema</dt><dd>A description of the fields and types a JSON reply must have.</dd></div>
     <div><dt>Scout</dt><dd>The first station: clone, detect commands, run the baseline, map the code, write <code>context.md</code>.</dd></div>
     <div><dt>Server-sent events (SSE)</dt><dd>A web format for a stream of messages from server to browser; used for model streaming and the portal's live updates.</dd></div>
     <div><dt>Skill (reference document)</dt><dd>An uploaded standards document handed to the coding agent when its topic matches the task.</dd></div>
+    <div><dt>Skipped station</dt><dd>A station that the run options leave out. It is recorded as skipped, never as done or failed, and shown greyed out.</dd></div>
     <div><dt>Spec</dt><dd>The Analyst's output: summary, acceptance criteria, contract, assumptions.</dd></div>
     <div><dt>SQLite</dt><dd>A complete database stored in one file, <code>data/autominds.db</code>.</dd></div>
+    <div><dt>Stacked branches</dt><dd>Review mode&rsquo;s task branches: each starts from the previous reviewed task&rsquo;s branch, so later tasks build on earlier work while the target stays untouched.</dd></div>
     <div><dt>Standards checklist</dt><dd>The short list of numbered rules the Reviewer checks, condensed from the uploaded standards.</dd></div>
     <div><dt>Station</dt><dd>One step of the production line, with one job and a typed output.</dd></div>
     <div><dt>Status post</dt><dd>A progress report sent to the organizers' URL every few minutes, filled from the database.</dd></div>
@@ -98,6 +104,7 @@
     <div><dt>Token</dt><dd>The unit models read and write, about four characters of English text; prices are per million tokens.</dd></div>
     <div><dt>Token budget</dt><dd>A run's token limit (5 million): a warning at 80%; at 100%, no more escalations or coverage task.</dd></div>
     <div><dt>Tool call</dt><dd>A model's structured request for an action, such as running a command, carried out by the agent program.</dd></div>
+    <div><dt>Transcript</dt><dd>The time-ordered record of one agent&rsquo;s work: model calls with their full prompts and replies, commands with their output, the coding agent&rsquo;s steps and key events. Shown on the Transcripts page.</dd></div>
     <div><dt>Watchdog</dt><dd>The supervisor that restarts the server if it dies, so runs resume without a human.</dd></div>
     <div><dt>Wind-down</dt><dd>The phase from 30 minutes before the freeze: no new tasks start.</dd></div>
     <div><dt>Workspace</dt><dd>The run's own clone of the repository, <code>runs/&lt;run_id&gt;/repo</code>, where all work happens.</dd></div>
@@ -165,5 +172,14 @@
 
   <div class="item"><h3>What does &ldquo;awaiting change requests&rdquo; mean on the Floor?</h3>
   <p>The work is finished and reported, but it is not yet 15:00 on the event day. The run stays open so that a late change request can still be applied. At the wind-down it finishes by itself.</p></div>
+
+  <div class="item"><h3>Can I run only up to review, without pushing?</h3>
+  <p>Yes: set <strong>Run until</strong> to <em>Review &mdash; no merge</em> (or <code>autominds run --stop-after review</code>). Every task is built, tested and reviewed on its own branch, each stacked on the one before; nothing is merged into the target branch and nothing at all is pushed. Read the result on the Repo and Changes pages. Not for the real submission: such a run never pushes.</p></div>
+
+  <div class="item"><h3>How do I see exactly what prompt an agent got?</h3>
+  <p>Open <strong>Transcripts</strong> (or the <strong>Transcript</strong> link on the agent's Observability card) and pick the agent, and a task if you like. Each model call shows the template it was written from and every message, word for word, with its role, followed by the reply.</p></div>
+
+  <div class="item"><h3>How do I compare what changed after a stage?</h3>
+  <p>Open <strong>Changes</strong>. Each station lists the artifacts it wrote, and each task lists the files it changed: click one for its diff. To compare any two points, such as the run start and a task branch, pick them under <strong>From</strong> and <strong>To</strong>.</p></div>
   </div>
 </section>

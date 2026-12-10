@@ -1,7 +1,7 @@
 """Response models of the portal API; names are mirrored in portal/src/types.ts."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -223,3 +223,51 @@ class BenchResult(BaseModel):
     cost_usd: float | None = None
     duration_s: float | None = None
     ts: str | None = None
+
+
+class ProviderView(BaseModel):
+    name: str
+    base_url: str
+    key_set: bool
+    key_hint: str | None = None
+
+
+class ModelSetView(BaseModel):
+    source: Literal["portal", "config"]
+    competition_mode: bool
+    providers: list[ProviderView]
+    models: list[ModelInfo]
+    roles: dict[str, list[str]]
+    reasons: dict[str, str]
+    warnings: list[str]
+    role_descriptions: dict[str, str]
+    explainer: str
+
+
+class DiscoverRequest(BaseModel):
+    base_url: str
+    api_key: str | None = None
+    provider: str | None = None
+
+
+class ProviderIn(BaseModel):
+    name: str
+    base_url: str
+    api_key: str | None = None
+
+
+class ModelIn(BaseModel):
+    key: str
+    provider: str
+    model_id: str
+    family: str | None = None
+    open_weight: bool = True
+    price_in_per_m: float = 0
+    price_out_per_m: float = 0
+    context: int = 32768
+
+
+class ModelSetDraft(BaseModel):
+    providers: list[ProviderIn]
+    models: list[ModelIn]
+    roles: dict[str, list[str]] | None = None

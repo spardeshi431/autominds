@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import os
 import re
 import tempfile
 import threading
@@ -12,17 +13,27 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+import httpx
+from pydantic import ValidationError
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from autominds.api import schemas as S
+from autominds.app import config_dir
+from autominds.config import ModelsConfig, load_config
 from autominds.db import DB
 from autominds.events import EventType
 from autominds.human import record_human_intervention
 from autominds.intake import submit_change_request
+from autominds.ladders import (LADDER_EXPLAINER, ROLE_DESCRIPTIONS, ROLES, AutoLadders,
+                               auto_ladders, guess_family)
 from autominds.metrics import compute_metrics
+from autominds.modelset import (delete_overlay, key_hint, overlay_path, provider_env_name,
+                                save_secret, write_overlay)
 from autominds.orchestrator import STATION_AGENT
 
 api_router = APIRouter(prefix="/api")
@@ -462,3 +473,140 @@ def probe(request: Request):
 @api_router.get("/bench", response_model=list[S.BenchResult])
 def bench(request: Request):
     return _db(request).query("SELECT * FROM bench_results ORDER BY id")
+
+
+# ------------------------------------------------------------------ connected model set
+
+def _latest_probe_rows(db: DB) -> list[dict]:
+    return db.query("SELECT * FROM probe_results WHERE run_id=(SELECT run_id FROM probe_results "
+                    "ORDER BY id DESC LIMIT 1) ORDER BY id")
+
+
+def _model_set_view(request: Request) -> S.ModelSetView:
+    state = request.app.state
+    cfg = state.cfg.models
+    auto = auto_ladders(cfg, _latest_probe_rows(state.db))
+    return S.ModelSetView(
+        source="portal" if overlay_path(state.cfg.factory.data_dir).is_file() else "config",
+        competition_mode=cfg.competition_mode,
+        providers=[S.ProviderView(name=p.name, base_url=p.base_url,
+                                  key_set=bool(p.api_key()), key_hint=key_hint(p.api_key_env or ""))
+                   for p in cfg.providers.values()],
+        models=models(request).models,
+        roles=cfg.roles, reasons=auto.reasons, warnings=auto.warnings,
+        role_descriptions=ROLE_DESCRIPTIONS, explainer=LADDER_EXPLAINER)
+
+
+@api_router.get("/model-set", response_model=S.ModelSetView)
+def model_set(request: Request):
+    return _model_set_view(request)
+
+
+@api_router.post("/model-set/discover")
+def model_set_discover(body: S.DiscoverRequest):
+    key = body.api_key or (os.environ.get(provider_env_name(body.provider))
+                           if body.provider else None)
+    url = body.base_url.rstrip("/") + "/models"
+    host = urlsplit(url).netloc or body.base_url
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        resp = httpx.get(url, headers=headers, timeout=10.0)
+    except httpx.HTTPError:
+        raise HTTPException(502, f"could not reach {host}") from None
+    if resp.status_code // 100 != 2:
+        raise HTTPException(502, f"provider returned HTTP {resp.status_code}")
+    try:
+        data = resp.json()
+    except ValueError:
+        raise HTTPException(502, "response was not JSON") from None
+    items = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise HTTPException(502, "response had no model list")
+    return {"models": sorted({i["id"] for i in items
+                              if isinstance(i, dict) and isinstance(i.get("id"), str)})}
+
+
+def _candidate(draft: S.ModelSetDraft, current: ModelsConfig, data_dir: Path,
+               probe_rows: list[dict]) -> ModelsConfig:
+    """Build and validate the new set; raises HTTPException 422 before anything is written."""
+    def bad(msg: str):
+        raise HTTPException(422, msg)
+
+    names = [p.name for p in draft.providers]
+    if len(set(names)) != len(names):
+        bad("duplicate provider names")
+    keys = [m.key for m in draft.models]
+    if len(set(keys)) != len(keys):
+        bad("duplicate model keys")
+    for p in draft.providers:
+        if not p.name.strip() or not p.base_url.strip():
+            bad("every provider needs a name and a base URL")
+        if p.api_key and any(ord(c) < 32 or ord(c) == 127 for c in p.api_key):
+            bad("API key contains control characters")
+        if not p.api_key and not os.environ.get(provider_env_name(p.name)):
+            bad(f"provider {p.name} needs an API key")
+    for m in draft.models:
+        if m.provider not in names:
+            bad(f"model {m.key} names unknown provider {m.provider}")
+    providers = {p.name: {"base_url": p.base_url.strip(), "api_key_env": provider_env_name(p.name),
+                          "usage_accounting": "openrouter.ai" in p.base_url} for p in draft.providers}
+    models_ = {m.key: {"provider": m.provider, "model_id": m.model_id,
+                       "family": m.family or guess_family(m.model_id), "open_weight": m.open_weight,
+                       "price_in_per_m": m.price_in_per_m, "price_out_per_m": m.price_out_per_m,
+                       "context": m.context} for m in draft.models}
+    try:
+        cand = ModelsConfig(competition_mode=current.competition_mode, providers=providers,
+                            models=models_, roles={})
+    except ValidationError as exc:
+        bad(f"invalid model set: {exc.errors()[0]['msg']}")
+    allowed = {k for k, m in cand.models.items() if cand._allowed(m)}
+    if not allowed:
+        bad("no usable models: connect at least one open-weight model")
+    if draft.roles is None:
+        roles = auto_ladders(cand, probe_rows).roles
+    else:
+        roles = draft.roles
+        for role, ladder in roles.items():
+            if role not in ROLES:
+                bad(f"unknown role {role}")
+            for k in ladder:
+                if k not in cand.models:
+                    bad(f"role {role} names unknown model {k}")
+                if k not in allowed:
+                    bad(f"role {role} names closed model {k}")
+    return cand.model_copy(update={"roles": roles})
+
+
+@api_router.post("/model-set/auto-assign", response_model=AutoLadders)
+def model_set_auto_assign(draft: S.ModelSetDraft, request: Request):
+    state = request.app.state
+    # a preview needs no keys: borrow a placeholder so only structural errors surface
+    probe = draft.model_copy(update={"roles": None, "providers": [
+        p.model_copy(update={"api_key": p.api_key or "x"}) for p in draft.providers]})
+    cand = _candidate(probe, state.cfg.models, state.cfg.factory.data_dir,
+                      _latest_probe_rows(state.db))
+    return auto_ladders(cand, _latest_probe_rows(state.db))
+
+
+@api_router.put("/model-set", response_model=S.ModelSetView)
+def model_set_put(draft: S.ModelSetDraft, request: Request):
+    state = request.app.state
+    data_dir = state.cfg.factory.data_dir
+    cand = _candidate(draft, state.cfg.models, data_dir, _latest_probe_rows(state.db))
+    for p in draft.providers:
+        if p.api_key:
+            save_secret(data_dir, provider_env_name(p.name), p.api_key)
+    write_overlay(data_dir, cand)
+    state.cfg.models.replace_with(cand)
+    state.bus.emit("system", EventType.DECISION, "api", "model set updated",
+                   providers=len(cand.providers), models=len(cand.models))
+    return _model_set_view(request)
+
+
+@api_router.delete("/model-set", response_model=S.ModelSetView)
+def model_set_delete(request: Request):
+    state = request.app.state
+    delete_overlay(state.cfg.factory.data_dir)
+    state.cfg.models.replace_with(load_config(config_dir()).models)
+    state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config")
+    return _model_set_view(request)

@@ -37,6 +37,7 @@ from autominds.modelset import (commit_overlay, delete_overlay, key_hint,
                                 stage_overlay)
 from autominds.probe.runner import LADDER_LEN
 from autominds.orchestrator import STATION_AGENT
+from autominds.transcript import BadCursor, LIMIT_DEFAULT, LIMIT_MAX, transcript as build_transcript, transcript_agents
 from autominds.runoptions import RunOptions, StopAfter
 
 api_router = APIRouter(prefix="/api")
@@ -319,6 +320,25 @@ def llm_calls(run_id: str, request: Request, agent: str | None = None, model: st
     return db.query(sql + " ORDER BY id", tuple(args))
 
 
+@api_router.get("/runs/{run_id}/transcript", response_model=list[S.TranscriptItem])
+def run_transcript(run_id: str, request: Request, agent: str | None = None, task: int | None = None,
+                   after: str | None = None, limit: int = Query(LIMIT_DEFAULT, ge=1, le=LIMIT_MAX)):
+    db = _db(request)
+    _run_row(db, run_id)
+    try:
+        return build_transcript(db, request.app.state.cfg.factory.runs_dir, run_id, agent, task,
+                                after, limit)
+    except BadCursor as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@api_router.get("/runs/{run_id}/transcript/agents", response_model=list[S.TranscriptAgent])
+def run_transcript_agents(run_id: str, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    return transcript_agents(db, request.app.state.cfg.factory.runs_dir, run_id)
+
+
 @api_router.get("/llm-calls/{call_id}", response_model=S.LlmCallDetail)
 def llm_call(call_id: int, request: Request):
     row = _db(request).one("SELECT * FROM llm_calls WHERE id=?", (call_id,))
@@ -432,7 +452,8 @@ async def model_test(key: str, request: Request):
     try:
         # this model only, one attempt: a fallback's answer would hide a down model
         data = await run_in_threadpool(partial(gateway.chat, "api-test", "probe", None, body,
-                                               fallback=False, retry=False))
+                                               fallback=False, retry=False,
+                                               prompt_name="model_test"))
     except Exception as e:  # noqa: BLE001 - any failure is reported to the portal, not raised
         return S.ModelTestResult(ok=False, error=str(e) or type(e).__name__)
     usage_ = (data or {}).get("usage") or {}

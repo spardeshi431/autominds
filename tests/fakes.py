@@ -26,14 +26,15 @@ class FakeLLM:
         return item
 
     def text(self, agent, messages, task_id=None, model_key=None, max_tokens=4096,
-             temperature=0.2) -> str:
+             temperature=0.2, prompt_name=None) -> str:
         self.calls.append(dict(agent=agent, messages=messages, task_id=task_id,
-                               model_key=model_key, kind="text"))
+                               model_key=model_key, kind="text", prompt_name=prompt_name))
         return self._pop(agent)
 
-    def json(self, agent, messages, schema, task_id=None, model_key=None, max_tokens=8192):
+    def json(self, agent, messages, schema, task_id=None, model_key=None, max_tokens=8192,
+             prompt_name=None):
         self.calls.append(dict(agent=agent, messages=messages, task_id=task_id,
-                               model_key=model_key, kind="json"))
+                               model_key=model_key, kind="json", prompt_name=prompt_name))
         item = self._pop(agent)
         if isinstance(item, BaseModel):
             return item

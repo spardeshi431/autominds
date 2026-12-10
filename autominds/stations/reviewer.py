@@ -71,7 +71,8 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
         error: str | None = None
         try:
             review = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],
-                                  schema=Review, task_id=task.id, model_key=model_key)
+                                  schema=Review, task_id=task.id, model_key=model_key,
+                                  prompt_name="reviewer")
         except LLMOutputError as e:
             error = (e.errors[0] if e.errors else str(e))
             review = Review(verdict="approve", items=[], test_modifications=[],

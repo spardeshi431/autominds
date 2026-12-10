@@ -100,7 +100,7 @@ class StubGateway:
     def allowed_models(self):
         return list(self.cfg.models)
 
-    def chat(self, run_id, agent, task_id, body):
+    def chat(self, run_id, agent, task_id, body, **kw):
         key = body["model"]
         reply = self.replies[key]
         if isinstance(reply, Exception):
@@ -178,7 +178,7 @@ def test_fallback_served_by_other_model_scores_zero_with_error(db, tmp_path):
     models = ModelsConfig(**CFG)
 
     class FallbackGateway(StubGateway):
-        def chat(self, run_id, agent, task_id, body):
+        def chat(self, run_id, agent, task_id, body, **kw):
             self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key="qwen-a", status="error",
                            latency_ms=5, prompt_tokens=0, completion_tokens=0, ts_start=now_iso())
             self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key="glm", status="ok",

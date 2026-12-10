@@ -112,12 +112,14 @@ def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield
 
 
 def _ask_validated(ctx: RunContext, agent_messages: list[dict], spec: Spec, greenfield: bool,
-                   done_ids: set[int], fixup=None, old_spec: Spec | None = None) -> Plan:
+                   done_ids: set[int], fixup=None, old_spec: Spec | None = None,
+                   prompt_name: str = "planner") -> Plan:
     limits = ctx.cfg.factory.limits
     messages = list(agent_messages)
     errors: list[str] = []
     for attempt in range(MAX_REASKS + 1):
-        plan = ctx.llm.json(agent=AGENT, messages=messages, schema=Plan)
+        plan = ctx.llm.json(agent=AGENT, messages=messages, schema=Plan,
+                            prompt_name=prompt_name)
         if fixup:
             plan = fixup(plan)
         errors = validate_plan(plan, spec, ctx.workdir, limits, greenfield, done_ids, old_spec)
@@ -225,7 +227,7 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
         return Plan(version=plan.version + 1, tasks=sorted(merged, key=lambda t: t.id))
 
     new_plan = _ask_validated(ctx, [{"role": "user", "content": prompt}], new,
-                              greenfield, done_ids, fixup, old_spec=old)
+                              greenfield, done_ids, fixup, old_spec=old, prompt_name="replan")
     new_plan.version = plan.version + 1
 
     present = {t.id for t in new_plan.tasks}

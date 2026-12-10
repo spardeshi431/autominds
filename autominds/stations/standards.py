@@ -74,7 +74,8 @@ def run_standards(ctx: RunContext, docs: list[Path]) -> StandardsResult:
             share = max(1000, min(DOC_CHARS, TOTAL_CHARS // max(1, len(texts))))
             body = "\n\n".join(f"## {p.name}\n{t[:share]}" for p, t in texts)
             checklist = ctx.llm.text(
-                agent=AGENT, messages=[{"role": "user", "content": render("standards", docs=body)}])
+                agent=AGENT, messages=[{"role": "user", "content": render("standards", docs=body)}],
+                prompt_name="standards")
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(checklist, encoding="utf-8")
     ctx.write_artifact("standards_checklist.md", checklist)

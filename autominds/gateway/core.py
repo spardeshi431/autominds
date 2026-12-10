@@ -124,7 +124,7 @@ class Gateway:
     # ---- public API -------------------------------------------------------------------------
 
     def chat(self, run_id: str, agent: str, task_id: int | None, body: dict,
-             fallback: bool = True, retry: bool = True) -> dict:
+             fallback: bool = True, retry: bool = True, prompt_name: str | None = None) -> dict:
         """One completion. `fallback=False` serves only the requested model and `retry=False`
         makes a single attempt (a model test must not report another model's answer)."""
         def attempt(model, provider, payload):
@@ -145,16 +145,19 @@ class Gateway:
             return data
 
         key, model, provider, t0, data = self._drive(run_id, agent, task_id, body, False, attempt,
-                                                     fallback=fallback, retry=retry)
+                                                     fallback=fallback, retry=retry,
+                                                     prompt_name=prompt_name)
         got = U.extract_usage(data)
         estimated = got is None
         p, c, provider_cost = got or (U.estimate_tokens(U.prompt_text(body)),
                                       U.estimate_tokens(U.completion_text(data)), None)
         self._record(run_id, agent, task_id, key, model, provider, t0, p, c, estimated,
-                     provider_cost, "ok", None, False, body, data)
+                     provider_cost, "ok", None, False, body, data,
+                     self._prompt_name(agent, prompt_name))
         return data
 
-    def chat_stream(self, run_id: str, agent: str, task_id: int | None, body: dict) -> Iterator[bytes]:
+    def chat_stream(self, run_id: str, agent: str, task_id: int | None, body: dict,
+                    prompt_name: str | None = None) -> Iterator[bytes]:
         stack = ExitStack()
 
         def attempt(model, provider, payload):
@@ -182,7 +185,7 @@ class Gateway:
 
         with stack:
             key, model, provider, t0, (lines, head) = self._drive(
-                run_id, agent, task_id, body, True, attempt)
+                run_id, agent, task_id, body, True, attempt, prompt_name=prompt_name)
             usage, parts, error, status = None, [], None, "ok"
             tool_calls: dict[int, dict] = {}
             try:
@@ -215,7 +218,8 @@ class Gateway:
                     U.estimate_tokens(text + "".join(t["function"]["arguments"] for t in calls)),
                     None)
                 self._record(run_id, agent, task_id, key, model, provider, t0, p, c, usage is None,
-                             provider_cost, status, error, True, body, stored)
+                             provider_cost, status, error, True, body, stored,
+                             self._prompt_name(agent, prompt_name))
 
     # ---- shared retry / fallback driver -----------------------------------------------------
 
@@ -228,13 +232,15 @@ class Gateway:
             return [requested]
         return [requested] + [k for k in ladder if k != requested]
 
-    def _refuse(self, run_id, agent, task_id, key, body, stream, exc, status):
+    def _refuse(self, run_id, agent, task_id, key, body, stream, exc, status, prompt_name=None):
         msg = str(exc.args[0]) if exc.args else key
         self._record(run_id, agent, task_id, key, None, None, time.monotonic(), 0, 0, False,
-                     None, "error", msg, stream, body, None)
+                     None, "error", msg, stream, body, None,
+                     self._prompt_name(agent, prompt_name))
         raise GatewayError(msg, status, {"error": {"message": msg, "type": "invalid_request_error"}})
 
-    def _drive(self, run_id, agent, task_id, body, stream, attempt, fallback=True, retry=True):
+    def _drive(self, run_id, agent, task_id, body, stream, attempt, fallback=True, retry=True,
+               prompt_name=None):
         """Try each model in order: transient failures are retried on the same model (backoff,
         Retry-After, at most MAX_WAIT_PER_MODEL_S of waiting), any other failure falls back to
         the next model at once. Returns (key, model, provider, t0, result)."""
@@ -253,9 +259,9 @@ class Gateway:
                                   task_id, from_model=key, to_model=order[i + 1],
                                   reason="unknown model")
                     continue
-                self._refuse(run_id, agent, task_id, key, body, stream, e, 400)
+                self._refuse(run_id, agent, task_id, key, body, stream, e, 400, prompt_name)
             except ModelNotAllowed as e:
-                self._refuse(run_id, agent, task_id, key, body, stream, e, 403)
+                self._refuse(run_id, agent, task_id, key, body, stream, e, 403, prompt_name)
             payload = {k: v for k, v in body.items() if k not in ROUTING_FIELDS}
             payload["model"] = model.model_id
             if provider.usage_accounting:
@@ -271,7 +277,8 @@ class Gateway:
                 except _AttemptFailed as e:
                     last, final = str(e), e
                     self._record(run_id, agent, task_id, key, model, provider, t0, 0, 0, False,
-                                 None, "error", last, stream, body, None)
+                                 None, "error", last, stream, body, None,
+                                 self._prompt_name(agent, prompt_name))
                     if not e.retryable or n >= len(delays):
                         break
                     delay = min(max(delays[n], e.retry_after or 0), MAX_WAIT_PER_MODEL_S - waited)
@@ -293,6 +300,11 @@ class Gateway:
     # ---- helpers ----------------------------------------------------------------------------
 
     @staticmethod
+    def _prompt_name(agent: str, prompt_name: str | None) -> str | None:
+        """The coding agent's own calls arrive over HTTP with no label: its brief is the prompt."""
+        return prompt_name or ("developer_brief" if agent == "developer" else None)
+
+    @staticmethod
     def _url(provider: ProviderCfg) -> str:
         return provider.base_url.rstrip("/") + "/chat/completions"
 
@@ -305,7 +317,8 @@ class Gateway:
         return headers
 
     def _record(self, run_id, agent, task_id, key, model: ModelCfg | None, provider, t0,
-                prompt, completion, estimated, provider_cost, status, error, stream, body, response):
+                prompt, completion, estimated, provider_cost, status, error, stream, body, response,
+                prompt_name=None):
         latency_s = time.monotonic() - t0
         started = datetime.now(UTC) - timedelta(seconds=latency_s)  # when the call began
         call_id = self.db.insert(
@@ -315,7 +328,7 @@ class Gateway:
             completion_tokens=completion, tokens_estimated=int(estimated),
             cost_usd=U.cost_usd(model, prompt, completion) if model and status == "ok" else 0.0,
             provider_cost_usd=provider_cost, status=status, error=error, stream=int(stream),
-            request_json=json.dumps(body, default=str),
+            prompt_name=prompt_name, request_json=json.dumps(body, default=str),
             response_json=json.dumps(response, default=str) if response is not None else None)
         if status == "ok":
             cost = U.cost_usd(model, prompt, completion)

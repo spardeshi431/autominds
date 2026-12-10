@@ -142,6 +142,56 @@ class LlmCallDetail(LlmCallSummary):
     response: Any = None
 
 
+class TranscriptMessage(BaseModel):
+    role: str
+    content: str = ""
+
+
+class TranscriptItem(BaseModel):
+    """One row of an agent transcript; the fields set depend on `kind`."""
+    kind: Literal["llm_call", "command", "agent_step", "event"]
+    id: int
+    ts: str
+    cursor: str
+    agent: str | None = None
+    task_id: int | None = None
+    truncated: bool = False
+    # llm_call
+    model_key: str | None = None
+    prompt_name: str | None = None
+    messages: list[TranscriptMessage] | None = None
+    reply: str | None = None
+    tool_calls: list[Any] | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    latency_ms: int | None = None
+    status: str | None = None
+    error: str | None = None
+    # command
+    cmd: str | None = None
+    cwd: str | None = None
+    exit_code: int | None = None
+    duration_ms: int | None = None
+    output_tail: str | None = None
+    # agent_step
+    attempt: int | None = None
+    step: Literal["text", "tool_use", "step_finish"] | None = None
+    text: str | None = None
+    tool: str | None = None
+    input: Any = None
+    tokens_total: int | None = None
+    # event
+    event_type: str | None = None
+    summary: str | None = None
+
+
+class TranscriptAgent(BaseModel):
+    agent: str
+    calls: int = 0
+    commands: int = 0
+    steps: int = 0
+
+
 class StatusPost(BaseModel):
     id: int
     ts: str | None = None

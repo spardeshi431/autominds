@@ -47,7 +47,8 @@ def _secs(start: str | None, end: str | None) -> str:
 def _summary(ctx: RunContext, facts: dict) -> str:
     try:
         prompt = render("reporter", facts=json.dumps(facts, indent=2, default=str))
-        text = ctx.llm.text(agent=AGENT, messages=[{"role": "user", "content": prompt}])
+        text = ctx.llm.text(agent=AGENT, messages=[{"role": "user", "content": prompt}],
+                            prompt_name="reporter")
         words = str(text).split()
         return " ".join(words[:SUMMARY_WORDS]) if words else "Summary unavailable."
     except Exception:  # noqa: BLE001 - a missing narrative never blocks the report

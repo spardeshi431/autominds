@@ -101,7 +101,7 @@ def _run(ctx, spec: Spec, commands: Commands, target: str) -> Acceptance:
     try:
         prompt = render("qa", acs=acs, tests=names, schema=json.dumps(QAMapping.model_json_schema()))
         mapping = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],
-                               schema=QAMapping)
+                               schema=QAMapping, prompt_name="qa")
         for row in mapping.rows:
             by_ac.setdefault(row.ac, [])
             by_ac[row.ac] += [n for n in row.covered_by if n in valid and n not in by_ac[row.ac]]

@@ -90,13 +90,15 @@ class LLM:
             return model is not None and model.json_mode
 
     def _call(self, agent: str, messages: list[dict], task_id: int | None, model_key: str,
-              max_tokens: int, temperature: float | None, json_mode: bool = False) -> str:
+              max_tokens: int, temperature: float | None, json_mode: bool = False,
+              prompt_name: str | None = None) -> str:
         body: dict = {"model": model_key, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             body["temperature"] = temperature
         if json_mode and self._json_mode(agent, model_key):
             body["response_format"] = {"type": "json_object"}
-        resp = self.gateway.chat(self.run_id, agent, task_id, body)
+        extra = {"prompt_name": prompt_name} if prompt_name else {}  # provenance, never in the body
+        resp = self.gateway.chat(self.run_id, agent, task_id, body, **extra)
         try:
             return resp["choices"][0]["message"].get("content") or ""
         except (KeyError, IndexError, TypeError, AttributeError):
@@ -111,18 +113,21 @@ class LLM:
 
     def text(self, agent: str, messages: list[dict], task_id: int | None = None,
              model_key: str | None = None, max_tokens: int = 4096,
-             temperature: float = 0.2) -> str:
+             temperature: float = 0.2, prompt_name: str | None = None) -> str:
         key = model_key or self._default_key(agent)
-        return self._call(agent, messages, task_id, key, max_tokens, temperature)
+        return self._call(agent, messages, task_id, key, max_tokens, temperature,
+                          prompt_name=prompt_name)
 
     def _attempt(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None,
-                 key: str, max_tokens: int) -> tuple[T | None, str, list[str]]:
+                 key: str, max_tokens: int,
+                 prompt_name: str | None = None) -> tuple[T | None, str, list[str]]:
         """Up to two calls on one model, the second carrying the errors. -> (result, raw, errors)"""
         msgs = list(messages)
         raw = ""
         errors: list[str] = []
         for n in range(2):
-            raw = self._call(agent, msgs, task_id, key, max_tokens, 0.2, json_mode=True)
+            raw = self._call(agent, msgs, task_id, key, max_tokens, 0.2, json_mode=True,
+                             prompt_name=prompt_name)
             try:
                 return schema.model_validate(extract_json(raw)), raw, ""
             except ValidationError as e:
@@ -139,10 +144,12 @@ class LLM:
         return None, raw, errors
 
     def json(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None = None,
-             model_key: str | None = None, max_tokens: int = 8192) -> T:
+             model_key: str | None = None, max_tokens: int = 8192,
+             prompt_name: str | None = None) -> T:
         ladder = self.models.ladder(AGENT_ROLE[agent])
         first = model_key or self._default_key(agent)
-        result, raw, errors = self._attempt(agent, messages, schema, task_id, first, max_tokens)
+        result, raw, errors = self._attempt(agent, messages, schema, task_id, first, max_tokens,
+                                                  prompt_name)
         if result is not None:
             return result
         second = next((k for k in ladder if k != first), None)
@@ -151,7 +158,8 @@ class LLM:
                 self.run_id, EventType.ESCALATION, agent,
                 f"{agent}: invalid JSON from {first}, escalating to {second}",
                 task_id=task_id, **{"from": first, "to": second})
-            result, raw, errors = self._attempt(agent, messages, schema, task_id, second, max_tokens)
+            result, raw, errors = self._attempt(agent, messages, schema, task_id, second,
+                                                      max_tokens, prompt_name)
             if result is not None:
                 return result
         raise LLMOutputError(f"{agent}: no valid {schema.__name__} after retries",

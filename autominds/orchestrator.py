@@ -1100,13 +1100,12 @@ class Orchestrator:
         return ctx.git.head_sha()
 
     def _newest_reviewed(self, ctx: RunContext) -> dict | None:
-        """Review mode: the task reviewed last (`id`, `head_sha`), the top of the branch stack."""
+        """Review mode: the task reviewed last (`id`, `head_sha`), the top of the branch stack.
+        From the task row alone: its status, head_sha and reviewed_at are written in one UPDATE,
+        so a crash before the task.status event cannot hide it."""
         return ctx.db.one(
-            "SELECT t.id, t.head_sha FROM events e JOIN tasks t ON t.run_id=e.run_id AND "
-            "t.id=e.task_id WHERE e.run_id=? AND e.type=? AND "
-            "json_extract(e.payload_json, '$.status')='reviewed' AND t.status='reviewed' AND "
-            "t.head_sha IS NOT NULL ORDER BY e.id DESC LIMIT 1",
-            (ctx.run_id, str(EventType.TASK_STATUS)))
+            "SELECT id, head_sha FROM tasks WHERE run_id=? AND status='reviewed' AND "
+            "head_sha IS NOT NULL ORDER BY reviewed_at DESC, id DESC LIMIT 1", (ctx.run_id,))
 
     def _task_start(self, ctx: RunContext, st: _RunState) -> str:
         """Where a task branch starts: the target head, or in review mode the newest reviewed
@@ -1242,8 +1241,9 @@ class Orchestrator:
                     self._block(ctx, st, tr, _first_line(reason))
                     return
                 continue
-            if outcome in DONE:
-                self._status(ctx, tr, outcome, head_sha=tr.head_sha)
+            if outcome in DONE:  # one UPDATE: the review-mode stack top is read from this row
+                stamp = {"reviewed_at": now_iso()} if outcome == "reviewed" else {}
+                self._status(ctx, tr, outcome, head_sha=tr.head_sha, **stamp)
                 return
             if outcome == "review":
                 tr.rounds += 1

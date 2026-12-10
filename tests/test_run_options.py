@@ -174,6 +174,31 @@ def test_review_mode_stacks_branches_and_leaves_target_untouched(orch_env, monke
     assert m.tasks_done == 2 and m.percent_complete == 100
 
 
+def test_review_stack_top_comes_from_the_task_row_not_the_event(orch_env, monkeypatch):
+    """A crash between the `reviewed` row and its task.status event: the row alone (status,
+    head_sha and reviewed_at, written in one UPDATE) is the stack top the next task builds on."""
+    env = orch_env
+    real_emit = env.bus.emit
+
+    def lose_reviewed_event(run_id, type_, actor, summary, task_id=None, **payload):
+        if str(type_) == "task.status" and payload.get("status") == "reviewed" and task_id == 1:
+            return 0  # the process died after the row write, before the event
+        return real_emit(run_id, type_, actor, summary, task_id=task_id, **payload)
+
+    monkeypatch.setattr(env.bus, "emit", lose_reviewed_event)
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {(1, 0): MUL, (2, 0): SUB},
+                          options=RunOptions(stop_after="review"))
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    assert not [e for e in _events(env, rid, "task.status")
+                if e["task_id"] == 1 and e["payload"]["status"] == "reviewed"]
+    t1, t2 = _tasks(env, rid)[1], _tasks(env, rid)[2]
+    assert t1["status"] == "reviewed" and t1["head_sha"]
+    assert t2["base_sha"] == t1["head_sha"]  # stacked on task 1, not on the target
+    assert t1["reviewed_at"]
+    assert "calc/mul.py" in _git("ls-tree", "-r", "--name-only", "autominds/task-2",
+                                 cwd=_workdir(env, rid))
+
+
 def test_merge_mode_skips_qa_and_deploy(orch_env):
     env = orch_env
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL}, options=RunOptions(stop_after="merge"))
@@ -330,6 +355,7 @@ def api(tmp_path):
     app = create_app(cfg, recover=False)
     app.state.orchestrator = _NoStart(app.state.orchestrator)
     with TestClient(app) as c:
+        c.db = app.state.db
         yield c
 
 
@@ -346,6 +372,16 @@ def test_post_runs_accepts_options_and_detail_returns_them(api):
     assert api.get(f"/api/runs/{r.json()['run_id']}").json()["options"] == {
         "stop_after": "full", "push": None, "deploy": True, "final_qa": True}
     assert api.post("/api/runs", data={**base, "stop_after": "deploy"}).status_code == 422
+
+
+def test_run_detail_of_an_old_run_without_options_has_the_defaults(api):
+    api.db.insert("runs", id="r-old", created_at=now_iso(), status="done", human_inputs=0,
+                  external_inputs=0, push_failing=0)  # created before options_json existed
+    assert api.db.one("SELECT options_json FROM runs WHERE id='r-old'")["options_json"] is None
+    r = api.get("/api/runs/r-old")
+    assert r.status_code == 200, r.text
+    assert r.json()["options"] == {"stop_after": "full", "push": None, "deploy": True,
+                                   "final_qa": True}
 
 
 @pytest.fixture

@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import ValidationError
 
 from autominds.api import schemas as S
+from autominds.api.auth_routes import current_email
 from autominds.app import config_dir
 from autominds.config import ModelsConfig, load_config
 from autominds.db import DB
@@ -75,6 +76,11 @@ api_router = APIRouter(prefix="/api")
 TITLE_MAX = 80
 EVENT_LIMIT_MAX = 2000
 STREAM_POLL_S, METRICS_EVERY_S, HEARTBEAT_EVERY_S = 1.0, 2.0, 15.0  # tests monkeypatch these
+
+
+def _by(request: Request) -> dict:
+    email = current_email(request)
+    return {"by": email} if email else {}
 
 
 def _db(request: Request) -> DB:
@@ -179,6 +185,7 @@ async def create_run(
         raise HTTPException(422, "give exactly one of repo_url or empty=true")
     options = RunOptions(stop_after=stop_after, push=push, deploy=deploy, final_qa=final_qa)
     orch = request.app.state.orchestrator
+    email = current_email(request)
     uploads = [(_safe_name(f.filename), await f.read()) for f in standards or [] if f.filename]
 
     def create() -> str:
@@ -190,7 +197,8 @@ async def create_run(
                 (folder / name).write_bytes(data)
                 docs.append(folder / name)
             run_id = orch.create_run(problem, repo_url, target_branch, docs,
-                                     (freeze_at or None), (checkpoint_at or None), options=options)
+                                     (freeze_at or None), (checkpoint_at or None), options=options,
+                                     created_by=email)
         orch.start(run_id)
         return run_id
 
@@ -425,7 +433,7 @@ def answer_question(qid: int, body: S.AnswerBody, request: Request):
     if _db(request).one("SELECT id FROM human_questions WHERE id=?", (qid,)) is None:
         raise HTTPException(404, f"unknown question {qid}")
     try:
-        request.app.state.orchestrator.human.answer(qid, body.answer)
+        request.app.state.orchestrator.human.answer(qid, body.answer, current_email(request))
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     return Response(status_code=204)
@@ -437,7 +445,8 @@ def change_request(run_id: str, body: S.ChangeRequestBody, request: Request):
     if _run_row(db, run_id)["status"] == "aborted":
         raise HTTPException(409, f"run {run_id} was aborted; a change request would never apply")
     try:
-        cr_id = submit_change_request(db, request.app.state.bus, run_id, body.text, "portal")
+        cr_id = submit_change_request(db, request.app.state.bus, run_id, body.text, "portal",
+                                   by=current_email(request))
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     return S.ChangeRequestCreated(id=cr_id)
@@ -457,7 +466,8 @@ def control(run_id: str, action: Literal["pause", "resume", "abort"], request: R
         getattr(orch, action)(run_id)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
-    record_human_intervention(db, request.app.state.bus, run_id, action, "api")
+    record_human_intervention(db, request.app.state.bus, run_id, action, "api",
+                             by=current_email(request))
     return Response(status_code=204)
 
 
@@ -767,7 +777,8 @@ def model_set_put(draft: S.ModelSetDraft, request: Request):
         state.cfg.models.replace_with(cand)
         state.model_source = "portal"
     state.bus.emit("system", EventType.DECISION, "api", "model set updated",
-                   providers=len(cand.providers), models=len(cand.models))
+                   providers=len(cand.providers), models=len(cand.models),
+                   **_by(request))
     return _model_set_view(request)
 
 
@@ -782,7 +793,8 @@ def model_set_delete(request: Request):
         delete_overlay(state.cfg.factory.data_dir)
         state.cfg.models.replace_with(base)
         state.model_source = "config"
-    state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config")
+    state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config",
+                   **_by(request))
     return _model_set_view(request)
 
 

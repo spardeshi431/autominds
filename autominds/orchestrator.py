@@ -179,7 +179,8 @@ class Orchestrator:
 
     def create_run(self, problem: str, repo_url: str | None, target_branch: str = "main",
                    standards_docs: list[Path] | None = None, freeze_at: str | None = None,
-                   checkpoint_at: str | None = None, options: RunOptions | None = None) -> str:
+                   checkpoint_at: str | None = None, options: RunOptions | None = None,
+                   created_by: str | None = None) -> str:
         ClockCfg(freeze_at=freeze_at, checkpoint_at=checkpoint_at)  # a bad HH:MM raises ValueError
         self.check_ladders()
         options = options or RunOptions()
@@ -202,7 +203,7 @@ class Orchestrator:
                        push_failing=0, options_json=options.model_dump_json())
         self.bus.emit(run_id, EventType.RUN_CREATED, ACTOR, f"run created: {problem[:120]}",
                       repo_url=repo_url, target_branch=target_branch, standards_docs=copied,
-                      options=options.model_dump())
+                      options=options.model_dump(), **({"by": created_by} if created_by else {}))
         return run_id
 
     def start(self, run_id: str) -> threading.Thread:

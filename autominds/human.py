@@ -34,12 +34,13 @@ class HumanBroker:
         self.bus.set_agent(run_id, asked_by, "waiting", "waiting for human")
         start = self._now()
         while True:
-            row = self.db.one("SELECT status, answer FROM human_questions WHERE id=?", (qid,))
+            row = self.db.one("SELECT status, answer, answered_by FROM human_questions WHERE id=?", (qid,))
             if row["status"] == "answered":
                 self.db.execute("UPDATE runs SET human_inputs=COALESCE(human_inputs, 0)+1 "
                                 "WHERE id=?", (run_id,))
                 self.bus.emit(run_id, EventType.HUMAN_ANSWER, "human", f"answer: {row['answer']}",
-                              question_id=qid, answer=row["answer"])
+                              question_id=qid, answer=row["answer"],
+                              **({"by": row["answered_by"]} if row["answered_by"] else {}))
                 self.bus.set_agent(run_id, asked_by, "working", "resumed after human answer")
                 return row["answer"]
             if self._now() - start >= timeout:
@@ -54,15 +55,17 @@ class HumanBroker:
                 continue
             self._sleep(POLL_S)
 
-    def answer(self, question_id: int, answer: str) -> None:
+    def answer(self, question_id: int, answer: str, by: str | None = None) -> None:
         changed = self.db.update("human_questions", {"id": question_id, "status": "open"},
-                                 status="answered", answer=answer, answered_at=now_iso())
+                                 status="answered", answer=answer, answered_at=now_iso(),
+                                 answered_by=by)
         if not changed:
             raise ValueError(f"question {question_id} is not open")
 
 
-def record_human_intervention(db: DB, bus: EventBus, run_id: str, action: str, via: str) -> None:
+def record_human_intervention(db: DB, bus: EventBus, run_id: str, action: str, via: str,
+                             by: str | None = None) -> None:
     """A human stepping in by hand (pause/resume/abort) counts against autonomy."""
     db.execute("UPDATE runs SET human_inputs=COALESCE(human_inputs, 0)+1 WHERE id=?", (run_id,))
     bus.emit(run_id, EventType.DECISION, "human", f"human intervention: {action}",
-             action=action, via=via)
+             action=action, via=via, **({"by": by} if by else {}))

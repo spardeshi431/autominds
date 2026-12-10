@@ -127,7 +127,8 @@ def test_pkce_pair():
 
 def test_safe_next():
     assert safe_next("/runs/x?a=1") == "/runs/x?a=1"
-    for bad in (None, "", "//evil.com", "https://evil.com", "/\\evil.com", "runs"):
+    for bad in (None, "", "//evil.com", "https://evil.com", "/\\evil.com", "runs",
+                "/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/a\\b", "/a\x7f"):
         assert safe_next(bad) == "/"
 
 
@@ -285,3 +286,125 @@ def test_network_warning():
 def test_build_auth_wires_parts(db):
     a = build_auth(cfg(), db)
     assert a.sessions and a.client and a.pending
+
+
+def _due_session(db, potato, clock):
+    store, _ = make_store(db, potato, clock)
+    cookie = store.create(TOKENS, potato.profile)
+    potato.userinfo_status["acc1"] = 401
+    clock.t += 700
+    return store, cookie
+
+
+@pytest.mark.parametrize("status", [429, 408, 418, 500])
+def test_userinfo_non_401_keeps_session_without_refresh(db, potato, clock, status):
+    store, cookie = _due_session(db, potato, clock)
+    potato.userinfo_status["acc1"] = status
+    assert store.user(cookie) is not None
+    assert potato.refresh_count == 0
+    assert len(db.query("SELECT * FROM auth_sessions")) == 1
+
+
+def test_userinfo_403_ends_session(db, potato, clock):
+    store, cookie = _due_session(db, potato, clock)
+    potato.userinfo_status["acc1"] = 403
+    assert store.user(cookie) is None
+    assert db.query("SELECT * FROM auth_sessions") == []
+
+
+@pytest.mark.parametrize("status,kept", [(429, True), (408, True), (503, True), (400, False),
+                                         (401, False), (403, False)])
+def test_refresh_status_rules(db, potato, clock, status, kept):
+    store, cookie = _due_session(db, potato, clock)
+    potato.refresh_status = status
+    assert (store.user(cookie) is not None) is kept
+    assert len(db.query("SELECT * FROM auth_sessions")) == int(kept)
+
+
+def test_refresh_timeout_keeps_session(db, potato, clock):
+    store, cookie = _due_session(db, potato, clock)
+    orig = potato.__call__
+
+    def handler(req):
+        if req.url.path == "/auth/token":
+            raise httpx.ReadTimeout("slow", request=req)
+        return orig(req)
+
+    c = cfg()
+    store = SessionStore(db, PotatoClient(c, transport=httpx.MockTransport(handler)), c, clock=clock)
+    assert store.user(cookie) is not None
+    assert len(db.query("SELECT * FROM auth_sessions")) == 1
+
+
+def test_malformed_2xx_bodies():
+    def client(body):
+        return PotatoClient(cfg(), transport=httpx.MockTransport(
+            lambda r: httpx.Response(200, content=body)))
+
+    for body in (b"<html>", b"[]", b"{}"):
+        for call in (lambda c: c.exchange_code("c", "v"), lambda c: c.refresh("r"),
+                     lambda c: c.userinfo("a")):
+            with pytest.raises(PotatoUnreachable):
+                call(client(body))
+
+
+def test_malformed_refresh_keeps_session_and_tokens(db, potato, clock):
+    store, cookie = _due_session(db, potato, clock)
+    c = cfg()
+    orig = potato.__call__
+
+    def handler(req):
+        if req.url.path == "/auth/token":
+            return httpx.Response(200, content=b"oops")
+        return orig(req)
+
+    store = SessionStore(db, PotatoClient(c, transport=httpx.MockTransport(handler)), c, clock=clock)
+    assert store.user(cookie) is not None
+    assert db.one("SELECT * FROM auth_sessions")["refresh_token"] == "ref1"
+
+
+def test_refresh_without_new_refresh_token_keeps_old(db, potato, clock):
+    store, cookie = _due_session(db, potato, clock)
+    c = cfg()
+    orig = potato.__call__
+
+    def handler(req):
+        if req.url.path == "/auth/token":
+            return httpx.Response(200, json={"access_token": "acc2", "expires_in": 3600})
+        return orig(req)
+
+    store = SessionStore(db, PotatoClient(c, transport=httpx.MockTransport(handler)), c, clock=clock)
+    assert store.user(cookie) is not None
+    row = db.one("SELECT * FROM auth_sessions")
+    assert row["access_token"] == "acc2" and row["refresh_token"] == "ref1"
+
+
+def test_profile_update_never_writes_none(db, potato, clock):
+    store, _ = make_store(db, potato, clock)
+    cookie = store.create(TOKENS, potato.profile)
+    potato.profile = {"email": "ann@coditas.com", "name": None}
+    clock.t += 700
+    u = store.user(cookie)
+    assert u.name == "Ann" and u.sub == "s1" and u.picture == "http://p/x.png"
+
+
+def test_secret_not_in_repr(db):
+    c = cfg()
+    a = build_auth(c, db)
+    for text in (repr(c), str(c), repr(a), repr(a.client), repr(a.sessions)):
+        assert SECRET not in text
+
+
+def test_outage_backs_off_60s(db, potato, clock):
+    store, _ = make_store(db, potato, clock)
+    cookie = store.create(TOKENS, potato.profile)
+    potato.userinfo_error = httpx.ConnectError("down")
+    clock.t += 600
+    store.user(cookie)
+    assert potato.count("/auth/userinfo") == 1
+    clock.t += 30
+    store.user(cookie)
+    assert potato.count("/auth/userinfo") == 1
+    clock.t += 31
+    store.user(cookie)
+    assert potato.count("/auth/userinfo") == 2

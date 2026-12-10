@@ -13,7 +13,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
@@ -27,6 +27,7 @@ SESSION_COOKIE = "autominds_session"
 CHECK_EVERY_S = 600
 PENDING_TTL_S = 600
 SESSION_MAX_AGE_S = 2_592_000
+RETRY_AFTER_S = 60
 DEFAULT_BASE_URL = "https://potato.coditas.org"
 _TRUE = {"1", "true", "yes", "on"}
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -40,7 +41,7 @@ class AuthConfigError(RuntimeError):
 class AuthConfig:
     enabled: bool
     client_id: str
-    client_secret: str
+    client_secret: str = field(repr=False)
     base_url: str
     redirect_uri: str
     allowed_emails: frozenset[str]
@@ -80,7 +81,9 @@ def pkce_pair() -> tuple[str, str]:
 
 def safe_next(value: str | None) -> str:
     """Only same-site paths survive; anything that could leave the site becomes "/"."""
-    if value and value.startswith("/") and not value.startswith(("//", "/\\")):
+    # browsers strip tab, CR and LF from URLs, so "/\t/evil.com" would become "//evil.com"
+    if (value and value.startswith("/") and not value.startswith("//") and "\\" not in value
+            and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)):
         return value
     return "/"
 
@@ -123,7 +126,7 @@ class PotatoClient:
             r = self._http.request(method, self.cfg.base_url + path, **kw)
         except httpx.HTTPError as e:
             raise PotatoUnreachable(f"Potato unreachable: {type(e).__name__}") from None
-        if r.status_code >= 500:
+        if r.status_code >= 500 or r.status_code in (408, 429):
             raise PotatoUnreachable(f"Potato answered {r.status_code}", r.status_code)
         if r.status_code >= 400:
             text = ""
@@ -136,23 +139,31 @@ class PotatoClient:
         try:
             data = r.json()
         except ValueError:
-            return {}
-        return data if isinstance(data, dict) else {}
+            data = None
+        if not isinstance(data, dict):
+            raise PotatoUnreachable("Potato sent an unreadable answer", r.status_code)
+        return data
+
+    @staticmethod
+    def _need(data: dict, key: str) -> dict:
+        if not data.get(key):
+            raise PotatoUnreachable(f"Potato answer lacks {key}")
+        return data
 
     def exchange_code(self, code: str, verifier: str) -> dict:
-        return self._send("POST", "/auth/token", json={
+        return self._need(self._send("POST", "/auth/token", json={
             "grant_type": "authorization_code", "code": code,
             "redirect_uri": self.cfg.redirect_uri, "client_id": self.cfg.client_id,
-            "client_secret": self.cfg.client_secret, "code_verifier": verifier})
+            "client_secret": self.cfg.client_secret, "code_verifier": verifier}), "access_token")
 
     def refresh(self, refresh_token: str) -> dict:
-        return self._send("POST", "/auth/token", json={
+        return self._need(self._send("POST", "/auth/token", json={
             "grant_type": "refresh_token", "refresh_token": refresh_token,
-            "client_id": self.cfg.client_id, "client_secret": self.cfg.client_secret})
+            "client_id": self.cfg.client_id, "client_secret": self.cfg.client_secret}), "access_token")
 
     def userinfo(self, access_token: str) -> dict:
-        return self._send("GET", "/auth/userinfo",
-                          headers={"Authorization": f"Bearer {access_token}"})
+        return self._need(self._send("GET", "/auth/userinfo",
+                                     headers={"Authorization": f"Bearer {access_token}"}), "email")
 
     def logout(self, access_token: str, refresh_token: str) -> None:
         self._send("POST", "/auth/logout", json={"refresh_token": refresh_token},
@@ -228,38 +239,52 @@ class SessionStore:
         return self._clock() - checked >= CHECK_EVERY_S
 
     def _store_profile(self, sid: str, profile: dict) -> None:
-        self.db.update("auth_sessions", {"id": sid}, sub=profile.get("sub"),
-                       email=profile.get("email"), name=profile.get("name"),
-                       picture=profile.get("picture"), checked_at=self._iso())
+        cols = {k: profile[k] for k in ("sub", "email", "name", "picture") if profile.get(k)}
+        self.db.update("auth_sessions", {"id": sid}, checked_at=self._iso(), **cols)
+
+    def _back_off(self, sid: str, email: str, why: str) -> dict | None:
+        """Keep the session; try Potato again no sooner than RETRY_AFTER_S from now."""
+        log.warning("Potato %s; keeping session for %s", why, email)
+        self.db.update("auth_sessions", {"id": sid},
+                       checked_at=self._iso(self._clock() - CHECK_EVERY_S + RETRY_AFTER_S))
+        return self.db.one("SELECT * FROM auth_sessions WHERE id=?", (sid,))
 
     def _recheck(self, sid: str, row: dict) -> dict | None:
         """Ask Potato whether the session is still good. Returns the current row, or None when
-        the session has ended. Runs under the per-session lock."""
+        the session has ended. Runs under the per-session lock.
+        401 from userinfo -> refresh; 403 or a refused refresh -> end; anything else keeps it."""
+        email = row["email"]
         try:
             profile = self.client.userinfo(row["access_token"])
         except PotatoUnreachable:
-            log.warning("Potato unreachable; keeping session for %s", row["email"])
-            return row
-        except PotatoRejected:
+            return self._back_off(sid, email, "unreachable")
+        except PotatoRejected as e:
+            if e.status == 403:
+                self._delete(sid)
+                return None
+            if e.status != 401:
+                return self._back_off(sid, email, f"answered {e.status}")
             try:
                 tokens = self.client.refresh(row["refresh_token"] or "")
             except PotatoUnreachable:
-                log.warning("Potato unreachable; keeping session for %s", row["email"])
-                return row
-            except PotatoRejected:
-                self._delete(sid)
-                return None
+                return self._back_off(sid, email, "unreachable")
+            except PotatoRejected as e2:
+                if e2.status in (400, 401, 403):
+                    self._delete(sid)
+                    return None
+                return self._back_off(sid, email, f"answered {e2.status}")
             self.db.update("auth_sessions", {"id": sid}, access_token=tokens["access_token"],
                            refresh_token=tokens.get("refresh_token") or row["refresh_token"],
                            expires_at=self._expires(tokens))
             try:
                 profile = self.client.userinfo(tokens["access_token"])
             except PotatoUnreachable:
-                log.warning("Potato unreachable; keeping session for %s", row["email"])
-                return self.db.one("SELECT * FROM auth_sessions WHERE id=?", (sid,))
-            except PotatoRejected:
-                self._delete(sid)
-                return None
+                return self._back_off(sid, email, "unreachable")
+            except PotatoRejected as e3:
+                if e3.status in (401, 403):
+                    self._delete(sid)
+                    return None
+                return self._back_off(sid, email, f"answered {e3.status}")
         self._store_profile(sid, profile)
         row = self.db.one("SELECT * FROM auth_sessions WHERE id=?", (sid,))
         if row and not self.cfg.allows(row["email"]):

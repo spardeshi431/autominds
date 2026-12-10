@@ -76,12 +76,17 @@ CREATE TABLE IF NOT EXISTS probe_results(
     id INTEGER PRIMARY KEY, model_key TEXT, check_name TEXT, score REAL, latency_ms INT,
     tokens INT, ts TEXT
 );
+CREATE TABLE IF NOT EXISTS auth_sessions(
+    id TEXT PRIMARY KEY, sub TEXT, email TEXT, name TEXT, picture TEXT, access_token TEXT,
+    refresh_token TEXT, expires_at TEXT, checked_at TEXT, created_at TEXT, last_seen TEXT
+);
 """
 
 
 ADDED_COLUMNS = [("change_requests", "spec_version", "INT"), ("probe_results", "run_id", "TEXT"),
                  ("runs", "options_json", "TEXT"), ("tasks", "base_sha", "TEXT"),
-                 ("tasks", "head_sha", "TEXT"), ("tasks", "reviewed_at", "TEXT"), ("llm_calls", "prompt_name", "TEXT")]
+                 ("tasks", "head_sha", "TEXT"), ("tasks", "reviewed_at", "TEXT"), ("llm_calls", "prompt_name", "TEXT"),
+                 ("human_questions", "answered_by", "TEXT")]
 
 
 class DB:

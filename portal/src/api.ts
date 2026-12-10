@@ -1,7 +1,7 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
   LlmCallSummary, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
-  RunSummary, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+  RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
 } from "./types";
 
 export class ApiError extends Error {
@@ -86,6 +86,14 @@ export const getTranscript = (id: string, q: TranscriptQuery = {}) =>
 export const getLlmCall = (callId: number) => http<LlmCallDetail>(`/api/llm-calls/${callId}`);
 export const getArtifact = (id: string, name: string) =>
   http<string>(`/api/runs/${enc(id)}/artifacts/${enc(name)}`);
+export const getRepoRefs = (id: string) => http<RepoRef[]>(`/api/runs/${enc(id)}/repo/refs`);
+export const getRepoTree = (id: string, ref: string) =>
+  http<RepoTree>(`/api/runs/${enc(id)}/repo/tree${qs({ ref })}`);
+export const getRepoFile = (id: string, ref: string, path: string) =>
+  http<RepoFile>(`/api/runs/${enc(id)}/repo/file${qs({ ref, path })}`);
+export const getRepoCompare = (id: string, base: string, head: string, path?: string) =>
+  http<RepoCompare>(`/api/runs/${enc(id)}/repo/compare${qs({ base, head, path })}`);
+export const getStages = (id: string) => http<RunStages>(`/api/runs/${enc(id)}/stages`);
 export const getStatusPosts = (id: string) => http<StatusPost[]>(`/api/runs/${enc(id)}/status-posts`);
 export const getQuestions = (id: string) => http<Question[]>(`/api/runs/${enc(id)}/questions`);
 export const answerQuestion = (qid: number, answer: string) =>

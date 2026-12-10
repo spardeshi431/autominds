@@ -383,3 +383,76 @@ export interface TranscriptQuery {
   after?: string;
   limit?: number;
 }
+
+export interface RepoRef {
+  name: string;
+  kind: "target" | "start" | "branch" | "commit";
+  sha: string;
+  label: string;
+  task_id?: number | null;
+  title?: string | null;
+  status?: string | null;
+}
+
+export interface RepoTreeEntry {
+  path: string;
+  size?: number | null;
+}
+
+export interface RepoTree {
+  ref: string;
+  sha: string;
+  entries: RepoTreeEntry[];
+  truncated: boolean;
+}
+
+export interface RepoFile {
+  ref: string;
+  path: string;
+  size?: number | null;
+  binary: boolean;
+  text?: string | null;
+  truncated: boolean;
+}
+
+export interface ChangedFile {
+  path: string;
+  status: string;
+  additions?: number | null;
+  deletions?: number | null;
+}
+
+export interface RepoCompare {
+  base: string;
+  head: string;
+  files: ChangedFile[];
+  truncated: boolean;
+  path?: string | null;
+  diff?: string | null;
+  diff_truncated?: boolean;
+}
+
+export interface StageStation {
+  name: string;
+  task_id?: number | null;
+  status?: string | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+  artifacts: string[];
+}
+
+export interface StageTask {
+  id: number;
+  title?: string | null;
+  status?: string | null;
+  branch?: string | null;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  files: ChangedFile[];
+  files_truncated: boolean;
+}
+
+export interface RunStages {
+  stations: StageStation[];
+  tasks: StageTask[];
+}

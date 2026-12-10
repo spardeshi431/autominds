@@ -6,7 +6,7 @@ import Observability from "./pages/Observability";
 import Runs from "./pages/Runs";
 import Models from "./pages/Models";
 import Bench from "./pages/Bench";
-import { ComingSoon as Transcripts } from "./pages/ComingSoon";
+import Transcripts from "./pages/Transcripts";
 import { ComingSoon as Repo } from "./pages/ComingSoon";
 import { ComingSoon as Changes } from "./pages/ComingSoon";
 
@@ -34,7 +34,7 @@ export default function App() {
             <Route path="/new" element={<NewRun />} />
             <Route path="/runs/:id" element={<FactoryFloor />} />
             <Route path="/runs/:id/observability" element={<Observability />} />
-            <Route path="/runs/:id/transcripts" element={<Transcripts title="Transcripts" />} />
+            <Route path="/runs/:id/transcripts" element={<Transcripts />} />
             <Route path="/runs/:id/repo" element={<Repo title="Repo" />} />
             <Route path="/runs/:id/changes" element={<Changes title="Changes" />} />
             <Route path="/models" element={<Models />} />

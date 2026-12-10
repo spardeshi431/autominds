@@ -1,7 +1,7 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
   LlmCallSummary, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
-  RunSummary, StatusPost, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+  RunSummary, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
 } from "./types";
 
 export class ApiError extends Error {
@@ -79,6 +79,10 @@ export const getUsage = (id: string, group: UsageGroup = "agent") =>
   http<UsageRow[]>(`/api/runs/${enc(id)}/usage${qs({ group })}`);
 export const getLlmCalls = (id: string, q: LlmCallQuery = {}) =>
   http<LlmCallSummary[]>(`/api/runs/${enc(id)}/llm-calls${qs(q)}`);
+export const getTranscriptAgents = (id: string) =>
+  http<TranscriptAgent[]>(`/api/runs/${enc(id)}/transcript/agents`);
+export const getTranscript = (id: string, q: TranscriptQuery = {}) =>
+  http<TranscriptItem[]>(`/api/runs/${enc(id)}/transcript${qs(q)}`);
 export const getLlmCall = (callId: number) => http<LlmCallDetail>(`/api/llm-calls/${callId}`);
 export const getArtifact = (id: string, name: string) =>
   http<string>(`/api/runs/${enc(id)}/artifacts/${enc(name)}`);

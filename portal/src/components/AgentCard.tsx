@@ -1,8 +1,10 @@
+import { Link, useParams } from "react-router-dom";
 import { agentColor } from "../agents";
 import { compact, dash, durationS, money } from "../format";
 import type { AgentCard as Card } from "../types";
 
 export function AgentCard({ card }: { card: Card }) {
+  const { id = "" } = useParams();
   const status = card.status ?? "idle";
   return (
     <li className="agent-card" style={{ borderLeftColor: agentColor(card.agent) }} aria-label={`${card.agent} agent`}>
@@ -23,6 +25,7 @@ export function AgentCard({ card }: { card: Card }) {
         <dt>Cost</dt><dd>{money(card.cost_usd)}</dd>
         <dt>Time</dt><dd>{durationS(card.time_spent_s)}</dd>
       </dl>
+      <Link className="muted" to={`/runs/${encodeURIComponent(id)}/transcripts?agent=${encodeURIComponent(card.agent)}`}>Transcript</Link>
     </li>
   );
 }

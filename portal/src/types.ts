@@ -330,3 +330,56 @@ export interface AutoLadders {
   reasons: Record<string, string>;
   warnings: string[];
 }
+
+export interface TranscriptMessage {
+  role: string;
+  content: string;
+}
+
+export interface TranscriptItem {
+  kind: "llm_call" | "command" | "agent_step" | "event";
+  id: number;
+  ts: string;
+  cursor: string;
+  ts_start?: string | null;
+  agent?: string | null;
+  task_id?: number | null;
+  truncated?: boolean;
+  model_key?: string | null;
+  prompt_name?: string | null;
+  messages?: TranscriptMessage[] | null;
+  reply?: string | null;
+  tool_calls?: unknown[] | null;
+  tokens_in?: number | null;
+  tokens_out?: number | null;
+  latency_ms?: number | null;
+  status?: string | null;
+  error?: string | null;
+  cmd?: string | null;
+  cwd?: string | null;
+  exit_code?: number | null;
+  duration_ms?: number | null;
+  output_tail?: string | null;
+  attempt?: number | null;
+  step?: "text" | "tool_use" | "step_finish" | null;
+  text?: string | null;
+  tool?: string | null;
+  input?: unknown;
+  tokens_total?: number | null;
+  event_type?: string | null;
+  summary?: string | null;
+}
+
+export interface TranscriptAgent {
+  agent: string;
+  calls: number;
+  commands: number;
+  steps: number;
+}
+
+export interface TranscriptQuery {
+  agent?: string;
+  task?: number;
+  after?: string;
+  limit?: number;
+}

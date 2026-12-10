@@ -166,6 +166,23 @@ def test_stages(client):
     assert t2["files"] == [{"path": "app.py", "status": "M", "additions": 1, "deletions": 0}]
 
 
+def test_a_task_with_nothing_to_merge_starts_at_its_recorded_base(client):
+    """The no-op task records the target head as `merged_sha`; that commit's first parent
+    belongs to an earlier task, so its files must not be listed as this task's."""
+    merged = client.shas["merged"]
+    app_db = client.app.state.db
+    app_db.insert("tasks", run_id=RUN, id=3, title="Noop", status="merged", base_sha=merged,
+                  head_sha=merged, merged_sha=merged, branch="autominds/task-3")
+    t3 = client.get(f"/api/runs/{RUN}/stages").json()["tasks"][2]
+    assert t3["base_sha"] == merged and t3["files"] == []
+    task = app_db.one("SELECT * FROM tasks WHERE run_id=? AND id=3", (RUN,))
+    assert gitread.task_base(client.repo, "main", dict(task)) == merged
+    # an older row without a recorded base still falls back to the merge's first parent
+    assert gitread.task_base(client.repo, "main", {"merged_sha": merged}) == client.shas["start"]
+    refs = {r["sha"]: r for r in client.get(url("refs")).json() if r["kind"] == "commit"}
+    assert merged in refs and refs[merged]["label"].startswith("After Task 1")
+
+
 def test_gitread_run_errors_and_caps(client):
     with pytest.raises(gitread.GitReadError):
         gitread.run(client.repo, ["rev-parse", "--verify", "nope"])

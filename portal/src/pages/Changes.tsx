@@ -39,7 +39,9 @@ export default function Changes() {
   const refs = refsQ.data ?? [];
   const start = refs.find((r) => r.kind === "start");
   const target = refs.find((r) => r.kind === "target");
-  const top = refs.filter((r) => r.kind === "branch").sort((a, b) => (b.task_id ?? 0) - (a.task_id ?? 0))[0];
+  // review mode: the stack top is the highest reviewed task; a blocked task's branch holds parked work
+  const branches = refs.filter((r) => r.kind === "branch").sort((a, b) => (b.task_id ?? 0) - (a.task_id ?? 0));
+  const top = branches.find((r) => r.status === "reviewed") ?? branches[0];
   const defBase = (start ?? refs[0])?.name ?? "";
   const defHead = (target && start && target.sha !== start.sha ? target : (top ?? target))?.name ?? "";
   const base = params.get("base") ?? defBase;
@@ -48,7 +50,8 @@ export default function Changes() {
   const ready = base !== "" && head !== "" && base !== head;
 
   const files = useQuery({ queryKey: ["repo-compare", id, base, head], enabled: ready, queryFn: () => getRepoCompare(id, base, head, undefined) });
-  const diff = useQuery({ queryKey: ["repo-compare", id, base, head, path], enabled: ready && path !== "", queryFn: () => getRepoCompare(id, base, head, path) });
+  const binary = path !== "" && (files.data?.files ?? []).some((f) => f.path === path && (f.additions == null || f.deletions == null));
+  const diff = useQuery({ queryKey: ["repo-compare", id, base, head, path], enabled: ready && path !== "" && files.isSuccess && !binary, queryFn: () => getRepoCompare(id, base, head, path) });
 
   useStreamInvalidation(stream.events, [
     { match: (e) => CHANGE_EVENTS.test(e.type), keys: [["repo-refs", id], ["stages", id], ["repo-compare", id], ["artifact", id]] },
@@ -147,8 +150,13 @@ export default function Changes() {
                 {files.data.truncated ? <p className="muted">Showing the first 5 000 changed files.</p> : null}
               </>
             ) : null}
-            {path && diff.isLoading ? <p className="muted">Loading diff…</p> : null}
-            {diff.data?.diff != null ? <DiffView diff={diff.data.diff} truncated={diff.data.diff_truncated} /> : null}
+            {binary ? <p className="muted">Binary file — no text diff.</p> : null}
+            {path && !binary && diff.isLoading ? <p className="muted">Loading diff…</p> : null}
+            {!binary && diff.data?.diff != null ? (
+              /^@@ /m.test(diff.data.diff)
+                ? <DiffView diff={diff.data.diff} truncated={diff.data.diff_truncated} />
+                : <p className="muted">Binary file — no text diff.</p>
+            ) : null}
           </>
         )}
       </section>

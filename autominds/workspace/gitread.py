@@ -104,10 +104,12 @@ def resolve(repo: Path, rev: str) -> str | None:
 
 
 def task_base(repo: Path, target: str | None, task: dict) -> str | None:
-    """Where a task started: before its merge commit, else its recorded base, else off the target."""
-    if task.get("merged_sha") and (sha := _rev(repo, task["merged_sha"] + "^1")):
-        return sha
+    """Where a task started: its recorded base, else (older runs) before its merge commit, else
+    off the target. The recorded base comes first: a task with nothing to merge records the
+    target head as `merged_sha`, whose first parent is an earlier task's commit."""
     if task.get("base_sha") and (sha := _rev(repo, task["base_sha"])):
+        return sha
+    if task.get("merged_sha") and (sha := _rev(repo, task["merged_sha"] + "^1")):
         return sha
     head = task.get("merged_sha") or task.get("head_sha")
     if head and target:

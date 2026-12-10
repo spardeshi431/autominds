@@ -132,6 +132,30 @@ test("compare defaults to Start -> top task branch when target equals start", as
   expect((screen.getByLabelText("To") as HTMLSelectElement).value).toBe("t/2");
 });
 
+test("review mode defaults To the highest reviewed task branch, not a blocked one", async () => {
+  vi.mocked(api.getRepoRefs).mockResolvedValue([
+    refsReview[0], refsReview[1],
+    { ...refsReview[2], status: "reviewed" },
+    { ...refsReview[3], status: "blocked" },
+  ]);
+  renderPage();
+  await waitFor(() => expect(api.getRepoCompare).toHaveBeenCalledWith("r1", START, "t/1", undefined));
+  expect((screen.getByLabelText("To") as HTMLSelectElement).value).toBe("t/1");
+});
+
+test("a binary file in Compare shows a message instead of an empty diff", async () => {
+  renderPage("/runs/r1/changes?path=img.png");
+  expect(await screen.findByText("Binary file — no text diff.")).toBeInTheDocument();
+  expect(api.getRepoCompare).not.toHaveBeenCalledWith("r1", START, "main", "img.png");
+});
+
+test("a diff without hunks shows the binary message", async () => {
+  vi.mocked(api.getRepoCompare).mockImplementation(async (_i, _b, _h, path) =>
+    (path ? { ...compare, path, diff: "diff --git a/x b/x\nBinary files differ\n" } : compare));
+  renderPage("/runs/r1/changes?path=src/app.py");
+  expect(await screen.findByText("Binary file — no text diff.")).toBeInTheDocument();
+});
+
 test("equal From and To shows the notice and does not fetch", async () => {
   renderPage(`/runs/r1/changes?base=main&head=main`);
   expect(await screen.findByText("Pick two different points to compare.")).toBeInTheDocument();

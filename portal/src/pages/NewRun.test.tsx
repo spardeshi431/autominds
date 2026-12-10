@@ -123,6 +123,16 @@ test("Run until sends stop_after", async () => {
   expect(form.get("stop_after")).toBe("review");
 });
 
+test("Merge sends stop_after=merge and disables only Final QA and Deploy", async () => {
+  const form = await submitWith(async () => {
+    await userEvent.selectOptions(screen.getByLabelText("Run until"), "merge");
+    expect(screen.getByLabelText("Push to remote")).toBeEnabled();
+    expect(screen.getByLabelText("Final QA")).toBeDisabled();
+    expect(screen.getByLabelText("Deploy")).toBeDisabled();
+  });
+  expect(form.get("stop_after")).toBe("merge");
+});
+
 test("Run until disables the options it excludes", async () => {
   renderPage();
   const sel = screen.getByLabelText("Run until");

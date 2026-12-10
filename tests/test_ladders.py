@@ -202,3 +202,19 @@ def test_coder_hint_matches_whole_tokens():
     from autominds.ladders import _is_coder
     assert _is_coder("Qwen3-Coder-480B") and _is_coder("codestral-latest")
     assert not _is_coder("decode-70b") and not _is_coder("encoder-large")
+
+
+def test_all_zero_probe_rows_do_not_override_the_heuristics():
+    m = mk(["qwen3-coder-480b", "llama-3.3-70b"])
+    rows = [dict(model_key=k, check_name=chk, score=0.0, latency_ms=10, run_id="r")
+            for k in m.models for chk in ("bugfix", "json_plan", "review_catch", "summarize")]
+    assert auto_ladders(m, rows).roles == auto_ladders(m).roles
+
+
+def test_a_model_with_no_positive_score_means_heuristics():
+    m = mk(["qwen3-coder-480b", "llama-3.3-70b"])
+    a_key, b_key = keys(m, "qwen3-coder-480b")[0], keys(m, "llama-3.3-70b")[0]
+    rows = [dict(model_key=k, check_name=chk, score=s, latency_ms=10, run_id="r")
+            for k, s in ((a_key, 0.0), (b_key, 0.9))
+            for chk in ("bugfix", "json_plan", "review_catch", "summarize")]
+    assert auto_ladders(m, rows).roles == auto_ladders(m).roles

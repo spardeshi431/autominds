@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from autominds.metrics import RunMetrics
 
@@ -255,6 +255,11 @@ class ProviderIn(BaseModel):
     name: str
     base_url: str
     api_key: str | None = None
+
+    @field_validator("api_key")
+    @classmethod
+    def _strip_key(cls, v: str | None) -> str | None:
+        return (v.strip() or None) if v is not None else None
 
 
 class ModelIn(BaseModel):

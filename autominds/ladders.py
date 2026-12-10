@@ -161,7 +161,8 @@ def _assign(models: ModelsConfig, probe_rows: list[dict] | None) -> AutoLadders:
     if not allowed:
         return _finish({}, {r: "no usable models connected." for r in ROLES},
                        ["No usable models: connect at least one open-weight model."])
-    if probe_rows and {r["model_key"] for r in probe_rows} >= set(allowed):
+    scored = {r["model_key"] for r in probe_rows or [] if (r.get("score") or 0) > 0}
+    if scored >= set(allowed):  # an all-zero batch (e.g. a dead key) says nothing: use the heuristics
         return _from_probe(allowed, probe_rows, models)
 
     mid = {k: models.models[k].model_id for k in allowed}

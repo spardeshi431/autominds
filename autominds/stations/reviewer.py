@@ -14,11 +14,12 @@ DIFF_LIMIT = 30_000
 
 
 def pick_reviewer_model(models: ModelsConfig, developer_model_key: str) -> str:
-    ladder = models.ladder("reviewer")
-    dev = models.models.get(developer_model_key)
+    snapshot = models.models  # one snapshot: a live swap may replace the dict mid-call
+    ladder = [k for k in models.ladder("reviewer") if k in snapshot]
+    dev = snapshot.get(developer_model_key)
     dev_family = dev.family if dev else None
     for key in ladder:
-        if dev_family is None or models.models[key].family != dev_family:
+        if dev_family is None or snapshot[key].family != dev_family:
             return key
     for key in ladder:
         if key != developer_model_key:

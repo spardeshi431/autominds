@@ -822,3 +822,22 @@ def test_final_qa_error_still_writes_the_report(orch_env, monkeypatch):
         "SELECT name FROM stations WHERE run_id=? AND task_id IS NULL ORDER BY id", (rid,))]
     assert names[-2:] == ["deploy", "report"]
     assert any("final QA failed" in e["summary"] for e in _events(env, rid, "error"))
+
+
+def test_mid_run_model_swap_logs_no_false_escalation(orch_env):
+    """F11: a portal swap changes the developer ladder head; that is not an escalation."""
+    env = orch_env
+    swapped = []
+    real_run = env.hands.run
+
+    def run(brief, workdir, model_key, *a, **kw):
+        if not swapped:
+            swapped.append(True)
+            env.cfg.models.roles["developer"] = list(reversed(env.ladder))
+        return real_run(brief, workdir, model_key, *a, **kw)
+
+    env.hands.run = run
+    rid, status = env.run(_plan(_task(1)), {(1, 2): MUL})
+    assert status == "done"
+    assert [c["model_key"] for c in env.hands.calls] == [env.ladder[0]] + [env.ladder[-1]] * 2
+    assert not [e for e in _events(env, rid, "escalation") if e["actor"] == "orchestrator"]

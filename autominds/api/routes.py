@@ -32,7 +32,7 @@ from autominds.intake import submit_change_request
 from autominds.ladders import (LADDER_EXPLAINER, ROLE_DESCRIPTIONS, ROLES, AutoLadders,
                                auto_ladders, guess_family)
 from autominds.metrics import compute_metrics
-from autominds.modelset import (commit_overlay, delete_overlay, key_hint, overlay_path,
+from autominds.modelset import (commit_overlay, delete_overlay, key_hint,
                                 provider_env_name, restore_secrets, save_secret, snapshot_secrets,
                                 stage_overlay)
 from autominds.probe.runner import LADDER_LEN
@@ -488,14 +488,19 @@ def _model_set_view(request: Request) -> S.ModelSetView:
     state = request.app.state
     cfg = state.cfg.models
     auto = auto_ladders(cfg, _latest_probe_rows(state.db))
+    source = getattr(state, "model_source", "config")
+    roles = {r: list(v) for r, v in cfg.roles.items()}  # one snapshot for roles and reasons
+    hand = "set by hand" if source == "portal" else "from config/models.yaml"
+    reasons = {r: (auto.reasons.get(r, hand) if roles.get(r) == auto.roles.get(r) else hand)
+               for r in roles}
     return S.ModelSetView(
-        source="portal" if overlay_path(state.cfg.factory.data_dir).is_file() else "config",
+        source=source,
         competition_mode=cfg.competition_mode,
         providers=[S.ProviderView(name=p.name, base_url=p.base_url,
                                   key_set=bool(p.api_key()), key_hint=key_hint(p.api_key_env or ""))
                    for p in cfg.providers.values()],
         models=models(request).models,
-        roles=cfg.roles, reasons=auto.reasons, warnings=auto.warnings,
+        roles=roles, reasons=reasons, warnings=auto.warnings,
         role_descriptions=ROLE_DESCRIPTIONS, explainer=LADDER_EXPLAINER)
 
 
@@ -541,16 +546,22 @@ def _fetch_models(url: str, headers: dict, host: str) -> bytes:
         raise HTTPException(502, f"could not reach {host}") from None
 
 
-@api_router.post("/model-set/discover")
-def model_set_discover(body: S.DiscoverRequest, request: Request):
+def _check_base_url(base_url: str) -> str:
+    """The URL's host (for messages); 422 unless it is an http(s) URL with a host."""
     try:
-        parts = urlsplit(body.base_url.strip())
-        host = parts.netloc or body.base_url
-        _norm_url(body.base_url)
+        parts = urlsplit(base_url.strip())
+        host = parts.netloc or base_url
+        _norm_url(base_url)
     except ValueError:
         raise HTTPException(422, "base URL is not valid") from None
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
         raise HTTPException(422, "base URL must start with http:// or https://")
+    return host
+
+
+@api_router.post("/model-set/discover")
+def model_set_discover(body: S.DiscoverRequest, request: Request):
+    host = _check_base_url(body.base_url)
     key = body.api_key
     if not key and body.provider:
         provider = request.app.state.cfg.models.providers.get(body.provider)
@@ -571,6 +582,10 @@ def model_set_discover(body: S.DiscoverRequest, request: Request):
                               if isinstance(i, dict) and isinstance(i.get("id"), str)})}
 
 
+_MODEL_KEY_RE = re.compile(r"[A-Za-z0-9._-]+")
+_MODEL_SET_LOCK = threading.Lock()  # PUT and DELETE rewrite the overlay, secrets and live set
+
+
 def _candidate(draft: S.ModelSetDraft, current: ModelsConfig, data_dir: Path,
                probe_rows: list[dict]) -> ModelsConfig:
     """Build and validate the new set; raises HTTPException 422 before anything is written."""
@@ -589,11 +604,21 @@ def _candidate(draft: S.ModelSetDraft, current: ModelsConfig, data_dir: Path,
     for p in draft.providers:
         if not p.name.strip() or not p.base_url.strip():
             bad("every provider needs a name and a base URL")
+        _check_base_url(p.base_url)
         if p.api_key and any(ord(c) < 32 or ord(c) == 127 for c in p.api_key):
             bad("API key contains control characters")
-        if not p.api_key and not os.environ.get(provider_env_name(p.name)):
-            bad(f"provider {p.name} needs an API key")
+        if not p.api_key:
+            cur = current.providers.get(p.name)
+            reusable = (cur is not None and cur.api_key_env == provider_env_name(p.name)
+                        and _norm_url(cur.base_url) == _norm_url(p.base_url)
+                        and os.environ.get(provider_env_name(p.name)))
+            if not reusable:
+                bad(f"enter the API key for provider {p.name}: it is new or its base URL changed")
     for m in draft.models:
+        if not _MODEL_KEY_RE.fullmatch(m.key) or m.key == "auto":
+            bad(f"model key {m.key!r} must use only letters, digits, . _ - and not be 'auto'")
+        if not m.model_id.strip():
+            bad(f"model {m.key} needs a model id")
         if m.provider not in names:
             bad(f"model {m.key} names unknown provider {m.provider}")
     providers = {p.name: {"base_url": p.base_url.strip(), "api_key_env": provider_env_name(p.name),
@@ -645,23 +670,25 @@ def model_set_auto_assign(draft: S.ModelSetDraft, request: Request):
 def model_set_put(draft: S.ModelSetDraft, request: Request):
     state = request.app.state
     data_dir = state.cfg.factory.data_dir
-    cand = _candidate(draft, state.cfg.models, data_dir, _latest_probe_rows(state.db))
-    staged, snapshot = None, snapshot_secrets(data_dir)
-    try:
-        staged = stage_overlay(data_dir, cand)
-        for p in draft.providers:
-            if p.api_key:
-                save_secret(data_dir, provider_env_name(p.name), p.api_key)
-        commit_overlay(data_dir, staged)
-    except OSError:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
+    with _MODEL_SET_LOCK:
+        cand = _candidate(draft, state.cfg.models, data_dir, _latest_probe_rows(state.db))
+        staged, snapshot = None, snapshot_secrets(data_dir)
         try:
-            restore_secrets(data_dir, snapshot)
+            staged = stage_overlay(data_dir, cand)
+            for p in draft.providers:
+                if p.api_key:
+                    save_secret(data_dir, provider_env_name(p.name), p.api_key)
+            commit_overlay(data_dir, staged)
         except OSError:
-            pass
-        raise HTTPException(500, "could not save the model set") from None
-    state.cfg.models.replace_with(cand)
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+            try:
+                restore_secrets(data_dir, snapshot)
+            except OSError:
+                pass
+            raise HTTPException(500, "could not save the model set") from None
+        state.cfg.models.replace_with(cand)
+        state.model_source = "portal"
     state.bus.emit("system", EventType.DECISION, "api", "model set updated",
                    providers=len(cand.providers), models=len(cand.models))
     return _model_set_view(request)
@@ -670,11 +697,13 @@ def model_set_put(draft: S.ModelSetDraft, request: Request):
 @api_router.delete("/model-set", response_model=S.ModelSetView)
 def model_set_delete(request: Request):
     state = request.app.state
-    try:
-        base = load_config(config_dir()).models
-    except Exception:  # noqa: BLE001 - any unreadable config leaves everything untouched
-        raise HTTPException(500, "could not read config/models.yaml; model set left unchanged") from None
-    delete_overlay(state.cfg.factory.data_dir)
-    state.cfg.models.replace_with(base)
+    with _MODEL_SET_LOCK:
+        try:
+            base = load_config(config_dir()).models
+        except Exception:  # noqa: BLE001 - any unreadable config leaves everything untouched
+            raise HTTPException(500, "could not read config/models.yaml; model set left unchanged") from None
+        delete_overlay(state.cfg.factory.data_dir)
+        state.cfg.models.replace_with(base)
+        state.model_source = "config"
     state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config")
     return _model_set_view(request)

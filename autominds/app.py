@@ -92,7 +92,29 @@ def recover_and_resume(orch: Orchestrator) -> list[str]:
     return resumed
 
 
-def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None) -> FastAPI:
+def apply_portal_models(cfg: AppConfig, bus: EventBus | None = None) -> bool:
+    """Make the portal-connected model set (data/models.local.yaml) the live one.
+
+    Returns True when the overlay was applied; a missing overlay returns False, and an unreadable one
+    is reported (error event under run id `system` when a bus is given, plus a log line).
+    """
+    load_secrets(cfg.factory.data_dir)
+    try:
+        overlay = load_overlay(cfg.factory.data_dir, cfg.models)
+    except ValueError as exc:
+        msg = f"models.local.yaml ignored, using config/models.yaml: {exc}"
+        log.warning(msg)
+        if bus is not None:
+            bus.emit("system", EventType.ERROR, ACTOR, msg)
+        return False
+    if overlay is None:
+        return False
+    cfg.models.replace_with(overlay)
+    return True
+
+
+def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
+               use_portal_models: bool = True) -> FastAPI:
     if cfg is None:
         load_dotenv()
         cfg = load_config(config_dir())
@@ -101,15 +123,7 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None) ->
     db = DB(cfg.factory.data_dir / "autominds.db")
     db.migrate()
     bus = EventBus(db, cfg.factory.runs_dir)
-    load_secrets(cfg.factory.data_dir)
-    try:
-        overlay = load_overlay(cfg.factory.data_dir, cfg.models)
-    except ValueError as exc:
-        overlay = None
-        bus.emit("system", EventType.ERROR, ACTOR,
-                 f"models.local.yaml ignored, using config/models.yaml: {exc}")
-    if overlay is not None:
-        cfg.models.replace_with(overlay)
+    portal = use_portal_models and apply_portal_models(cfg, bus)
     gateway = Gateway(cfg.models, db, bus)
     orch = Orchestrator(cfg, db, bus, gateway, make_hands(cfg.factory.hands, bus, cfg),
                         gateway_url=f"http://127.0.0.1:{cfg.factory.port}")
@@ -130,6 +144,7 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None) ->
     app.state.cfg, app.state.db, app.state.bus = cfg, db, bus
     app.state.gateway, app.state.orchestrator = gateway, orch
     app.state.lock = lock
+    app.state.model_source = "portal" if portal else "config"
     app.include_router(gateway_router)
     try:
         from autominds.api import api_router

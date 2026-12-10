@@ -284,3 +284,109 @@ def test_put_keeps_context_and_json_mode_of_existing_keys(client):
     assert (saved["new"].context, saved["new"].json_mode) == (32768, True)
     overlay = (client.cfg.factory.data_dir / "models.local.yaml").read_text()
     assert "128000" in overlay
+
+
+# ---- final-review fixes: F2 key reuse, F5 source, F6 reasons, F8 validation, F13 lock
+
+def test_put_without_key_at_changed_url_is_422(client):
+    client.put("/api/model-set", json=draft())
+    d = draft()
+    d["providers"][0].pop("api_key")
+    d["providers"][0]["base_url"] = "https://evil.example/v1"
+    r = client.put("/api/model-set", json=d)
+    assert r.status_code == 422 and "base URL changed" in r.json()["detail"]
+    assert KEY not in r.text
+    assert client.get("/api/model-set").json()["providers"][0]["base_url"] == BASE
+
+
+def test_put_without_key_at_same_url_keeps_key(client):
+    client.put("/api/model-set", json=draft())
+    d = draft()
+    d["providers"][0].pop("api_key")
+    d["providers"][0]["base_url"] = "HTTPS://LLM.Example.test/v1/"
+    assert client.put("/api/model-set", json=d).status_code == 200
+    assert KEY in (client.cfg.factory.data_dir / "secrets.env").read_text()
+
+
+def test_put_without_key_after_delete_is_422(client):
+    client.put("/api/model-set", json=draft())
+    client.delete("/api/model-set")
+    d = draft()
+    d["providers"][0].pop("api_key")
+    r = client.put("/api/model-set", json=d)
+    assert r.status_code == 422 and "enter the API key for provider acme" in r.json()["detail"]
+
+
+def test_source_is_config_when_the_overlay_failed_to_load(tmp_cfg):  # noqa: F811
+    tmp_cfg.factory.data_dir.mkdir(parents=True)
+    (tmp_cfg.factory.data_dir / "models.local.yaml").write_text("models: [broken")
+    with TestClient(create_app(tmp_cfg, recover=False)) as c:
+        assert c.get("/api/model-set").json()["source"] == "config"
+        assert c.put("/api/model-set", json=draft()).json()["source"] == "portal"
+        assert c.delete("/api/model-set").json()["source"] == "config"
+
+
+def test_reasons_say_set_by_hand_when_ladder_differs_from_auto(client):
+    r = client.put("/api/model-set", json=draft(roles={"developer": ["small"]}))
+    view = r.json()
+    auto = auto_ladders(client.app_.state.cfg.models).roles
+    assert view["roles"]["developer"] == ["small"] != auto["developer"]
+    assert view["reasons"]["developer"] == "set by hand"
+    other = next(role for role in ROLES if view["roles"][role] == auto[role])
+    assert view["reasons"][other] not in ("set by hand", "from config/models.yaml")
+
+
+def test_reasons_for_config_source_do_not_claim_auto(client):
+    view = client.get("/api/model-set").json()
+    auto = auto_ladders(client.app_.state.cfg.models).roles
+    for role, ladder in view["roles"].items():
+        if ladder != auto[role]:
+            assert view["reasons"][role] == "from config/models.yaml"
+
+
+def _mut(fn):
+    d = draft()
+    fn(d)
+    return d
+
+
+@pytest.mark.parametrize("make,msg", [
+    (lambda: _mut(lambda d: d["models"][0].update(key="has space")), "model key"),
+    (lambda: _mut(lambda d: d["models"][0].update(key="a/b")), "model key"),
+    (lambda: _mut(lambda d: d["models"][0].update(key="auto")), "model key"),
+    (lambda: _mut(lambda d: d["models"][0].update(model_id="  ")), "model id"),
+    (lambda: _mut(lambda d: d["providers"][0].update(base_url="ftp://x.test/v1")), "http"),
+    (lambda: _mut(lambda d: d["providers"][0].update(base_url="https://")), "http"),
+    (lambda: _mut(lambda d: d["providers"][0].update(base_url="no scheme")), "http"),
+])
+def test_put_validates_keys_ids_and_urls(client, make, msg):
+    r = client.put("/api/model-set", json=make())
+    assert r.status_code == 422 and msg in r.json()["detail"]
+    assert not (client.cfg.factory.data_dir / "models.local.yaml").exists()
+
+
+def test_put_strips_api_key_whitespace_and_rejects_blank(client):
+    d = draft()
+    d["providers"][0]["api_key"] = f"  {KEY}\n"
+    assert client.put("/api/model-set", json=d).status_code == 200
+    assert f"={KEY}\n" in (client.cfg.factory.data_dir / "secrets.env").read_text()
+    assert os.environ["AUTOMINDS_KEY_ACME"] == KEY
+    d["providers"][0]["api_key"] = "   "  # blank is no key: the stored one is reused
+    assert client.put("/api/model-set", json=d).status_code == 200
+    assert os.environ["AUTOMINDS_KEY_ACME"] == KEY
+
+
+def test_put_and_delete_run_under_the_model_set_lock(client, monkeypatch):
+    from autominds.api import routes
+    from autominds.config import ModelsConfig
+    held = []
+    real = ModelsConfig.replace_with
+
+    def spy(self, other):
+        held.append(routes._MODEL_SET_LOCK.locked())
+        return real(self, other)
+
+    monkeypatch.setattr(ModelsConfig, "replace_with", spy)
+    client.put("/api/model-set", json=draft())
+    client.delete("/api/model-set")
+    assert held == [True, True]

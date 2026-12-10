@@ -1118,7 +1118,6 @@ class Orchestrator:
             self._save_progress(ctx, tr)
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, RETRY.format(id=task.id),
                           task_id=task.id)
-        ladder0 = self.cfg.models.ladder("developer")[:1]
         escalated = False
         while tr.attempts < limit:
             self._boundary(ctx)
@@ -1127,6 +1126,7 @@ class Orchestrator:
                 self._block(ctx, st, tr, FREEZE)  # the one wind-down attempt is spent
                 return
             tr.wind_down_attempt = tr.wind_down_attempt or phase == "wind_down"
+            ladder0 = self.cfg.models.ladder("developer")[:1]  # per attempt: a live swap moves the head
             tr.model = self._developer_model(ctx, tr.attempts, retry)
             if ladder0 and tr.model != ladder0[0] and not escalated:
                 escalated = True

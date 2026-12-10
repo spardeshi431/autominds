@@ -96,9 +96,16 @@ class ModelsConfig(BaseModel):
         return model, provider
 
     def ladder(self, role: str) -> list[str]:
-        models = self.models  # one snapshot: a live swap may replace the dicts mid-call
-        keys = self.roles.get(role, [])
-        return [k for k in keys if k in models and self._allowed(models[k])]
+        def read() -> list[str]:
+            models = self.models  # one snapshot: a live swap may replace the dicts mid-call
+            keys = self.roles.get(role, [])
+            return [k for k in keys if k in models and self._allowed(models[k])]
+
+        result = read()
+        if not result and self.roles.get(role):  # maybe a swap tore the read: look again, settled
+            with _SWAP_LOCK:
+                result = read()
+        return result
 
     def replace_with(self, other: ModelsConfig) -> None:
         """Swap providers, models and roles in place so every holder of this object sees them.

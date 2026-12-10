@@ -14,6 +14,7 @@ import yaml
 
 from autominds.app import (
     acquire_instance_lock,
+    apply_portal_models,
     config_dir,
     create_app,
     load_dotenv,
@@ -61,8 +62,8 @@ def _lock_or_exit(cfg: AppConfig):
     return lock
 
 
-def _start_server(cfg: AppConfig, lock):
-    fastapi_app = create_app(cfg, recover=False, lock=lock)
+def _start_server(cfg: AppConfig, lock, use_portal_models: bool = True):
+    fastapi_app = create_app(cfg, recover=False, lock=lock, use_portal_models=use_portal_models)
     server = uvicorn.Server(uvicorn.Config(fastapi_app, host="127.0.0.1", port=cfg.factory.port,
                                            log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
@@ -200,7 +201,7 @@ def bench(problems: str = typer.Option("bench/problems/*", "--problems", help="G
     cfg.status.enabled = False
     cfg.factory.intake_adapters = []
     lock = _lock_or_exit(cfg)
-    fastapi_app, server = _start_server(cfg, lock)
+    fastapi_app, server = _start_server(cfg, lock, use_portal_models=models is None)
     typer.echo(f"{'problem':<24} {'hidden':>8} {'tokens':>10} {'cost':>9} {'minutes':>8}")
     try:
         for d in dirs:
@@ -216,6 +217,7 @@ def models_test(key: str):
     """One tiny chat through the gateway; prints latency and tokens."""
     cfg = _load()
     db, bus = _open_db(cfg)
+    apply_portal_models(cfg, bus)
     gw = Gateway(cfg.models, db, bus)
     try:  # this model only, one attempt: a fallback's answer would hide a down model
         gw.chat("cli-test", "probe", None, {"model": key, "max_tokens": 8,
@@ -241,6 +243,7 @@ def probe(keys: str = typer.Option(None, "--keys", help="Comma-separated model k
 
     cfg = _load()
     db, bus = _open_db(cfg)
+    portal = apply_portal_models(cfg, bus)
     gw = Gateway(cfg.models, db, bus)
     results = run_probe(gw, cfg.models, [k.strip() for k in keys.split(",") if k.strip()] if keys else None,
                         config_dir=config_dir())
@@ -250,6 +253,9 @@ def probe(keys: str = typer.Option(None, "--keys", help="Comma-separated model k
                    f"latency_ms={r['latency_ms']} tokens={r['tokens']}{err}")
     if results:
         typer.echo(f"wrote {config_dir() / 'models.suggested.yaml'} ({results[0]['run_id']})")
+        if portal:
+            typer.echo("portal model set active: apply with Auto-assign, then Save ladders, "
+                       "on the Models page")
         for role, ladder in suggest_ladders(results, cfg.models).items():
             typer.echo(f"  {role}: {', '.join(ladder)}")
 

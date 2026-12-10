@@ -128,3 +128,11 @@ def test_test_mod_items_are_tagged_paths_normalised_and_reason_kept(ctx_factory)
     plain = _run(ctx, Review(verdict="changes_requested", summary="no", items=[
         ReviewItem(severity="must", text="fix the bug")]))
     assert [i.test_mod for i in plain.items] == [False]
+
+
+def test_pick_reviewer_model_tolerates_a_ladder_key_missing_from_the_models(ctx_factory):
+    """A live swap can leave a stale key in the ladder; it must not raise KeyError."""
+    models = ctx_factory().cfg.models.model_copy(deep=True)
+    stale = ["ghost", "glm-4.7"]  # the ladder as a reader saw it just before the swap
+    object.__setattr__(models, "ladder", lambda role: stale)
+    assert pick_reviewer_model(models, "qwen3-coder") == "glm-4.7"

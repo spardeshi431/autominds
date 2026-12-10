@@ -65,7 +65,8 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
     ]);
     onSaved("Saved — the factory is now using these ladders");
   });
-  const blocked = proposal?.origin === "connect";
+  const fromConfig = view.source === "config";
+  const blocked = proposal?.origin === "connect" || fromConfig;
 
   return (
     <section className="card" aria-labelledby="m-ladders">
@@ -108,7 +109,9 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
       <div className="row">
         <button type="button" className="btn btn-secondary" disabled={busy} onClick={preview}>Auto-assign</button>
         <button type="button" className="btn btn-primary" disabled={busy || blocked} onClick={save}>Save ladders</button>
-        {blocked ? <span className="muted">Use “Save &amp; use” in Connect models to save this preview.</span> : null}
+        {fromConfig
+          ? <span className="muted">These ladders come from config/models.yaml: edit that file, or connect models above.</span>
+          : blocked ? <span className="muted">Use “Save &amp; use” in Connect models to save this preview.</span> : null}
       </div>
     </section>
   );

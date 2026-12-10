@@ -1,3 +1,4 @@
+import json
 import os
 
 import httpx
@@ -390,3 +391,30 @@ def test_put_and_delete_run_under_the_model_set_lock(client, monkeypatch):
     client.put("/api/model-set", json=draft())
     client.delete("/api/model-set")
     assert held == [True, True]
+
+
+def test_model_test_sends_json_mode_request_only_when_json_mode_is_on(client, respx_mock):
+    route = respx_mock.post(BASE + "/chat/completions").respond(
+        200, json={"choices": [{"message": {"content": '{"ok": true}'}}],
+                   "usage": {"total_tokens": 7}})
+    d = draft()
+    d["models"][1]["json_mode"] = False
+    assert client.put("/api/model-set", json=d).status_code == 200
+    infos = {m["key"]: m for m in client.get("/api/model-set").json()["models"]}
+    assert infos["big"]["json_mode"] is True and infos["small"]["json_mode"] is False
+    assert infos["big"]["context"] == 32768
+    assert client.post("/api/models/big/test").json()["ok"] is True
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["response_format"] == {"type": "json_object"}
+    assert "JSON" in sent["messages"][0]["content"]
+    assert client.post("/api/models/small/test").json()["ok"] is True
+    sent = json.loads(route.calls.last.request.content)
+    assert "response_format" not in sent
+    assert sent["messages"][0]["content"] == "Reply with: ok"
+
+
+def test_model_test_reports_a_server_that_rejects_json_mode(client, respx_mock):
+    respx_mock.post(BASE + "/chat/completions").respond(400, json={"error": "response_format unsupported"})
+    client.put("/api/model-set", json=draft())
+    r = client.post("/api/models/big/test").json()
+    assert r["ok"] is False and KEY not in json.dumps(r)

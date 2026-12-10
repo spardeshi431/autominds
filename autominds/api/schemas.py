@@ -188,6 +188,7 @@ class ModelInfo(BaseModel):
     price_in_per_m: float
     price_out_per_m: float
     context: int
+    json_mode: bool
     roles: list[str]
 
 

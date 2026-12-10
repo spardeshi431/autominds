@@ -13,8 +13,8 @@ import Models from "./Models";
 
 const models = {
   models: [
-    { key: "qwen", provider: "together", model_id: "Qwen/Qwen3", family: "qwen", open_weight: true, allowed: true, price_in_per_m: 0.5, price_out_per_m: 1.5, roles: ["coder"] },
-    { key: "gpt", provider: "openai", model_id: "gpt-5", family: "gpt", open_weight: false, allowed: false, price_in_per_m: 2, price_out_per_m: 8, roles: ["planner"] },
+    { key: "qwen", provider: "together", model_id: "Qwen/Qwen3", family: "qwen", open_weight: true, allowed: true, price_in_per_m: 0.5, price_out_per_m: 1.5, context: 32768, json_mode: true, roles: ["coder"] },
+    { key: "gpt", provider: "openai", model_id: "gpt-5", family: "gpt", open_weight: false, allowed: false, price_in_per_m: 2, price_out_per_m: 8, context: 32768, json_mode: true, roles: ["planner"] },
   ],
   roles: { coder: ["qwen"], planner: ["gpt"] },
 };

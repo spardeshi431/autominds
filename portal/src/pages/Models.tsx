@@ -162,7 +162,7 @@ export default function Models() {
             void qc.invalidateQueries({ queryKey: ["models"] });
           }} />
           {notice ? <p role="status" className={notice.tone === "ok" ? "form-ok" : "form-warn"}>{notice.text}</p> : null}
-          <ConnectModels key={modelSet.data.source} view={modelSet.data} edits={edits}
+          <ConnectModels key={modelSet.data.source} view={modelSet.data} edits={edits} proposal={proposal}
             setProposal={showProposal} setEdits={setEdits} onModelsChanged={modelsChanged} onSaved={saved} />
           <RoleLadders view={modelSet.data} proposal={proposal} edits={edits}
             setProposal={showProposal} setEdits={setEdits} onSaved={saved} />

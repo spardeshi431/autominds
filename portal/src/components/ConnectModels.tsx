@@ -10,6 +10,8 @@ interface ProviderRow {
   /** Name under which the key is stored; a renamed provider needs its key entered again. */
   stored_as: string;
 }
+/** Ids that are not chat models: listed by Discover but never ticked for the user. */
+export const NON_CHAT = /embed|rerank|whisper|tts|guard|moderation/i;
 /** A model in the draft; `rowId` is a stable client-side React key and never sent. */
 type DraftModel = ModelIn & { rowId: number };
 const blankRow = (): ProviderRow => ({ name: "", base_url: "", api_key: "", key_set: false, key_hint: null, stored_as: "" });
@@ -24,6 +26,8 @@ const message = (e: unknown) => (e instanceof ApiError ? e.detail : (e as Error)
 interface Props {
   view: ModelSetView;
   edits: Record<string, string[]> | null;
+  /** The unsaved auto-assign preview, if any. */
+  proposal: Proposal | null;
   setProposal: (p: Proposal | null) => void;
   setEdits: (e: Record<string, string[]> | null) => void;
   /** Called on every change to the models draft, so a stale preview can be dropped. */
@@ -31,7 +35,7 @@ interface Props {
   onSaved: (message: string) => void;
 }
 
-export function ConnectModels({ view, edits, setProposal, setEdits, onModelsChanged, onSaved }: Props) {
+export function ConnectModels({ view, edits, proposal, setProposal, setEdits, onModelsChanged, onSaved }: Props) {
   const nextId = useRef(1);
   const qc = useQueryClient();
   const portal = view.source === "portal";
@@ -43,7 +47,7 @@ export function ConnectModels({ view, edits, setProposal, setEdits, onModelsChan
     portal
       ? view.models.map((m) => ({
         rowId: nextId.current++, key: m.key, provider: m.provider, model_id: m.model_id, family: m.family, open_weight: m.open_weight,
-        price_in_per_m: m.price_in_per_m, price_out_per_m: m.price_out_per_m,
+        price_in_per_m: m.price_in_per_m, price_out_per_m: m.price_out_per_m, json_mode: m.json_mode,
       }))
       : []);
   const [found, setFound] = useState<Record<number, Found>>({});
@@ -70,7 +74,7 @@ export function ConnectModels({ view, edits, setProposal, setEdits, onModelsChan
       const out = [...ms];
       for (const id of ids) {
         if (out.some((m) => m.provider === provider && m.model_id === id)) continue;
-        out.push({ rowId: nextId.current++, key: uniqueKey(slug(id), out), provider, model_id: id, family: "", open_weight: true });
+        out.push({ rowId: nextId.current++, key: uniqueKey(slug(id), out), provider, model_id: id, family: "", open_weight: true, json_mode: true });
       }
       return out;
     });
@@ -92,7 +96,7 @@ export function ConnectModels({ view, edits, setProposal, setEdits, onModelsChan
         : { base_url: r.base_url, ...(storedKey(r) ? { provider: r.name } : {}) });
       setFound((f) => ({ ...f, [i]: { ids: out.models } }));
       // ids the user unchecked earlier stay out when Discover is run again
-      if (out.models.length <= 8) add(r.name, out.models.filter((id) => !excluded[i]?.has(id)));
+      if (out.models.length <= 8) add(r.name, out.models.filter((id) => !excluded[i]?.has(id) && !NON_CHAT.test(id)));
     } catch (e) {
       setFound((f) => ({ ...f, [i]: { ids: [], error: message(e) } }));
     }
@@ -108,10 +112,13 @@ export function ConnectModels({ view, edits, setProposal, setEdits, onModelsChan
   };
 
   const storedKey = (r: ProviderRow) => r.key_set && r.name === r.stored_as;
+  // the same models as the saved set, nothing previewed or edited: keep its ladders as they are
+  const sameModels = portal && models.length === view.models.length
+    && models.every((m, i) => m.key === view.models[i].key && m.open_weight === view.models[i].open_weight);
   const draft = (withRoles: boolean): ModelSetDraft => ({
     providers: rows.map((r) => ({ name: r.name, base_url: r.base_url, ...(r.api_key ? { api_key: r.api_key } : {}) })),
     models: models.map(({ rowId: _id, ...m }) => ({ ...m, family: m.family || undefined })),
-    ...(withRoles && edits ? { roles: edits } : {}),
+    ...(withRoles && edits ? { roles: edits } : withRoles && sameModels && !proposal ? { roles: view.roles } : {}),
   });
 
   const preview = async () => {
@@ -196,7 +203,7 @@ export function ConnectModels({ view, edits, setProposal, setEdits, onModelsChan
       {models.length > 0 ? (
         <div className="table-scroll">
           <table className="data-table">
-            <thead><tr><th>Key</th><th>Model</th><th>Family</th><th>Open weight</th><th /></tr></thead>
+            <thead><tr><th>Key</th><th>Model</th><th>Family</th><th>Open weight</th><th>JSON mode</th><th /></tr></thead>
             <tbody>
               {models.map((m) => (
                 <tr key={m.rowId}>
@@ -210,6 +217,13 @@ export function ConnectModels({ view, edits, setProposal, setEdits, onModelsChan
                       <input type="checkbox" aria-label={`Open weight ${m.model_id}`} checked={m.open_weight}
                         onChange={(e) => patchModel(m.rowId, { open_weight: e.target.checked })} />
                       {m.open_weight ? "open weight" : <Badge tone="error">refused in competition mode</Badge>}
+                    </label>
+                  </td>
+                  <td>
+                    <label className="check">
+                      <input type="checkbox" aria-label={`JSON mode ${m.model_id}`} checked={m.json_mode ?? true}
+                        onChange={(e) => patchModel(m.rowId, { json_mode: e.target.checked })} />
+                      JSON mode
                     </label>
                   </td>
                   <td><button type="button" className="btn btn-secondary btn-sm" aria-label={`Remove ${m.model_id}`}

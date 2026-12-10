@@ -403,6 +403,7 @@ def models(request: Request):
         models=[S.ModelInfo(key=k, provider=m.provider, model_id=m.model_id, family=m.family,
                             open_weight=m.open_weight, allowed=k in allowed,
                             price_in_per_m=m.price_in_per_m, price_out_per_m=m.price_out_per_m, context=m.context,
+                            json_mode=m.json_mode,
                             roles=[r for r, ladder in cfg.roles.items() if k in ladder])
                 for k, m in cfg.models.items()],
         roles=cfg.roles)
@@ -410,11 +411,16 @@ def models(request: Request):
 
 @api_router.post("/models/{key}/test", response_model=S.ModelTestResult)
 async def model_test(key: str, request: Request):
-    if key not in request.app.state.cfg.models.models:
+    model = request.app.state.cfg.models.models.get(key)
+    if model is None:
         raise HTTPException(404, f"unknown model {key}")
     gateway = request.app.state.gateway
     body = {"model": key, "messages": [{"role": "user", "content": "Reply with: ok"}],
             "max_tokens": 8}
+    if model.json_mode:  # the factory's JSON calls use it: a server that rejects it must fail here
+        body["messages"][0]["content"] = 'Reply with the JSON {"ok": true}'
+        body["response_format"] = {"type": "json_object"}
+        body["max_tokens"] = 16
     t0 = time.monotonic()
     try:
         # this model only, one attempt: a fallback's answer would hide a down model

@@ -203,6 +203,8 @@ export interface ModelInfo {
   allowed: boolean;
   price_in_per_m: number;
   price_out_per_m: number;
+  context: number;
+  json_mode: boolean;
   roles: string[];
 }
 
@@ -304,6 +306,7 @@ export interface ModelIn {
   price_in_per_m?: number;
   price_out_per_m?: number;
   context?: number;
+  json_mode?: boolean;
 }
 
 export interface ModelSetDraft {

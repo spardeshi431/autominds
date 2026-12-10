@@ -15,7 +15,7 @@ import Models from "./Models";
 
 const mi = (key: string, model_id: string, roles: string[]): ModelInfo => ({
   key, provider: "org", model_id, family: "qwen", open_weight: true, allowed: true,
-  price_in_per_m: 0, price_out_per_m: 0, roles,
+  price_in_per_m: 0, price_out_per_m: 0, context: 32768, json_mode: true, roles,
 });
 const ROLE_NAMES = ["scout", "developer", "reviewer"];
 const descriptions = { scout: "reads the repository", developer: "writes the code", reviewer: "reviews each change" };
@@ -234,4 +234,64 @@ test("add-model select lists only absent models and is disabled when the ladder 
   expect(screen.getByLabelText("Add model to developer")).toBeDisabled();
   await userEvent.selectOptions(scout, "glm-4");
   expect(screen.getByRole("button", { name: "Remove glm-4 from scout" })).toBeInTheDocument();
+});
+
+test("unticking JSON mode is sent with the model", async () => {
+  vi.mocked(api.saveModelSet).mockResolvedValue(view());
+  renderPage();
+  const box = await screen.findByLabelText("JSON mode glm-4");
+  expect(box).toBeChecked();
+  await userEvent.click(box);
+  await userEvent.click(screen.getByRole("button", { name: "Save & use" }));
+  const body = vi.mocked(api.saveModelSet).mock.calls[0][0];
+  expect(body.models.find((m) => m.key === "glm-4")?.json_mode).toBe(false);
+  expect(body.models.find((m) => m.key === "qwen3-coder")?.json_mode).toBe(true);
+});
+
+test("JSON mode is prefilled from the saved set", async () => {
+  const v = view();
+  v.models[2] = { ...v.models[2], json_mode: false };
+  vi.mocked(api.getModelSet).mockResolvedValue(v);
+  renderPage();
+  expect(await screen.findByLabelText("JSON mode glm-4")).not.toBeChecked();
+});
+
+test("ladders from the config file cannot be saved here", async () => {
+  vi.mocked(api.getModelSet).mockResolvedValue(view({ source: "config" }));
+  renderPage();
+  expect(await screen.findByRole("button", { name: "Save ladders" })).toBeDisabled();
+  expect(screen.getByText(/These ladders come from config\/models.yaml: edit that file, or connect models above\./)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Auto-assign" })).toBeEnabled();
+});
+
+test("Save & use keeps hand-edited ladders when the model set is unchanged", async () => {
+  vi.mocked(api.saveModelSet).mockResolvedValue(view());
+  renderPage();
+  await userEvent.click(await screen.findByLabelText("JSON mode glm-4"));
+  await userEvent.click(screen.getByRole("button", { name: "Save & use" }));
+  expect(vi.mocked(api.saveModelSet).mock.calls[0][0].roles).toEqual(view().roles);
+});
+
+test("Save & use after a model change lets the server auto-assign", async () => {
+  vi.mocked(api.saveModelSet).mockResolvedValue(view());
+  renderPage();
+  await userEvent.click(await screen.findByRole("button", { name: "Remove glm-4" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save & use" }));
+  expect(vi.mocked(api.saveModelSet).mock.calls[0][0].roles).toBeUndefined();
+});
+
+test("discover never pre-ticks embedding, rerank, speech or guard models", async () => {
+  vi.mocked(api.getModelSet).mockResolvedValue(view({ source: "config", providers: [], models: [], roles: {} }));
+  vi.mocked(api.discoverModels).mockResolvedValue({
+    models: ["qwen3-coder", "bge-m3-embed", "rerank-v2", "whisper-large", "orpheus-tts", "llama-guard-3", "omni-moderation", "glm-4"],
+  });
+  renderPage();
+  await userEvent.type(await screen.findByLabelText("Provider name"), "org");
+  await userEvent.type(screen.getByLabelText("Base URL"), "https://api.org/v1");
+  await userEvent.click(screen.getByRole("button", { name: "Discover models" }));
+  expect(await screen.findByLabelText("Include qwen3-coder")).toBeChecked();
+  expect(screen.getByLabelText("Include glm-4")).toBeChecked();
+  for (const id of ["bge-m3-embed", "rerank-v2", "whisper-large", "orpheus-tts", "llama-guard-3", "omni-moderation"]) {
+    expect(screen.getByLabelText(`Include ${id}`)).not.toBeChecked();
+  }
 });

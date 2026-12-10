@@ -57,6 +57,13 @@ Collect: the endpoints (model provider URLs, status endpoint), the status payloa
 2. `autominds start` inside tmux or screen (watchdog + server + portal at http://localhost:8100).
 3. In the portal: New Run with the fork URL, the problem statement, and the standards docs. Leave **Pipeline** at its defaults (Run until **Everything**, **Push to remote** ticked); see "Run options" below.
 
+### Login with Coditas (optional)
+
+- Default is off, and that is right for a localhost-only, unattended run: leave `POTATO_AUTH` unset. Turn it on only if the portal is shared (for example `--host 0.0.0.0`); setup is in the README, section "Login with Coditas (optional)". Without login, `--host 0.0.0.0` prints a warning because anyone on the network can use the portal and the gateway.
+- Test the sign-in on Friday with the exact `.env` you will use on Saturday. Register a non-production app at <https://potato.coditas.org/register-app> (instant, no approval) with the callback `http://localhost:8100/auth/callback`.
+- If Potato is down mid-run, people already signed in stay signed in and the run is unaffected (the gateway never uses login). Only new sign-ins fail, with a retry page.
+- If Potato misbehaves in any other way, set `POTATO_AUTH=false` (or remove the line) in `.env` and restart through the watchdog. A restart that resumes runs is recorded as an intervention.
+
 ### During the run
 
 - Humans only watch the Observability page (`/runs/<id>/observability`). Transcripts, Repo and Changes are read-only too and safe to open (see "Run options and inspecting a run" below).
@@ -101,6 +108,9 @@ Freeze. Confirm the final push on the remote; do not touch the run afterward.
 | Push is failing | Check the token and remote: `git push --dry-run` in `runs/<run_id>/repo`; confirm `GIT_PUSH_TOKEN` is exported where `autominds start` was launched and the credential helper is set; or switch to an SSH remote. |
 | Run failed or paused | `autominds resume RUN_ID` (exit 4 from `run` means paused). If a server is already up (lock held), use the portal's resume button instead. Resuming is counted as a human intervention. |
 | `autominds start` prints "watchdog: server exited with 3 ... not restarting" and stops | Exit 3 is terminal for the watchdog: another AutoMinds process holds `data/autominds.lock` (or the server could not bind its port). Find it with `pgrep -af autominds`, stop it, then start again. Any other exit code is restarted (up to 20 consecutive times). |
+| `serve` prints "POTATO_AUTH is on but POTATO_CLIENT_ID and POTATO_CLIENT_SECRET must both be set" and exits 3 | Set both in `.env`, or set `POTATO_AUTH=false`. Exit 3 is terminal for the watchdog, so start it again by hand. |
+| Sign-in shows "Couldn't reach Potato to finish signing in" | Potato is unreachable or refused the code. Retry; if it persists set `POTATO_AUTH=false` and restart. Existing sessions are not affected by an outage. |
+| Sign-in shows "This account isn't allowed to use this AutoMinds" | The email is not in `POTATO_ALLOWED_EMAILS`. Add it and restart, or empty the variable to allow any Coditas account. |
 | Exit code 3 / "lock held" | Another AutoMinds process owns `data/autominds.lock`. Use its portal, or stop it first. |
 | Portal shows `{"name": "AutoMinds", "portal": "not built"}` | `cd portal && npm ci && npm run build`, then restart. |
 | `status test` prints HTTP 4xx/5xx or no code | Check `url`, `headers`, `method`, `body_format`, and the printed payload against the organizers' format. |

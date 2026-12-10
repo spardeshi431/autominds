@@ -45,7 +45,7 @@
   <h2><span class="n">9.4</span>One instance, on this machine</h2>
   <ul>
     <li><strong>Single-instance lock.</strong> Only one AutoMinds process may own <code>data/</code> (<code>data/autominds.lock</code>). A second <code>serve</code>, <code>run</code>, <code>resume</code> or <code>bench</code> exits with code 3: &ldquo;another AutoMinds process is using data &mdash; use the portal or POST /api/runs&rdquo;.</li>
-    <li><strong>Localhost by default.</strong> The server listens on <code>127.0.0.1</code>. The portal and the gateway have no login: <code>--host 0.0.0.0</code> shares the portal on the network but also lets anyone there use the gateway and spend the provider keys. Use it only on a network you trust.</li>
+    <li><strong>Localhost by default.</strong> The server listens on <code>127.0.0.1</code>. By default the portal and the gateway have no login: <code>--host 0.0.0.0</code> shares the portal on the network but also lets anyone there use the gateway and spend the provider keys, and the server prints a warning. Use it only on a network you trust, or switch on the optional login in section 9.5.</li>
   </ul>
 </section>
 
@@ -138,4 +138,27 @@
     </tbody>
   </table>
   <div class="callout hood"><span class="ttl">Under the hood</span><p>A change request moves through <code>pending</code> &#8594; <code>applying</code> (tagged with its spec version) &#8594; <code>applied</code>, or ends as <code>deferred</code>, or as <code>failed</code> after 3 failed tries (counted from its error events). If the replan fails, the old spec and plan are kept, <code>spec.json</code> is restored so it still matches <code>plan.json</code>, and the request returns to <code>pending</code> for the next boundary. Requests are applied strictly in order: a failing one holds back later ones. The replan's validation adds a rule: every criterion or contract item the change added or changed must be covered by a task that is not yet done. Waiting after the report is controlled by <code>await_change_requests</code> in <code>config/factory.yaml</code> (default <code>true</code>); a run without an active clock always ends right after the report.</p></div>
+
+  <h2><span class="n">9.5</span>Optional: Login with Coditas</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>By default anyone who can open the portal can use it. If the portal is shared, you can require a Coditas account: people click &ldquo;sign in&rdquo; and prove who they are to <strong>Potato</strong>, Coditas&rsquo;s identity service, the same way &ldquo;Sign in with Google&rdquo; works on other sites. It is off unless you switch it on.</p></div>
+  <p><strong>Set up.</strong> Register a non-production app at <code>https://potato.coditas.org/register-app</code> (instant credentials, no approval) with the callback <code>http://localhost:8100/auth/callback</code>, then add to <code>.env</code> and restart:</p>
+  <table class="compact">
+    <thead><tr><th style="width:34%">Variable</th><th>Meaning and default</th></tr></thead>
+    <tbody>
+      <tr><td><code>POTATO_AUTH</code></td><td>Login is on only for <code>1</code>, <code>true</code>, <code>yes</code> or <code>on</code> (any case). Default: off.</td></tr>
+      <tr><td><code>POTATO_CLIENT_ID</code>, <code>POTATO_CLIENT_SECRET</code></td><td>From the registration. Both are required when login is on.</td></tr>
+      <tr><td><code>POTATO_BASE_URL</code></td><td>Default <code>https://potato.coditas.org</code>.</td></tr>
+      <tr><td><code>POTATO_REDIRECT_URI</code></td><td>Default <code>http://localhost:&lt;port&gt;/auth/callback</code>.</td></tr>
+      <tr><td><code>POTATO_ALLOWED_EMAILS</code></td><td>Comma-separated, case-insensitive. Empty means any Coditas account.</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>What stays open.</strong> The sign-in pages (<code>/auth/*</code>), <code>/api/auth/me</code> (it tells the portal whether login is on) and the portal&rsquo;s static files. Everything else in the API answers &ldquo;login required&rdquo; (401) and portal pages redirect to the sign-in.</li>
+    <li><strong>The gateway.</strong> The coding agent calls it without a login, so while login is on it accepts only callers on the same machine; anyone else gets 403.</li>
+    <li><strong>Who did what.</strong> Answers, change requests, run creation and pause, resume or abort record the signed-in user&rsquo;s email as <code>by</code> in the audit log. With login off the field is absent.</li>
+    <li><strong>If Potato is down.</strong> Nobody is signed out. Network errors, timeouts and 5xx answers keep existing sessions, and Potato is asked again after 60 seconds; only a clear &ldquo;no&rdquo; from Potato ends a session. New sign-ins show a &ldquo;Couldn&rsquo;t reach Potato&rdquo; page with a retry link.</li>
+    <li><strong>Misconfigured.</strong> With login on and the client id or secret missing, the server refuses to start, prints &ldquo;POTATO_AUTH is on but POTATO_CLIENT_ID and POTATO_CLIENT_SECRET must both be set&rdquo; and exits with code 3, which the watchdog does not restart.</li>
+  </ul>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>Sign-in uses OAuth 2.0 with PKCE: the server sends the browser to Potato with a one-time challenge, Potato returns a code, and the server swaps the code plus the matching secret verifier for tokens. The browser only ever holds a random <code>autominds_session</code> cookie (HttpOnly, 30 days); the database stores its hash, and the tokens stay on the server. Each session is re-checked with Potato every 10 minutes, and removing an email from <code>POTATO_ALLOWED_EMAILS</code> ends that user&rsquo;s session on the next request after a restart.</p></div>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>For a localhost-only, unattended run on event day, leave login off: it adds a dependency on Potato for no benefit. If Potato misbehaves, set <code>POTATO_AUTH=false</code> and restart.</p></div>
 </section>

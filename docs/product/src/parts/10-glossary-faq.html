@@ -66,8 +66,10 @@
     <div><dt>Parameters</dt><dd>The learned numbers inside a model; its size is counted in billions of them (B).</dd></div>
     <div><dt>Park</dt><dd>Keeping unfinished work on its task branch, unmerged, when a task is blocked or the final phase starts.</dd></div>
     <div><dt>Phase</dt><dd>The freeze clock's state: normal, wind_down, final or frozen.</dd></div>
+    <div><dt>PKCE</dt><dd>A safeguard for OAuth sign-in: the server proves it is the one that started the login by sending a secret it made up, so a stolen code is useless.</dd></div>
     <div><dt>Planner</dt><dd>The station that splits the spec into 1 to 8 ordered tasks.</dd></div>
     <div><dt>Portal</dt><dd>AutoMinds' web interface at <code>http://localhost:8100</code>.</dd></div>
+    <div><dt>Potato</dt><dd>Coditas&rsquo;s identity service. With Login with Coditas on, people sign in through it instead of AutoMinds keeping passwords.</dd></div>
     <div><dt>Probe</dt><dd>Four small capability checks per model, scored 0 to 1, used to suggest ladders.</dd></div>
     <div><dt>Prompt</dt><dd>The text sent to a model. AutoMinds keeps its prompt templates in <code>prompts/</code>.</dd></div>
     <div><dt>Prompt template</dt><dd>A prompt file in <code>prompts/</code> with blanks that are filled in for each job. Its name is stored with every model call, as <code>prompt_name</code>.</dd></div>
@@ -88,6 +90,7 @@
     <div><dt>Schema</dt><dd>A description of the fields and types a JSON reply must have.</dd></div>
     <div><dt>Scout</dt><dd>The first station: clone, detect commands, run the baseline, map the code, write <code>context.md</code>.</dd></div>
     <div><dt>Server-sent events (SSE)</dt><dd>A web format for a stream of messages from server to browser; used for model streaming and the portal's live updates.</dd></div>
+    <div><dt>Session cookie</dt><dd>A small random value the browser keeps after sign-in, <code>autominds_session</code>, that says &ldquo;this browser is signed in&rdquo;. The server stores only its hash.</dd></div>
     <div><dt>Skill (reference document)</dt><dd>An uploaded standards document handed to the coding agent when its topic matches the task.</dd></div>
     <div><dt>Skipped station</dt><dd>A station that the run options leave out. It is recorded as skipped, never as done or failed, and shown greyed out.</dd></div>
     <div><dt>Spec</dt><dd>The Analyst's output: summary, acceptance criteria, contract, assumptions.</dd></div>
@@ -127,6 +130,9 @@
 
   <div class="item"><h3>Why do we refuse closed models?</h3>
   <p>The event allows only open-weight models. Competition mode makes that a hard rule in code, so a closed model configured by mistake can never be used, even as a fallback: it is left off every ladder and the gateway refuses it.</p></div>
+
+  <div class="item"><h3>Do people have to log in?</h3>
+  <p>Not by default: the portal and API are open to whoever can reach them, and the server listens on <code>127.0.0.1</code>, so only this machine. If you share the portal, set <code>POTATO_AUTH=true</code> and the Potato credentials in <code>.env</code> to require a Coditas account (section 9.5). The model gateway never asks for a login, but accepts only local callers while login is on.</p></div>
 
   <div class="item"><h3>Where is my API key stored?</h3>
   <p>Either in <code>.env</code> (for the providers in <code>config/models.yaml</code>) or, when entered in the portal, in <code>data/secrets.env</code>, readable only by its owner. Both are git-ignored. The portal never shows the key again, only its last four characters. It is never logged, never committed, and never given to the coding agent or to the repository's own commands.</p></div>

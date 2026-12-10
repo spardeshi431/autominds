@@ -171,3 +171,50 @@ def test_gitread_run_errors_and_caps(client):
         gitread.run(client.repo, ["rev-parse", "--verify", "nope"])
     out, trunc = gitread.run(client.repo, ["log", "--format=%H"], max_bytes=10)
     assert trunc and len(out) == 10
+
+
+def test_compare_accepts_every_sha_stages_hands_out(client):
+    s = client.get(f"/api/runs/{RUN}/stages").json()
+    for t in s["tasks"]:
+        r = client.get(url("compare"), params={"base": t["base_sha"], "head": t["head_sha"]})
+        assert r.status_code == 200, r.text
+        assert {f["path"] for f in r.json()["files"]} == {f["path"] for f in t["files"]} != set()
+
+
+@pytest.mark.parametrize("ref", ["@{-1}", "refs/../x", "@", "HEAD^", "main^{commit}", "autominds/*"])
+def test_more_injection_refs(client, ref):
+    assert client.get(url("tree"), params={"ref": ref}).status_code == 422
+
+
+def test_short_sha_rejected(client):
+    assert client.get(url("tree"), params={"ref": client.shas["start"][:7]}).status_code == 422
+
+
+def test_artifacts_attributed_by_station_not_time(client):
+    db = client.app.state.db
+    # overlapping windows: only the payload station decides; a running station has no end
+    db.insert("stations", run_id=RUN, name="spec", status="running", started_at=T.format(7))
+    db.insert("stations", run_id=RUN, name="analyst", status="done", started_at=T.format(7), ended_at=T.format(9))
+    for sec, name, st in ((8, "a.json", "analyst"), (8, "b.json", "spec"), (9, "late.json", "other")):
+        db.insert("events", run_id=RUN, ts=T.format(sec), actor="system", type="artifact.written", summary="w",
+                  payload_json=json.dumps({"name": name, "station": st}))
+    st = {x["name"]: x["artifacts"] for x in client.get(f"/api/runs/{RUN}/stages").json()["stations"]}
+    assert st["analyst"] == ["a.json"] and st["spec"] == ["b.json"]
+    assert "late.json" not in sum(st.values(), [])
+
+
+def test_git_timeout_is_a_504(client, monkeypatch):
+    import sys, time
+    real = gitread.subprocess.Popen
+    monkeypatch.setattr(gitread.subprocess, "Popen", lambda cmd, **kw: real(
+        [sys.executable, "-c", "import time; time.sleep(30)"], **{k: v for k, v in kw.items() if k != "env"}))
+    orig = gitread.run_bytes
+    monkeypatch.setattr(gitread, "run_bytes", lambda repo, args, timeout=10, max_bytes=1_000_000: orig(repo, args, 0.2, max_bytes))
+    t0 = time.time()
+    r = client.get(url("tree"), params={"ref": "main"})
+    assert r.status_code == 504 and time.time() - t0 < 5
+
+
+def test_git_env_is_isolated_from_user_config():
+    assert gitread._ENV["GIT_CONFIG_NOSYSTEM"] == "1" and gitread._ENV["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert gitread.run.__defaults__[0] == 10

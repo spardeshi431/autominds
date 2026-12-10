@@ -864,6 +864,8 @@ class Orchestrator:
         self.bus.emit(ctx.run_id, EventType.STATION_ENTER, ACTOR, f"enter {label}",
                       task_id=task_id, station=name)
         ctx.agent(agent, "working", name, task_id, model_key)
+        outer = ctx.station, ctx.task_id
+        ctx.station, ctx.task_id = name, task_id
         try:
             result = fn()
         except Exception as exc:
@@ -873,6 +875,7 @@ class Orchestrator:
                           task_id=task_id, station=name, status="failed", error=str(exc))
             raise
         finally:
+            ctx.station, ctx.task_id = outer
             ctx.agent(agent, "idle", "", task_id)
         ctx.db.update("stations", {"id": sid}, status="done", ended_at=now_iso(),
                       detail=detail(result) if detail else None)
@@ -1261,7 +1264,7 @@ class Orchestrator:
         self._freeze_check(ctx)
         if tr.base_ref is None:
             tr.base_ref = self._fresh_branch(ctx, tr.branch, self._task_start(ctx, st))
-        self._status(ctx, tr, "developing", base_sha=tr.base_ref)
+        self._status(ctx, tr, "developing", base_sha=ctx.git.resolve(tr.base_ref))
         brief = build_brief(ctx, task, st.spec, st.scout.repo_map, failure=tr.failure,
                             review_items=tr.review_items)
         if tr.retry:  # ruling 6: last failure plus repo context

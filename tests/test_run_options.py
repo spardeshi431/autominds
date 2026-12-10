@@ -1,5 +1,6 @@
 """Per-run pipeline options: stop after spec/plan/review/merge, push/QA/deploy toggles."""
 import json
+import re
 import subprocess
 from datetime import datetime
 from types import SimpleNamespace
@@ -160,6 +161,7 @@ def test_review_mode_stacks_branches_and_leaves_target_untouched(orch_env, monke
     assert "calc/mul.py" in _git("ls-tree", "-r", "--name-only", "autominds/task-2", cwd=work)
     assert t1["base_sha"] == start["sha"] and t2["base_sha"] == t1["head_sha"]
     assert gate_bases == [(1, start["sha"]), (2, t1["head_sha"])]
+    assert all(re.fullmatch(r"[0-9a-f]{40}", t[k]) for t in tasks.values() for k in ("base_sha", "head_sha"))
     _no_pushes(env, rid, pushes)
     assert {c["branch"] for c in env.db.query("SELECT branch FROM commits WHERE run_id=?",
                                               (rid,))} == {"autominds/task-1", "autominds/task-2"}
@@ -205,6 +207,10 @@ def test_merge_mode_skips_qa_and_deploy(orch_env):
     assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
     t = _tasks(env, rid)[1]
     assert t["status"] == "merged" and t["head_sha"] == t["merged_sha"]
+    assert re.fullmatch(r"[0-9a-f]{40}", t["base_sha"])
+    arts = {e["payload"]["name"]: (e["payload"].get("station"), e["task_id"])
+            for e in _events(env, rid, "artifact.written")}
+    assert arts["start.json"] == ("scout", None) and arts["spec.json"][0] == "analyst"
     assert "merge: task-1 task 1" in _git("--git-dir", str(env.remote), "log", "--format=%s",
                                           "main")
     assert _top_stations(env, rid) == [

@@ -21,11 +21,16 @@ DIFF_MAX = 300_000
 BINARY_PROBE = 8192
 LISTING_MAX = 50_000_000  # whole-tree listing used to validate paths
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
-_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"}
+_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
 
 class GitReadError(Exception):
     pass
+
+
+class GitReadTimeout(GitReadError):
+    """git took longer than the timeout; the API answers 504."""
 
 
 def run_bytes(repo: Path, args: list[str], timeout: float = 10, max_bytes: int = 1_000_000) -> tuple[bytes, bool]:
@@ -54,7 +59,7 @@ def run_bytes(repo: Path, args: list[str], timeout: float = 10, max_bytes: int =
             timer.cancel()
             proc.stdout.close()
         if timed_out.is_set():
-            raise GitReadError("git timed out")
+            raise GitReadTimeout("git timed out")
         if not truncated and proc.returncode != 0:
             errf.seek(0)
             err = errf.read(2000).decode("utf-8", "replace").strip()
@@ -85,6 +90,8 @@ class Ref:
 def _rev(repo: Path, rev: str) -> str | None:
     try:
         out, _ = run(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"])
+    except GitReadTimeout:
+        raise
     except GitReadError:
         return None
     sha = out.strip()
@@ -94,6 +101,24 @@ def _rev(repo: Path, rev: str) -> str | None:
 def resolve(repo: Path, rev: str) -> str | None:
     """Resolve a revision taken from the run's own records (never from a request)."""
     return _rev(repo, rev)
+
+
+def task_base(repo: Path, target: str | None, task: dict) -> str | None:
+    """Where a task started: before its merge commit, else its recorded base, else off the target."""
+    if task.get("merged_sha") and (sha := _rev(repo, task["merged_sha"] + "^1")):
+        return sha
+    if task.get("base_sha") and (sha := _rev(repo, task["base_sha"])):
+        return sha
+    head = task.get("merged_sha") or task.get("head_sha")
+    if head and target:
+        try:
+            out, _ = run(repo, ["merge-base", "--end-of-options", "refs/heads/" + target, head])
+        except GitReadTimeout:
+            raise
+        except GitReadError:
+            return None
+        return out.strip() if _SHA.match(out.strip()) else None
+    return None
 
 
 def known_refs(repo: Path, target: str | None, tasks: list[dict], start_sha: str | None) -> list[Ref]:
@@ -112,12 +137,13 @@ def known_refs(repo: Path, target: str | None, tasks: list[dict], start_sha: str
             continue
         refs.append(Ref(name, "branch", sha, f"Task {t['id']} branch", t["id"], t.get("title"), t.get("status")))
     for t in tasks:
-        for field in ("merged_sha", "head_sha"):
-            sha = t.get(field)
-            if sha and _SHA.match(sha) and _rev(repo, sha) and all(r.name != sha for r in refs):
-                kind = "after merge" if field == "merged_sha" else "reviewed tip"
-                refs.append(Ref(sha, "commit", sha, f"After Task {t['id']} ({kind})", t["id"],
-                                t.get("title"), t.get("status")))
+        cands = [("merged_sha", "after merge", t.get("merged_sha")), ("head_sha", "reviewed tip", t.get("head_sha")),
+                 ("base", "start", task_base(repo, target, t))]
+        for field, kind, rev in cands:
+            sha = rev and _rev(repo, rev)
+            if sha and all(r.name != sha for r in refs):
+                label = f"Before Task {t['id']}" if field == "base" else f"After Task {t['id']} ({kind})"
+                refs.append(Ref(sha, "commit", sha, label, t["id"], t.get("title"), t.get("status")))
     return refs
 
 
@@ -142,7 +168,7 @@ class Entry:
 
 def listing(repo: Path, sha: str) -> list[Entry]:
     """All blobs of a commit (`git ls-tree -r -l -z`)."""
-    out, _ = run(repo, ["ls-tree", "-r", "-l", "-z", "--end-of-options", sha], timeout=30, max_bytes=LISTING_MAX)
+    out, _ = run(repo, ["ls-tree", "-r", "-l", "-z", "--end-of-options", sha], timeout=10, max_bytes=LISTING_MAX)
     entries = []
     for rec in out.split("\0"):
         meta, _, path = rec.partition("\t")
@@ -171,11 +197,11 @@ def changes(repo: Path, base: str, head: str) -> tuple[list[Change], bool]:
     """Changed files between two shas: status from --name-status, counts from --numstat."""
     common = ["--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
     out, t1 = run(repo, ["diff", "--name-status", *common, "--end-of-options", base, head],
-                  timeout=30, max_bytes=LISTING_MAX)
+                  timeout=10, max_bytes=LISTING_MAX)
     parts = out.split("\0")
     status = {parts[i + 1]: parts[i][:1] for i in range(0, len(parts) - 1, 2)}
     out, t2 = run(repo, ["diff", "--numstat", *common, "--end-of-options", base, head],
-                  timeout=30, max_bytes=LISTING_MAX)
+                  timeout=10, max_bytes=LISTING_MAX)
     counts = {}
     for rec in out.split("\0"):
         a, _, rest = rec.partition("\t")
@@ -189,4 +215,4 @@ def changes(repo: Path, base: str, head: str) -> tuple[list[Change], bool]:
 def file_diff(repo: Path, base: str, head: str, path: str) -> tuple[str, bool]:
     """Unified diff of one path that the caller has matched against `changes()`."""
     return run(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-                      "--end-of-options", base, head, "--", path], timeout=30, max_bytes=DIFF_MAX)
+                      "--end-of-options", base, head, "--", path], timeout=10, max_bytes=DIFF_MAX)

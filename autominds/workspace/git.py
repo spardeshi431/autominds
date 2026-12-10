@@ -86,6 +86,10 @@ class Git:
         else:
             self.checkout_new(name, "HEAD")
 
+    def resolve(self, ref: str) -> str:
+        """The commit sha a ref (branch name or sha) points at now."""
+        return self._must(f"rev-parse --verify {shlex.quote(ref + '^{commit}')}").strip()
+
     def head_sha(self) -> str:
         return self._must("rev-parse HEAD").strip()
 

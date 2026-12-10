@@ -263,3 +263,57 @@ export interface LlmCallQuery {
   model?: string;
   task?: number;
 }
+
+export interface ProviderView {
+  name: string;
+  base_url: string;
+  key_set: boolean;
+  key_hint: string | null;
+}
+
+export interface ModelSetView {
+  source: "portal" | "config";
+  competition_mode: boolean;
+  providers: ProviderView[];
+  models: ModelInfo[];
+  roles: Record<string, string[]>;
+  reasons: Record<string, string>;
+  warnings: string[];
+  role_descriptions: Record<string, string>;
+  explainer: string;
+}
+
+export interface DiscoverRequest {
+  base_url: string;
+  api_key?: string;
+  provider?: string;
+}
+
+export interface ProviderIn {
+  name: string;
+  base_url: string;
+  api_key?: string;
+}
+
+export interface ModelIn {
+  key: string;
+  provider: string;
+  model_id: string;
+  family?: string;
+  open_weight: boolean;
+  price_in_per_m?: number;
+  price_out_per_m?: number;
+  context?: number;
+}
+
+export interface ModelSetDraft {
+  providers: ProviderIn[];
+  models: ModelIn[];
+  roles?: Record<string, string[]>;
+}
+
+export interface AutoLadders {
+  roles: Record<string, string[]>;
+  reasons: Record<string, string>;
+  warnings: string[];
+}

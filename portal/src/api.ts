@@ -1,6 +1,6 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
-  LlmCallSummary, ModelsResponse, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
+  LlmCallSummary, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
   RunSummary, StatusPost, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
 } from "./types";
 
@@ -85,3 +85,10 @@ export const getProbe = () => http<ProbeResult[]>("/api/probe/latest");
 export const getProbeSuggested = () => http<ProbeSuggested>("/api/probe/suggested");
 export const runProbe = () => http<void>("/api/probe", { method: "POST" });
 export const getBench = () => http<BenchResult[]>("/api/bench");
+export const getModelSet = () => http<ModelSetView>("/api/model-set");
+export const discoverModels = (req: DiscoverRequest) =>
+  http<{ models: string[] }>("/api/model-set/discover", json("POST", req));
+export const autoAssign = (draft: ModelSetDraft) =>
+  http<AutoLadders>("/api/model-set/auto-assign", json("POST", draft));
+export const saveModelSet = (draft: ModelSetDraft) => http<ModelSetView>("/api/model-set", json("PUT", draft));
+export const revertModelSet = () => http<ModelSetView>("/api/model-set", { method: "DELETE" });

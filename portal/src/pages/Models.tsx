@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, getModels, getProbe, getProbeSuggested, runProbe, testModel } from "../api";
+import { ApiError, getModels, getModelSet, getProbe, getProbeSuggested, revertModelSet, runProbe, testModel } from "../api";
 import { Badge } from "../components/Badge";
+import { ConnectModels } from "../components/ConnectModels";
+import { RoleLadders, type Proposal } from "../components/RoleLadders";
 import { dash, money } from "../format";
 import type { ModelInfo, ModelTestResult, ProbeResult } from "../types";
 
@@ -77,6 +79,40 @@ function ProbeGrid({ rows, models }: { rows: ProbeResult[]; models: ModelInfo[] 
   );
 }
 
+function ActiveSetHeader({ source, onReverted }: { source: "portal" | "config"; onReverted: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const revert = async () => {
+    try {
+      await revertModelSet();
+      setConfirm(false);
+      setError(null);
+      onReverted();
+    } catch (e) { setError(e instanceof ApiError ? e.detail : (e as Error).message); }
+  };
+  return (
+    <section className="card" aria-labelledby="m-active">
+      <h2 id="m-active">Active model set</h2>
+      <div className="row">
+        <Badge tone={source === "portal" ? "info" : "neutral"}>{source === "portal" ? "Portal" : "Config file"}</Badge>
+        {source === "portal" && !confirm ? (
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setConfirm(true)}>Use config file instead</button>
+        ) : null}
+      </div>
+      {confirm ? (
+        <div className="form-warn" role="group" aria-label="Confirm switch to config file">
+          <p>This switches the factory back to config/models.yaml now. Stored keys are kept.</p>
+          <div className="row">
+            <button type="button" className="btn btn-primary btn-sm" onClick={revert}>Confirm switch</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setConfirm(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
+      {error ? <p role="alert" className="form-error">{error}</p> : null}
+    </section>
+  );
+}
+
 const PROBE_MESSAGES: Record<number, string> = { 409: "a probe is already running", 501: "probe not available" };
 
 export default function Models() {
@@ -84,6 +120,9 @@ export default function Models() {
   const models = useQuery({ queryKey: ["models"], queryFn: getModels });
   const probe = useQuery({ queryKey: ["probe"], queryFn: getProbe });
   const suggested = useQuery({ queryKey: ["probe-suggested"], queryFn: getProbeSuggested, retry: false });
+  const modelSet = useQuery({ queryKey: ["model-set"], queryFn: getModelSet });
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [edits, setEdits] = useState<Record<string, string[]> | null>(null);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
@@ -98,14 +137,28 @@ export default function Models() {
   };
   const refresh = () => { void qc.invalidateQueries({ queryKey: ["probe"] }); void qc.invalidateQueries({ queryKey: ["probe-suggested"] }); };
 
+  const saved = () => { setProposal(null); setEdits(null); };
   const list = models.data?.models ?? [];
   const providers = [...new Set(list.map((m) => m.provider))].sort();
-  const roles = Object.entries(models.data?.roles ?? {});
   const noSuggestion = suggested.error instanceof ApiError && (suggested.error.status === 404 || suggested.error.status === 501);
 
   return (
     <div className="floor">
       <h1>Models</h1>
+      {modelSet.isError ? <p role="alert" className="form-error">{(modelSet.error as Error).message}</p> : null}
+      {modelSet.data ? (
+        <>
+          <ActiveSetHeader source={modelSet.data.source} onReverted={() => {
+            setProposal(null); setEdits(null);
+            void qc.invalidateQueries({ queryKey: ["model-set"] });
+            void qc.invalidateQueries({ queryKey: ["models"] });
+          }} />
+          <ConnectModels key={modelSet.data.source} view={modelSet.data} edits={edits}
+            setProposal={setProposal} setEdits={setEdits} onSaved={saved} />
+          <RoleLadders view={modelSet.data} proposal={proposal} edits={edits}
+            setProposal={setProposal} setEdits={setEdits} onSaved={saved} />
+        </>
+      ) : null}
       <section className="card" aria-labelledby="m-list">
         <h2 id="m-list">Providers and models</h2>
         {models.isError ? <p role="alert" className="form-error">{(models.error as Error).message}</p> : null}
@@ -120,13 +173,6 @@ export default function Models() {
             </div>
           </div>
         ))}
-      </section>
-      <section className="card" aria-labelledby="m-roles">
-        <h2 id="m-roles">Role ladders</h2>
-        <table className="data-table">
-          <thead><tr><th>Role</th><th>Ladder (first choice first)</th></tr></thead>
-          <tbody>{roles.map(([r, keys]) => <tr key={r}><td>{r}</td><td>{keys.join(" → ")}</td></tr>)}</tbody>
-        </table>
       </section>
       <section className="card" aria-labelledby="m-probe">
         <h2 id="m-probe">Probe</h2>

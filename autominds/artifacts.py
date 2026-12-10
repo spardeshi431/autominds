@@ -26,6 +26,13 @@ class Ambiguity(BaseModel):
     blocking: bool
     default: str
     options: list[str] = Field(default_factory=list)
+    # why no safe default exists; a human is asked only when this is set (and blocking)
+    critical: Literal["contradiction", "destructive", "unclear_goal"] | None = Field(
+        default=None,
+        description="Set only when no safe default exists: 'contradiction' (two explicit "
+                    "requirements conflict), 'destructive' (meeting the problem deletes or breaks "
+                    "existing data or behaviour the problem does not ask to change), "
+                    "'unclear_goal' (the problem reads as two different products). Otherwise null.")
 
 
 class Spec(BaseModel):

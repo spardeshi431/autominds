@@ -25,7 +25,7 @@ from autominds.clock import FreezeClock
 from autominds.config import AppConfig, ClockCfg
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
-from autominds.gateway.core import Gateway
+from autominds.gateway.core import QUOTA_STATUS, Gateway, GatewayError
 from autominds.hands.base import Hands
 from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
@@ -44,6 +44,7 @@ from autominds.stations.reviewer import run_reviewer
 from autominds.stations.scout import ScoutResult, redetect_commands, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
 from autominds.status_reporter import StatusReporter
+from autominds.stops import STOPS
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import Git, GitError
 from autominds.workspace.repomap import RepoMap, build_repo_map
@@ -84,11 +85,15 @@ AUTO_RETRY_WAIT_S = 60
 
 
 class _Stop(Exception):
-    """Raised at a step boundary when the run was paused or aborted."""
+    """Raised at a step boundary, or when a step ends, once the run was paused or aborted."""
 
-    def __init__(self, status: str):
+    def __init__(self, status: str, reason: str | None = None):
         super().__init__(status)
         self.status = status
+        self.reason = reason
+
+
+STOP_STATUS = {"abort": "aborted", "pause": "paused"}
 
 
 class _Freeze(Exception):
@@ -131,6 +136,17 @@ def _local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+def _out_of_quota(exc: BaseException | None) -> bool:
+    """The gateway refused because every model is out of quota (anywhere in the cause chain)."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, GatewayError) and exc.status == QUOTA_STATUS:
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def _first_line(text: str | None) -> str:
     return next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "unknown failure")
 
@@ -144,6 +160,7 @@ class Orchestrator:
         self.llm_factory = llm_factory
         self.now = now
         self.human = HumanBroker(db, bus, cfg.factory.limits.question_timeout_s)
+        self.stops = STOPS  # kills a run's child processes on abort or pause
         self.budget_exhausted: dict[str, bool] = {}
         self._lock = threading.RLock()
         self._threads: dict[str, threading.Thread] = {}
@@ -199,20 +216,29 @@ class Orchestrator:
         return self._launch(run_id, ("failed", "paused"), resuming=True)
 
     def pause(self, run_id: str) -> None:
+        """Stop a running run now: its coding agent and commands are killed, and the step they
+        were in is redone on resume."""
         with self._lock:
             self._run_row(run_id)
             if run_id in self._active and self._flags.get(run_id) != "abort":
-                self._flags[run_id] = "pause"
-                self._wake_up(run_id)
+                self._request_stop(run_id, "pause")
 
     def abort(self, run_id: str) -> None:
+        """End a run for good. A running one stops within seconds: its coding agent and
+        commands are killed instead of being waited for."""
         with self._lock:
             row = self._run_row(run_id)
             if run_id in self._active:
-                self._flags[run_id] = "abort"
-                self._wake_up(run_id)
+                self._request_stop(run_id, "abort")
             elif row["status"] in ("created", "paused", "failed"):
                 self._finish(run_id, "aborted")
+
+    def _request_stop(self, run_id: str, action: str) -> None:
+        """Caller holds the lock. The request is saved first, so a restart honours it."""
+        self._flags[run_id] = action
+        self.db.update("runs", {"id": run_id}, stop_requested=action)
+        self._wake_up(run_id)
+        self.stops.stop(run_id)
 
     def _wake_up(self, run_id: str) -> None:
         event = self._wake.get(run_id)
@@ -232,13 +258,22 @@ class Orchestrator:
         return self._run_row(run_id)["status"]
 
     def recover_stale(self) -> list[str]:
-        """Mark `running` runs with no live thread in this process `failed` (resumable)."""
+        """`running` runs with no live thread in this process: one whose abort or pause was
+        asked before the process died ends `aborted` or `paused`; the others become `failed`
+        (resumable) and are returned, to be resumed."""
         with self._lock:
-            stale = [r["id"] for r in self.db.query("SELECT id FROM runs WHERE status='running'")
+            stale = [r for r in self.db.query("SELECT id, stop_requested FROM runs "
+                                              "WHERE status='running'")
                      if r["id"] not in self._active]
-            for run_id in stale:
-                self._finish(run_id, "failed", STALE)
-        return stale
+            resumable = []
+            for row in stale:
+                asked = STOP_STATUS.get(row["stop_requested"] or "")
+                if asked:
+                    self._finish(row["id"], asked)
+                else:
+                    self._finish(row["id"], "failed", STALE)
+                    resumable.append(row["id"])
+        return resumable
 
     # ---------------------------------------------------------------- lifecycle
 
@@ -259,8 +294,10 @@ class Orchestrator:
                 raise ValueError(f"cannot {verb} run {run_id} in status {status!r}")
             self.check_ladders()
             self._flags.pop(run_id, None)
+            self.stops.clear(run_id)
             self._active.add(run_id)
-            self.db.update("runs", {"id": run_id}, status="running", error=None)
+            self.db.update("runs", {"id": run_id}, status="running", error=None,
+                           stop_requested=None)
             thread = threading.Thread(target=self._run, args=(run_id, resuming),
                                       name=f"autominds-{run_id}", daemon=True)
             self._threads[run_id] = thread
@@ -287,7 +324,7 @@ class Orchestrator:
             self._execute_with_retries(ctx, row, resuming)
             status, error = "done", None
         except _Stop as stop:
-            status, error = stop.status, None
+            status, error = stop.status, stop.reason
         except Exception as exc:  # noqa: BLE001 - any failure ends the run as failed, resumable
             status, error, tb = "failed", f"{type(exc).__name__}: {exc}", traceback.format_exc()
         except BaseException as exc:  # the thread dies: record it as failed, never as done
@@ -318,6 +355,9 @@ class Orchestrator:
             except _Stop:
                 raise
             except Exception as exc:  # retried, then re-raised as the run's failure
+                self._stop_now(ctx)  # a step that died because the run was stopped
+                if _out_of_quota(exc):
+                    self._quota_pause(ctx, "a model call")
                 if tries >= AUTO_RETRIES:
                     raise
                 tries += 1
@@ -334,7 +374,7 @@ class Orchestrator:
             row, resuming = self._run_row(ctx.run_id), True
 
     def _finish(self, run_id: str, status: str, error: str | None = None, tb: str = "") -> None:
-        self.db.update("runs", {"id": run_id}, status=status, error=error)
+        self.db.update("runs", {"id": run_id}, status=status, error=error, stop_requested=None)
         if status == "done":
             self.bus.emit(run_id, EventType.RUN_FINISHED, ACTOR, "run finished")
         elif status == "failed":
@@ -659,6 +699,7 @@ class Orchestrator:
             try:
                 spec = update_spec(ctx, spec, cr["text"])
             except Exception as exc:  # noqa: BLE001 - a bad change request never kills the run
+                self._stop_now(ctx)  # stopped mid-call: the request stays pending, no try used
                 self._cr_failed(ctx, cr["id"], exc)
                 ctx.agent("analyst", "idle")
                 if ctx.db.one("SELECT status FROM change_requests WHERE id=?",
@@ -797,29 +838,61 @@ class Orchestrator:
         self.bus.emit(ctx.run_id, EventType.STATION_ENTER, ACTOR, f"enter {label}",
                       task_id=task_id, station=name)
         ctx.agent(agent, "working", name, task_id, model_key)
+        kills = self.stops.kills(ctx.run_id)
         try:
             result = fn()
         except Exception as exc:
+            stop = self._pending_stop(ctx.run_id)  # killed by an abort or pause, not a failure
+            detail = f"stopped by {stop}" if stop else (str(exc) or type(exc).__name__)
             ctx.db.update("stations", {"id": sid}, status="failed", ended_at=now_iso(),
-                          detail=str(exc) or type(exc).__name__)
+                          detail=detail)
             self.bus.emit(ctx.run_id, EventType.STATION_EXIT, ACTOR, f"exit {label}: failed",
-                          task_id=task_id, station=name, status="failed", error=str(exc))
+                          task_id=task_id, station=name, status="failed", error=detail)
+            if stop:
+                raise _Stop(STOP_STATUS[stop]) from exc
             raise
         finally:
             ctx.agent(agent, "idle", "", task_id)
+        if self.stops.kills(ctx.run_id) != kills and (stop := self._pending_stop(ctx.run_id)):
+            # a stop killed this step's processes mid-way: the result is not trusted, the step
+            # counts as not done and is redone on resume. A step that finished untouched keeps
+            # its result; the next boundary then stops the run.
+            ctx.db.update("stations", {"id": sid}, status="failed", ended_at=now_iso(),
+                          detail=f"stopped by {stop}")
+            self.bus.emit(ctx.run_id, EventType.STATION_EXIT, ACTOR, f"exit {label}: stopped",
+                          task_id=task_id, station=name, status="failed", error=f"stopped by {stop}")
+            raise _Stop(STOP_STATUS[stop])
         ctx.db.update("stations", {"id": sid}, status="done", ended_at=now_iso(),
                       detail=detail(result) if detail else None)
         self.bus.emit(ctx.run_id, EventType.STATION_EXIT, ACTOR, f"exit {label}",
                       task_id=task_id, station=name, status="done")
         return result
 
-    def _boundary(self, ctx: RunContext) -> None:
+    def _pending_stop(self, run_id: str) -> str | None:
+        """Take a pending 'abort' or 'pause' request, or None."""
         with self._lock:
-            flag = self._flags.pop(ctx.run_id, None)
-        if flag == "abort":
-            raise _Stop("aborted")
-        if flag == "pause":
-            raise _Stop("paused")
+            if self._flags.get(run_id) in STOP_STATUS:
+                return self._flags.pop(run_id)
+        return None
+
+    def _stop_now(self, ctx: RunContext) -> None:
+        """Raise _Stop when an abort or pause is pending."""
+        if stop := self._pending_stop(ctx.run_id):
+            raise _Stop(STOP_STATUS[stop])
+
+    def _out_of_developer_quota(self) -> bool:
+        check = getattr(self.gateway, "quota_exhausted", None)  # tests may run without one
+        return bool(check and check("developer"))
+
+    def _quota_pause(self, ctx: RunContext, what: str) -> None:
+        """No model has quota left: pause instead of burning attempts or retries on it."""
+        msg = (f"{what} failed: every model is out of quota (daily limit or credits). Run paused: "
+               "add credits or another model on the Models page, then resume")
+        self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, msg)
+        raise _Stop("paused", msg)
+
+    def _boundary(self, ctx: RunContext) -> None:
+        self._stop_now(ctx)
         self._budget_check(ctx)
         self._clock_tick(ctx)
 
@@ -1141,6 +1214,9 @@ class Orchestrator:
                 self._block(ctx, st, tr, FREEZE)
                 return
             except Exception as exc:  # noqa: BLE001 - any error inside an attempt is a failed attempt
+                self._stop_now(ctx)  # killed by an abort or pause: not a failed attempt
+                if _out_of_quota(exc):
+                    self._quota_pause(ctx, f"task {task.id}")
                 tr.failure = f"{type(exc).__name__}: {exc}"
                 tr.attempts += 1
                 tr.base_ref = None  # the next attempt starts again from the current target
@@ -1160,6 +1236,9 @@ class Orchestrator:
             if outcome == "merged":
                 self._status(ctx, tr, "merged")
                 return
+            if outcome == "failed" and self._out_of_developer_quota():
+                # the coding agent failed because no model would answer: not the code's fault
+                self._quota_pause(ctx, f"task {task.id}")
             if outcome == "review":
                 tr.rounds += 1
             else:

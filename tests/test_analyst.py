@@ -35,7 +35,8 @@ def test_analyst_writes_spec_and_contract(ctx_factory):
 
 
 def test_analyst_blocking_ambiguity_uses_human_default(ctx_factory):
-    amb = [Ambiguity(question="Which DB?", blocking=True, default="sqlite", options=["sqlite", "pg"]),
+    amb = [Ambiguity(question="Which DB?", blocking=True, default="sqlite", options=["sqlite", "pg"],
+                     critical="unclear_goal"),
            Ambiguity(question="Page size?", blocking=False, default="20")]
     ctx = ctx_factory({"analyst": [make_spec(ambiguities=amb)]})
     ctx.human = FakeHuman()
@@ -72,3 +73,34 @@ def test_update_spec_bumps_version_and_writes_v2(ctx_factory):
     assert "/api/todos" in ctx.read_artifact("contract.json")
     prompt = ctx.llm.calls[0]["messages"][0]["content"]
     assert "add delete" in prompt
+
+
+def test_technical_choice_is_never_asked_even_if_marked_blocking(ctx_factory):
+    amb = [Ambiguity(question="RS256 or HS256?", blocking=True, default="RS256",
+                     options=["RS256", "HS256"])]  # blocking, but no critical reason given
+    ctx = ctx_factory({"analyst": [make_spec(ambiguities=amb)]})
+    ctx.human = FakeHuman()
+    spec = run_analyst(ctx, "p", "c")
+    assert ctx.human.calls == [] and "RS256 or HS256? → RS256" in spec.assumptions
+    ev = ctx.db.one("SELECT payload_json FROM events WHERE type='decision'")
+    assert json.loads(ev["payload_json"])["how"] == "default used: not critical"
+
+
+def test_only_max_questions_critical_points_are_asked(ctx_factory):
+    amb = [Ambiguity(question=f"Q{i}?", blocking=True, default="d", critical="contradiction")
+           for i in range(3)]
+    ctx = ctx_factory({"analyst": [make_spec(ambiguities=amb)]})
+    ctx.human = FakeHuman()
+    spec = run_analyst(ctx, "p", "c")
+    assert [c[2] for c in ctx.human.calls] == ["Q0?"]  # default limit: 1 per run
+    assert {"Q1? → d", "Q2? → d"} <= set(spec.assumptions)
+
+
+def test_max_questions_zero_never_asks(ctx_factory):
+    amb = [Ambiguity(question="Which product?", blocking=True, default="api",
+                     critical="unclear_goal")]
+    ctx = ctx_factory({"analyst": [make_spec(ambiguities=amb)]})
+    ctx.cfg.factory.limits.max_questions = 0
+    ctx.human = FakeHuman()
+    assert "Which product? → api" in run_analyst(ctx, "p", "c").assumptions
+    assert ctx.human.calls == []

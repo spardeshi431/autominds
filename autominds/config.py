@@ -121,6 +121,7 @@ class ModelsConfig(BaseModel):
 class Limits(BaseModel):
     max_fix_attempts: int = 3
     max_review_rounds: int = 2
+    max_questions: int = Field(default=1, ge=0)  # human questions per run; 0 = never ask
     question_timeout_s: int = 180
     command_timeout_s: int = 900
     hands_timeout_s: int = 1200

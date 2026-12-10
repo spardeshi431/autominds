@@ -76,7 +76,7 @@ Other commands:
 All in `config/` (override the directory with `AUTOMINDS_CONFIG`).
 
 - `models.yaml`: `competition_mode: true` refuses any model with `open_weight: false`; `providers` (base URL and API-key env var); `models` (id, family, prices per 1M tokens); `roles` (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each a ladder of model keys tried in order, escalating on failure. `autominds probe` writes `models.suggested.yaml`; copy the `roles:` you accept into `models.yaml`. Suggestions are also at `GET /api/probe/suggested`. The Models page can replace this file with a portal-connected set (see "Connect models from the portal" below).
-- `factory.yaml`: port, `hands` (`opencode` or `miniswe`), `push`, command deny-list, `intake_adapters`, `await_change_requests`, `limits` (fix attempts, review rounds, timeouts, plan size, token budget), and `clock`.
+- `factory.yaml`: port, `hands` (`opencode` or `miniswe`), `push`, command deny-list, `intake_adapters`, `await_change_requests`, `limits` (fix attempts, review rounds, human questions, timeouts, plan size, token budget), and `clock`.
   - `clock`: `date`, `checkpoint_at`, `freeze_at`, `tz`, `wind_down_min`, `final_min`. Phases apply only on `clock.date`: normal, then wind_down (freeze minus 30 min: no new tasks), then final (freeze minus 10 min: park in-flight work, final QA, report, push), then frozen. A run started with `--freeze/--checkpoint` uses those times instead, anchored to the run's start (first occurrence of HH:MM at or after it), which is how to rehearse on any day.
   - `intake_adapters`: a list of `{type: poll_url, url: ..., extract: ...}` or `{type: watch_file, path: ...}` that feed change requests into the running run. `extract` is optional (`json:<dotted.key>` or `regex:<pattern>`); at most 3 adapter change requests are taken per run.
   - `await_change_requests` (default `true`): after the report, a run with an active clock (event day, or `--freeze`/`--checkpoint` times) stays `running` in the state "awaiting change requests" until the wind-down, so a late change request is still applied (the final stations rerun). `false` ends the run right after the report.
@@ -113,6 +113,7 @@ On the Models page, **Role ladders** lets you edit each role: move a model up or
 
 ## How autonomy is measured
 
+- **Questions are rare.** The Analyst picks a standard default for every open point (libraries, algorithms, formats, limits) and lists it as an assumption. It asks a human only when no safe default exists: the problem contradicts itself, the change would delete or break existing behaviour the problem does not ask to change, or the goal reads as two different products. At most `limits.max_questions` (default 1) questions per run; 0 never asks. An unanswered question takes its default after `question_timeout_s`.
 - **Human inputs** are counted per run: answering a question the Analyst or Planner asks, a manual pause/resume/abort (portal, API, or CLI `resume`), and a manual (non-watchdog) server restart that resumes runs.
 - **Watchdog restarts** are audit events but are not counted as human input.
 - **Change requests** (portal box, `POST /api/runs/{id}/change-requests`, or an intake adapter) are logged as external input, separate from human input.

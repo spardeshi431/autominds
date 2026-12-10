@@ -395,7 +395,8 @@ def test_blocking_ambiguity_times_out_in_real_run(orch_env):
     env.orch.human.default_timeout_s = 1
     plan = _plan(_task(1))
     spec = _spec(plan).model_copy(update={"ambiguities": [
-        Ambiguity(question="Which DB?", blocking=True, default="sqlite", options=["sqlite", "pg"])]})
+        Ambiguity(question="Which DB?", blocking=True, default="sqlite", options=["sqlite", "pg"],
+                  critical="unclear_goal")]})
     rid = env.create(plan, spec=spec)
     env.hands.script.update({(1, 0): MUL})
     env.orch.start(rid)

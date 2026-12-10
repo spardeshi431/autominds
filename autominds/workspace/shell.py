@@ -13,6 +13,7 @@ from pathlib import Path
 
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
+from autominds.stops import STOPS
 
 TAIL_CHARS = 20_000
 DRAIN_TIMEOUT_S = 10
@@ -111,17 +112,19 @@ class Shell:
         reader = threading.Thread(target=pump, name="autominds-shell-reader", daemon=True)
         reader.start()
         timed_out, code = False, 124
-        try:
-            code = proc.wait(timeout=timeout)  # the command's exit, not EOF on its output pipe
-        except subprocess.TimeoutExpired:
-            timed_out = True
-        finally:
-            try:  # every exit: background children still holding the pipe die with the group
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            proc.wait()
-            reader.join(DRAIN_TIMEOUT_S)
+        # an abort or pause kills the group; repo commands of a stopped run never get going
+        with STOPS.track(run_id, proc, kill_if_stopped=not trusted):
+            try:
+                code = proc.wait(timeout=timeout)  # the command's exit, not EOF on its output pipe
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            finally:
+                try:  # every exit: background children still holding the pipe die with the group
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                proc.wait()
+                reader.join(DRAIN_TIMEOUT_S)
         if not reader.is_alive():
             proc.stdout.close()
         # else: a grandchild in its own session still holds the pipe; keep what was read

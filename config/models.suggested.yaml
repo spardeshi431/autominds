@@ -1,0 +1,20 @@
+# Suggested role ladders from probe-20261210-140623-4b90. Review, then copy into models.yaml.
+roles:
+  developer:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  planner:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  analyst:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  reviewer:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  scout:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  standards:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  qa:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  reporter:
+  - nvidia-nemotron-3-ultra-550b-a55b-free
+  probe:
+  - nvidia-nemotron-3-ultra-550b-a55b-free

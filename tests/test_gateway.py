@@ -397,3 +397,76 @@ def test_unknown_key_with_fallback_disabled_is_an_error(gw, db):
     assert ei.value.status == 400
     assert db.query("SELECT 1 FROM events WHERE type='fallback'") == []
     assert not route.called
+
+
+# ------------------------------------------------------------------ stop and quota
+
+QUOTA_BODY = {"error": {"message": "Rate limit exceeded: free-models-per-day. Add 10 credits",
+                        "code": 429}}
+
+
+@respx.mock
+def test_daily_quota_429_is_not_retried_and_falls_back(gw, db, sleeps):
+    route = respx.post(URL)
+    route.side_effect = [httpx.Response(429, json=QUOTA_BODY), ok("from deepseek")]
+    out = gw.chat("r1", "developer", 1, dict(BODY))
+    assert out["choices"][0]["message"]["content"] == "from deepseek"
+    assert sleeps == [] and route.call_count == 2  # no backoff on a quota that cannot clear
+    assert gw.is_exhausted("qwen3-coder") and not gw.quota_exhausted("developer")
+    # the next call skips the exhausted model without asking upstream
+    route.side_effect = [ok("again")]
+    gw.chat("r1", "developer", 1, dict(BODY))
+    assert json.loads(route.calls[-1].request.content)["model"] == "deepseek/deepseek-v3.2"
+
+
+@respx.mock
+def test_every_model_out_of_quota_answers_402_at_once(gw_client, gw, db, sleeps):
+    route = respx.post(URL).mock(return_value=httpx.Response(429, json=QUOTA_BODY))
+    r = gw_client.post("/g/r1/developer/1/v1/chat/completions", json=BODY)
+    assert r.status_code == 402 and route.call_count == 2 and sleeps == []
+    assert gw.quota_exhausted("developer")
+    r = gw_client.post("/g/r1/developer/1/v1/chat/completions", json=BODY)
+    assert r.status_code == 402 and r.json()["error"]["type"] == "quota_exhausted"
+    assert route.call_count == 2  # refused without another upstream call
+
+
+@respx.mock
+def test_quota_cooldown_ends_and_a_success_clears_it(db, bus):
+    clock = [0.0]
+    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=lambda s: None, now=lambda: clock[0])
+    route = respx.post(URL)
+    route.side_effect = [httpx.Response(429, json=QUOTA_BODY), ok()]
+    gw.chat("r1", "developer", 1, dict(BODY))
+    assert gw.is_exhausted("qwen3-coder")
+    clock[0] = 3601.0
+    assert not gw.is_exhausted("qwen3-coder")
+
+
+def test_stopped_run_gets_403_without_an_upstream_call(gw_client):
+    from autominds.stops import STOPS
+    STOPS.stop("r-stopped")
+    try:
+        with respx.mock(assert_all_called=False) as mock:
+            route = mock.post(URL).mock(return_value=ok())
+            r = gw_client.post("/g/r-stopped/developer/1/v1/chat/completions", json=BODY)
+        assert r.status_code == 403 and r.json()["error"]["type"] == "run_stopped"
+        assert route.call_count == 0
+    finally:
+        STOPS.clear("r-stopped")
+
+
+@respx.mock
+def test_retry_wait_ends_when_the_run_is_stopped(db, bus):
+    import threading
+    import time
+    from autominds.stops import STOPS
+    gw = Gateway(ModelsConfig(**CFG), db, bus)  # the real, stop-aware wait
+    respx.post(URL).mock(return_value=httpx.Response(503, text="busy"))
+    threading.Timer(0.3, STOPS.stop, ("r-wait",)).start()
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(GatewayError) as err:
+            gw.chat("r-wait", "developer", 1, dict(BODY))
+    finally:
+        STOPS.clear("r-wait")
+    assert err.value.status == 403 and time.monotonic() - t0 < 5

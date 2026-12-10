@@ -8,16 +8,21 @@ from datetime import datetime, timedelta
 
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
+from autominds.stops import STOPS, StopSwitch
 
 POLL_S = 1
+
+
+class QuestionCancelled(Exception):
+    """The run was aborted or paused while a question waited for an answer."""
 
 
 class HumanBroker:
     def __init__(self, db: DB, bus: EventBus, default_timeout_s: int,
                  sleep: Callable[[float], None] = time.sleep,
-                 now: Callable[[], float] = time.monotonic):
+                 now: Callable[[], float] = time.monotonic, stops: StopSwitch = STOPS):
         self.db, self.bus, self.default_timeout_s = db, bus, default_timeout_s
-        self._sleep, self._now = sleep, now
+        self._sleep, self._now, self._stops = sleep, now, stops
 
     def ask(self, run_id: str, asked_by: str, question: str, options: list[str], default: str,
             timeout_s: int | None = None) -> str:
@@ -42,6 +47,11 @@ class HumanBroker:
                               question_id=qid, answer=row["answer"])
                 self.bus.set_agent(run_id, asked_by, "working", "resumed after human answer")
                 return row["answer"]
+            if self._stops.stopped(run_id):  # an abort or pause does not wait out the timeout
+                if self.db.update("human_questions", {"id": qid, "status": "open"},
+                                  status="expired", answered_at=now_iso()):
+                    raise QuestionCancelled(f"run {run_id} stopped while question {qid} waited")
+                continue  # answered in the same instant: take that answer
             if self._now() - start >= timeout:
                 # lose the race to a concurrent answer() -> loop again and take that answer
                 if self.db.update("human_questions", {"id": qid, "status": "open"},

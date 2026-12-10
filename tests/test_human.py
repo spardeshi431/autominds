@@ -98,7 +98,8 @@ def test_answer_on_closed_question_raises(db, bus):
 
 
 def test_blocking_ambiguity_times_out_to_default_in_analyst(ctx_factory):
-    amb = [Ambiguity(question="Which DB?", blocking=True, default="sqlite", options=["sqlite", "pg"]),
+    amb = [Ambiguity(question="Which DB?", blocking=True, default="sqlite", options=["sqlite", "pg"],
+                     critical="unclear_goal"),
            Ambiguity(question="Page size?", blocking=False, default="20")]
     ctx = ctx_factory({"analyst": [make_spec(ambiguities=amb)]})
     clock = {"t": 0.0}

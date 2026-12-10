@@ -372,3 +372,13 @@ def test_model_test_never_reports_a_fallback_as_ok(client_seeded):
     client_seeded.app_.state.gateway.chat = chat
     assert client_seeded.post("/api/models/qwen3-coder/test").json()["ok"] is True
     assert seen == {"model": "qwen3-coder", "fallback": False, "retry": False}
+
+
+def test_repeated_stop_click_is_not_counted_again(client_with_fake_orchestrator):
+    c = client_with_fake_orchestrator
+    db = c.app_.state.db
+    db.insert("runs", id="r-2", created_at="2026-12-12T00:00:00+00:00", status="running",
+              human_inputs=1, stop_requested="pause")
+    assert c.post("/api/runs/r-2/pause").status_code == 204
+    assert c.app_.state.orchestrator.paused == []  # already pausing: nothing new asked
+    assert db.one("SELECT human_inputs AS n FROM runs WHERE id='r-2'")["n"] == 1

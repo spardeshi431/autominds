@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import time
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
@@ -15,11 +16,19 @@ from autominds.config import ModelCfg, ModelNotAllowed, ModelsConfig, ProviderCf
 from autominds.db import DB
 from autominds.events import EventBus, EventType
 from autominds.gateway import usage as U
+from autominds.stops import STOPS, StopSwitch
 
 UPSTREAM_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 RETRY_DELAYS = (2, 5, 15, 30)  # backoff on one model before falling back to the next
 MAX_WAIT_PER_MODEL_S = 120  # Retry-After included
 RETRY_STATUSES = frozenset({408, 409, 425, 429})  # plus every 5xx
+# a 429 that names a daily quota or missing credits: retrying in seconds cannot clear it
+QUOTA_429 = re.compile(r"per[-_ ]?day|daily|quota|credits", re.IGNORECASE)
+QUOTA_COOLDOWN_S = 3600  # a model that ran out of quota is skipped this long (while others remain)
+# what the gateway answers when no model has quota left or the run was stopped: statuses an
+# OpenAI-compatible client does not retry (429/409 would make the coding agent loop on them)
+QUOTA_STATUS = 402
+STOPPED_STATUS = 403
 # OpenRouter routing a client could use to reach a model the gateway did not pick
 ROUTING_FIELDS = frozenset({"models", "route", "provider"})
 
@@ -43,12 +52,13 @@ class _AttemptFailed(Exception):
     """`retryable`: transient, try the same model again; otherwise fall back at once."""
 
     def __init__(self, message: str, retryable: bool, status: int | None = None, payload=None,
-                 retry_after: float | None = None):
+                 retry_after: float | None = None, quota: bool = False):
         super().__init__(message)
         self.retryable = retryable
         self.status = status
         self.payload = payload
         self.retry_after = retry_after
+        self.quota = quota
 
 
 def _retry_after(headers) -> float | None:
@@ -73,6 +83,9 @@ def _status_failure(status: int, text: str, headers=None) -> _AttemptFailed:
         payload = json.loads(text)
     except ValueError:
         payload = {"error": {"message": text, "type": "upstream_error"}}
+    if status == 429 and QUOTA_429.search(text):  # out of quota: fall back now, never retry
+        return _AttemptFailed(f"upstream HTTP {status} (quota exhausted): {text[:300]}", False,
+                              status, payload, quota=True)
     return _AttemptFailed(f"upstream HTTP {status}: {text[:300]}",
                           status in RETRY_STATUSES or status >= 500, status, payload,
                           _retry_after(headers))
@@ -107,12 +120,39 @@ def _raw_lines(chunks: Iterator[bytes]) -> Iterator[bytes]:
 
 class Gateway:
     def __init__(self, cfg: ModelsConfig, db: DB, bus: EventBus,
-                 http: httpx.Client | None = None, sleep: Callable[[float], None] = time.sleep):
+                 http: httpx.Client | None = None, sleep: Callable[[float], None] | None = None,
+                 stops: StopSwitch = STOPS, now: Callable[[], float] = time.monotonic):
+        """`sleep` replaces the retry wait (tests); by default the wait ends early when the
+        run is stopped."""
         self.cfg, self.db, self.bus, self.sleep = cfg, db, bus, sleep
+        self.stops, self.now = stops, now
         self.http = http or httpx.Client(timeout=UPSTREAM_TIMEOUT)
+        self._exhausted: dict[str, float] = {}  # model key -> monotonic time its cooldown ends
 
     def allowed_models(self) -> list[str]:
         return [k for k in self.cfg.models if self._is_allowed(k)]
+
+    def is_exhausted(self, key: str) -> bool:
+        """The model answered "quota exhausted" within the last QUOTA_COOLDOWN_S seconds."""
+        until = self._exhausted.get(key)
+        return until is not None and self.now() < until
+
+    def quota_exhausted(self, role: str) -> bool:
+        """Every model on the role's ladder is out of quota: calls for it cannot succeed now."""
+        ladder = self.cfg.ladder(AGENT_ROLE.get(role, role))
+        return bool(ladder) and all(self.is_exhausted(k) for k in ladder)
+
+    def _stopped_error(self, run_id: str) -> GatewayError:
+        msg = f"run {run_id} was stopped (abort or pause); no more model calls for it"
+        return GatewayError(msg, STOPPED_STATUS,
+                            {"error": {"message": msg, "type": "run_stopped"}})
+
+    def _wait(self, run_id: str, seconds: float) -> bool:
+        """The retry backoff. True when the run was stopped meanwhile."""
+        if self.sleep is not None:
+            self.sleep(seconds)
+            return self.stops.stopped(run_id)
+        return self.stops.wait(run_id, seconds)
 
     def _is_allowed(self, key: str) -> bool:
         try:
@@ -238,9 +278,19 @@ class Gateway:
         """Try each model in order: transient failures are retried on the same model (backoff,
         Retry-After, at most MAX_WAIT_PER_MODEL_S of waiting), any other failure falls back to
         the next model at once. Returns (key, model, provider, t0, result)."""
+        if self.stops.stopped(run_id):
+            raise self._stopped_error(run_id)
         order = self._order(agent, body, fallback)
         if not order:
             raise GatewayError(f"no models available for agent {agent!r}")
+        if fallback:  # a model test (no fallback) still asks upstream, to see quota come back
+            live = [k for k in order if not self.is_exhausted(k)]
+            if not live:
+                msg = (f"every model for agent {agent!r} is out of quota ({', '.join(order)}); "
+                       "add credits or another model, then resume")
+                raise GatewayError(msg, QUOTA_STATUS,
+                                   {"error": {"message": msg, "type": "quota_exhausted"}})
+            order = live
         last, final = "no attempt made", None
         delays = RETRY_DELAYS if retry else ()
         for i, key in enumerate(order):
@@ -267,11 +317,19 @@ class Gateway:
             for n in range(len(delays) + 1):
                 t0 = time.monotonic()
                 try:
-                    return key, model, provider, t0, attempt(model, provider, payload)
+                    result = attempt(model, provider, payload)
+                    self._exhausted.pop(key, None)  # it answered: its quota is back
+                    return key, model, provider, t0, result
                 except _AttemptFailed as e:
                     last, final = str(e), e
                     self._record(run_id, agent, task_id, key, model, provider, t0, 0, 0, False,
                                  None, "error", last, stream, body, None)
+                    if e.quota:
+                        self._exhausted[key] = self.now() + QUOTA_COOLDOWN_S
+                        self.bus.emit(run_id, EventType.ERROR, agent,
+                                      f"{key} is out of quota; skipped for "
+                                      f"{QUOTA_COOLDOWN_S // 60} min while another model remains",
+                                      task_id, model_key=key, error=last)
                     if not e.retryable or n >= len(delays):
                         break
                     delay = min(max(delays[n], e.retry_after or 0), MAX_WAIT_PER_MODEL_S - waited)
@@ -279,13 +337,18 @@ class Gateway:
                         break
                     self.bus.emit(run_id, EventType.RETRY, agent, f"{key} retry {n + 1}: {last}",
                                   task_id, model_key=key, attempt=n + 1, delay_s=delay)
-                    self.sleep(delay)
+                    if self._wait(run_id, delay):
+                        raise self._stopped_error(run_id)
                     waited += delay
+            if self.stops.stopped(run_id):
+                raise self._stopped_error(run_id)
             if i + 1 < len(order):
                 self.bus.emit(run_id, EventType.FALLBACK, agent, f"{key} -> {order[i + 1]}", task_id,
                               from_model=key, to_model=order[i + 1], reason=last)
         msg = f"all models failed for agent {agent!r}; last error: {last}"
         self.bus.emit(run_id, EventType.ERROR, agent, msg, task_id)
+        if final is not None and final.quota:  # a status the caller will not retry on
+            raise GatewayError(last, QUOTA_STATUS, final.payload)
         if final is not None and not final.retryable and final.status:
             raise GatewayError(last, final.status, final.payload)  # the upstream's own answer
         raise GatewayError(msg)

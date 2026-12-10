@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from autominds.db import now_iso
 from autominds.events import EventBus, EventType
+from autominds.stops import STOPS
 from autominds.workspace.shell import clean_path
 
 if TYPE_CHECKING:
@@ -105,15 +106,16 @@ def run_streaming(bus: EventBus, run_id: str, task_id: int, argv: list[str], sho
     reader.start()
     timed_out = False
     code = 124
-    try:
-        proc.wait(timeout=timeout_s)
-        code = proc.returncode
-    except subprocess.TimeoutExpired:
-        timed_out = True
-    finally:
-        _kill_group(proc)
-        proc.wait()
-        reader.join(DRAIN_TIMEOUT_S)
+    with STOPS.track(run_id, proc):  # an abort or pause kills the agent at once
+        try:
+            proc.wait(timeout=timeout_s)
+            code = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            _kill_group(proc)
+            proc.wait()
+            reader.join(DRAIN_TIMEOUT_S)
     reader_stuck = reader.is_alive()
     if not reader_stuck:
         proc.stdout.close()

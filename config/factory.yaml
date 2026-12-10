@@ -25,6 +25,9 @@ intake_adapters: []
 limits:
   max_fix_attempts: 3
   max_review_rounds: 2
+  # human questions per run: only critical ones (contradiction, destructive change, unclear goal)
+  # are ever asked; every other open point takes the analyst's default. 0 = never ask
+  max_questions: 1
   question_timeout_s: 180
   command_timeout_s: 900
   hands_timeout_s: 1200

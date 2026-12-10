@@ -382,9 +382,12 @@ CONTROL_FROM = {"pause": ("running",), "resume": ("failed", "paused"),
 @api_router.post("/runs/{run_id}/{action}", status_code=204)
 def control(run_id: str, action: Literal["pause", "resume", "abort"], request: Request):
     db, orch = _db(request), request.app.state.orchestrator
-    status = _run_row(db, run_id)["status"]
+    row = _run_row(db, run_id)
+    status = row["status"]
     if status not in CONTROL_FROM[action]:
         raise HTTPException(409, f"cannot {action} run {run_id} in status {status!r}")
+    if status == "running" and row.get("stop_requested") == action:
+        return Response(status_code=204)  # already stopping: a repeated click is not new input
     try:
         getattr(orch, action)(run_id)
     except ValueError as e:

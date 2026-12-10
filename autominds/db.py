@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS probe_results(
 """
 
 
-ADDED_COLUMNS = [("change_requests", "spec_version", "INT"), ("probe_results", "run_id", "TEXT")]
+ADDED_COLUMNS = [("change_requests", "spec_version", "INT"), ("probe_results", "run_id", "TEXT"),
+                 # 'abort' or 'pause' asked for a running run; kept across a restart
+                 ("runs", "stop_requested", "TEXT")]
 
 
 class DB:

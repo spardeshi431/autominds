@@ -28,15 +28,25 @@ def run_analyst(ctx: RunContext, problem: str, context_md: str) -> Spec:
     ctx.agent(AGENT, "working", "analysing problem")
     prompt = render("analyst", problem=problem, context_md=context_md, schema=_schema_text())
     spec = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}], schema=Spec)
+    limit = ctx.cfg.factory.limits.max_questions
+    asked = 0
     for q in spec.ambiguities:
-        if q.blocking and ctx.human is not None:
+        # a human is asked only for a critical point (no safe default) and at most `limit` times
+        # per run; everything else takes the default, as an autonomous factory should
+        ask = q.blocking and q.critical is not None and ctx.human is not None and asked < limit
+        if ask:
+            asked += 1
             ctx.agent(AGENT, "waiting", "asking human")
             answer = ctx.human.ask(ctx.run_id, AGENT, q.question, q.options, q.default)
+            how = f"asked a human ({q.critical})"
         else:
             answer = q.default
+            how = ("default used: question limit reached" if q.blocking and q.critical
+                   else "default used: not critical")
         spec.assumptions.append(f"{q.question} → {answer}")
         ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT, f"ambiguity resolved: {q.question}",
-                     question=q.question, answer=answer, blocking=q.blocking)
+                     question=q.question, answer=answer, blocking=q.blocking,
+                     critical=q.critical, asked=ask, how=how)
     _write(ctx, spec)
     ctx.agent(AGENT, "idle")
     return spec

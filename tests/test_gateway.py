@@ -386,3 +386,14 @@ def test_stale_model_key_falls_back_to_ladder(gw, db):
     assert (row["model_key"], row["status"]) == ("qwen3-coder", "ok")
     ev = db.one("SELECT summary FROM events WHERE type='fallback'")
     assert ev["summary"] == "model removed-by-swap is no longer configured; using qwen3-coder"
+
+
+@respx.mock
+def test_unknown_key_with_fallback_disabled_is_an_error(gw, db):
+    route = respx.post(URL).mock(return_value=ok())
+    with pytest.raises(GatewayError) as ei:
+        gw.chat("r1", "developer", None, {**BODY, "model": "not-in-config"},
+                fallback=False, retry=False)
+    assert ei.value.status == 400
+    assert db.query("SELECT 1 FROM events WHERE type='fallback'") == []
+    assert not route.called

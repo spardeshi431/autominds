@@ -43,6 +43,7 @@ def test_report_numbers_match_db(ctx_factory, db):
     assert "| baseline | 2 | 0 |" in text and "| final | 5 | 1 |" in text
     assert "m-a" in text and "reviewer" in text
     assert ctx.llm.calls[0]["agent"] == "reporter"
+    assert ctx.llm.calls[0]["prompt_name"] == "reporter"
     assert {r["status"] for r in ctx.db.query("SELECT status FROM agent_state")} == {"idle"}
 
 

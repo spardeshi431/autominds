@@ -57,6 +57,7 @@ def test_reviewer_accepts_cited_test_mod_and_prompt_contents(ctx_factory):
     assert r.verdict == "approve" and len(r.items) == 0
     call = ctx.llm.calls[0]
     prompt = call["messages"][0]["content"]
+    assert call["prompt_name"] == "reviewer"
     assert call["agent"] == "reviewer" and call["task_id"] == 1 and call["model_key"] == "glm-4.7"
     assert "AC-1: adds" in prompt and "AC-2" not in prompt
     assert "C-1 [symbol] divide" in prompt and "check naming" in prompt

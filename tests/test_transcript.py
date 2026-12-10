@@ -44,12 +44,12 @@ def hands_file(client, task, attempt, lines):
     (d / f"task-{task}-{attempt}.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
 
 
-def call(client, sec, agent="scout", task=None, **kw):
+def call(client, sec, agent="scout", task=None, latency_ms=9, **kw):
     req = kw.pop("request", {"messages": [{"role": "user", "content": "hi"}]})
     resp = kw.pop("response", {"choices": [{"message": {"content": "yo"}}]})
     return client.db.insert("llm_calls", run_id=RUN, agent=agent, task_id=task, model_key="m",
                             ts_start=ts(sec), status="ok", prompt_tokens=3, completion_tokens=2,
-                            latency_ms=9, request_json=json.dumps(req),
+                            latency_ms=latency_ms, request_json=json.dumps(req),
                             response_json=json.dumps(resp), **kw)
 
 
@@ -210,3 +210,121 @@ def test_probe_checks_label_their_prompts():
         rec = Rec()
         check.run(rec, "m")
         assert rec.names == [f"probe:{check.name}"]
+
+
+def test_stream_call_records_prompt_name(db, bus):
+    gw = Gateway(ModelsConfig(**CFG), db, bus)
+    sse = "".join(f"data: {c}\n\n" for c in (
+        json.dumps({"choices": [{"delta": {"content": "hi"}}]}), "[DONE]")).encode()
+    with respx.mock:
+        respx.post(URL).mock(return_value=httpx.Response(200, content=sse))
+        list(gw.chat_stream(RUN, "scout", None, {"model": "qwen3-coder", "messages": []},
+                            prompt_name="scout_summary"))
+        list(gw.chat_stream(RUN, "developer", 1, {"model": "qwen3-coder", "messages": []}))
+    assert [r["prompt_name"] for r in db.query("SELECT prompt_name FROM llm_calls ORDER BY id")] == [
+        "scout_summary", "developer_brief"]
+
+
+def test_llm_call_sorts_by_completion_so_a_cursor_never_skips_it(client):
+    client.db.insert("events", run_id=RUN, ts=ts(1), actor="system", type="station.enter",
+                     summary="e1", payload_json="{}")
+    client.db.insert("events", run_id=RUN, ts=ts(10), actor="system", type="station.exit",
+                     summary="e2", payload_json="{}")
+    seen = get(client)
+    cursor = seen[-1]["cursor"]
+    # a call that started before the cursor but completes after it, recorded afterwards
+    call(client, 5, latency_ms=20_000)  # completes at +25s; started at +5s
+    later = get(client, after=cursor)
+    assert [i["kind"] for i in later] == ["llm_call"]
+    assert later[0]["ts"].startswith("2026-12-12T09:00:25") and later[0]["ts_start"].startswith("2026-12-12T09:00:05")
+
+
+def test_paging_all_kinds_has_no_gaps_or_duplicates(client):
+    ms = lambda s: int((T0 + timedelta(seconds=s)).timestamp() * 1000)
+    for s in (1, 4, 7):
+        call(client, s)
+        client.db.insert("tool_commands", run_id=RUN, agent="scout", ts=ts(s + 1), cmd="c")
+        client.db.insert("events", run_id=RUN, ts=ts(s + 1), actor="system", type="decision",
+                         summary="d", payload_json="{}")
+    hands_file(client, 1, 1, [{"type": "text", "timestamp": ms(s + 2), "part": {"text": str(s)}}
+                              for s in (1, 4, 7)])
+    full = get(client)
+    assert len(full) == 12
+    paged, cursor = [], None
+    while True:
+        page = get(client, limit=2, **({"after": cursor} if cursor else {}))
+        if not page:
+            break
+        paged += page
+        cursor = page[-1]["cursor"]
+    assert [i["cursor"] for i in paged] == [i["cursor"] for i in full]
+    assert len({i["cursor"] for i in paged}) == 12
+
+
+def test_hands_lines_inherit_the_previous_timestamp_not_mtime(client):
+    ms = int(T0.timestamp() * 1000)
+    hands_file(client, 1, 1, [{"type": "text", "part": {"text": "lead"}},
+                              {"type": "text", "timestamp": ms + 5000, "part": {"text": "a"}},
+                              {"type": "text", "part": {"text": "b"}}])
+    items = get(client)
+    assert [i["ts"][:19] for i in items] == ["2026-12-12T09:00:05"] * 3
+    assert [i["text"] for i in items] == ["lead", "a", "b"]
+
+
+def test_malformed_hands_lines_are_skipped(client):
+    d = client.runs / RUN / "hands"
+    d.mkdir(parents=True)
+    (d / "task-1-1.jsonl").write_text("\n".join([
+        '{"type":"text","part":"x"}', '{"timestamp": 1e30, "type":"text","part":{"text":"big"}}',
+        "not json", "", "[1,2]", '{"type":"step_finish","part":{"tokens":"many"}}',
+        '{"type":"tool_use","part":{"state":5}}', '{"type":"text","timestamp":1000,"part":{"text":"good"}}',
+        "[" * 100000]) + "\n")
+    items = get(client)
+    assert "good" in [i.get("text") for i in items]
+    assert not any(i.get("text") == "big" for i in items)
+    assert get(client, "/agents")[0]["steps"] == len(items)
+
+
+def test_heavy_json_loaded_only_for_the_page(client):
+    for s in range(5000):
+        client.db.insert("llm_calls", run_id=RUN, agent="scout", ts_start=ts(s), latency_ms=1,
+                         status="ok", request_json="{}", response_json="{}")
+    loaded = []
+    real = client.db.query
+
+    def counting(sql, params=()):
+        rows = real(sql, params)
+        if "request_json" in sql.split("FROM")[0]:
+            loaded.append(len(rows))
+        return rows
+
+    client.db.query = counting
+    page = get(client, limit=50)
+    assert len(page) == 50 and loaded == [50]
+
+
+def test_hands_file_over_line_cap_is_capped(client, monkeypatch):
+    from autominds import transcript
+    monkeypatch.setattr(transcript, "HANDS_MAX_LINES", 10)
+    hands_file(client, 1, 1, [{"type": "text", "timestamp": 1000 + n, "part": {"text": str(n)}}
+                              for n in range(25)])
+    items = get(client)
+    assert len(items) == 10 and items[-1]["truncated"] is True and items[0]["truncated"] is False
+
+
+def test_output_is_bounded(client):
+    big_args = {"id": "t", "function": {"name": "f", "arguments": "z" * 30_000}}
+    call(client, 1, request={"messages": [{"role": "user", "content": "m" * 20_000}] * 12},
+         response={"choices": [{"message": {"content": "r" * 20_000,
+                                            "tool_calls": [big_args] * 60}}]})
+    client.db.insert("events", run_id=RUN, ts=ts(2), actor="system", type="error",
+                     summary="s" * 5000, payload_json="{}")
+    client.db.insert("tool_commands", run_id=RUN, agent="scout", ts=ts(3), cmd="c", cwd="/" * 5000)
+    item, ev, cmd = get(client)
+    assert len(item["tool_calls"]) == 50
+    assert all(len(t["function"]["arguments"]) <= 20_000 for t in item["tool_calls"])
+    total = sum(len(m["content"]) for m in item["messages"]) + len(item["reply"]) + sum(
+        len(t["function"]["arguments"]) for t in item["tool_calls"])
+    assert item["truncated"] and total <= 200_000
+    assert len(ev["summary"]) == 2000 and ev["truncated"]
+    assert len(cmd["cwd"]) == 2000

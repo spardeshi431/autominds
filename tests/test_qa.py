@@ -42,6 +42,7 @@ def test_final_qa_drops_hallucinated_test_names(ctx_factory):
     acc = run_final_qa(ctx, _spec(), CMDS, "main")
     assert [(r.ac, r.covered_by, r.status) for r in acc.rows] == [
         ("AC-1", [], "uncovered"), ("AC-2", ["tests/test_calc.py::test_add_negative"], "covered")]
+    assert ctx.llm.calls[0]["prompt_name"] == "qa"
     prompt = ctx.llm.calls[0]["messages"][0]["content"]
     assert "tests/test_calc.py::test_add_ints" in prompt and "AC-3" not in prompt
 

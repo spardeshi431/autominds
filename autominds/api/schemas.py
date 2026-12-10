@@ -153,6 +153,7 @@ class TranscriptItem(BaseModel):
     id: int
     ts: str
     cursor: str
+    ts_start: str | None = None
     agent: str | None = None
     task_id: int | None = None
     truncated: bool = False

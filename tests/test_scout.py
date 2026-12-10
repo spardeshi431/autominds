@@ -55,6 +55,7 @@ def test_scout_asks_llm_when_no_test_command(ctx_factory, tmp_path):
     res = run_scout(ctx, url)
     assert res.commands.test == "bash test.sh"
     assert [c["kind"] for c in ctx.llm.calls] == ["json", "text"]
+    assert [c["prompt_name"] for c in ctx.llm.calls] == ["scout_commands", "scout_summary"]
     assert res.baseline is not None and res.baseline.failed >= 1
 
 

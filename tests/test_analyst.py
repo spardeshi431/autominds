@@ -30,6 +30,7 @@ def test_analyst_writes_spec_and_contract(ctx_factory):
     assert "/api/todos" in ctx.read_artifact("contract.json")
     assert "AC-1" in ctx.read_artifact("spec.md")
     assert Spec.model_validate_json(ctx.read_artifact("spec.json")) == spec
+    assert ctx.llm.calls[0]["prompt_name"] == "analyst"
     prompt = ctx.llm.calls[0]["messages"][0]["content"]
     assert "Build /api/todos" in prompt and "acceptance" in prompt
 
@@ -70,5 +71,6 @@ def test_update_spec_bumps_version_and_writes_v2(ctx_factory):
     assert json.loads(ctx.read_artifact("spec_v2.json"))["version"] == 2
     assert "AC-2" in ctx.read_artifact("spec.md")
     assert "/api/todos" in ctx.read_artifact("contract.json")
+    assert ctx.llm.calls[0]["prompt_name"] == "analyst_change"
     prompt = ctx.llm.calls[0]["messages"][0]["content"]
     assert "add delete" in prompt

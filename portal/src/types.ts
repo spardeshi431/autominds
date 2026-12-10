@@ -458,3 +458,8 @@ export interface RunStages {
   stations: StageStation[];
   tasks: StageTask[];
 }
+
+export interface AuthMe {
+  enabled: boolean;
+  user: { email: string; name: string | null; picture: string | null } | null;
+}

@@ -1,10 +1,18 @@
+import { useQuery } from "@tanstack/react-query";
 import { NavLink, useMatch } from "react-router-dom";
+
+import { getMe, logout } from "../api";
 
 const link = ({ isActive }: { isActive: boolean }) => `sidebar-link${isActive ? " active" : ""}`;
 
 export function Nav() {
   const run = useMatch("/runs/:id/*");
   const id = run?.params.id;
+  const me = useQuery({ queryKey: ["auth-me"], queryFn: getMe, staleTime: 60_000 });
+  const user = me.data?.enabled ? me.data.user : null;
+  const signOut = async () => {
+    try { await logout(); } finally { window.location.assign("/auth/signed-out"); }
+  };
   return (
     <nav className="sidebar" aria-label="Primary">
       <ul>
@@ -24,6 +32,17 @@ export function Nav() {
             <li><NavLink to={`/runs/${id}/changes`} className={link}>Changes</NavLink></li>
           </ul>
         </>
+      ) : null}
+      {user ? (
+        <div className="nav-user">
+          {user.picture ? (
+            <img className="nav-user-avatar" src={user.picture} alt="" />
+          ) : (
+            <span className="nav-user-avatar" aria-hidden="true">{(user.name || user.email).charAt(0).toUpperCase()}</span>
+          )}
+          <span className="nav-user-name" title={user.email}>{user.name || user.email}</span>
+          <button type="button" className="nav-user-signout" onClick={signOut}>Sign out</button>
+        </div>
       ) : null}
     </nav>
   );

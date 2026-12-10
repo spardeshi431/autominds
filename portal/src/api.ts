@@ -1,7 +1,7 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
   LlmCallSummary, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
-  RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+  AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
 } from "./types";
 
 export class ApiError extends Error {
@@ -25,17 +25,22 @@ function validationLines(items: unknown[]): string {
 
 async function failure(res: Response): Promise<ApiError> {
   let detail = res.statusText;
+  let login: unknown;
   try {
     const body = await res.text();
     try {
       const parsed = JSON.parse(body);
       const d = parsed?.detail;
+      login = parsed?.login;
       detail = typeof d === "string" ? d : Array.isArray(d) ? validationLines(d) : d !== undefined ? JSON.stringify(d) : body || detail;
     } catch {
       detail = body || detail;
     }
   } catch {
     /* keep statusText */
+  }
+  if (res.status === 401 && typeof login === "string" && login) {
+    window.location.assign(`${login}?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
   }
   return new ApiError(res.status, detail);
 }
@@ -67,6 +72,8 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export const getMe = () => http<AuthMe>("/api/auth/me");
+export const logout = () => http<void>("/auth/logout", { method: "POST" });
 export const getRuns = () => http<RunSummary[]>("/api/runs");
 export const getRun = (id: string) => http<RunDetail>(`/api/runs/${enc(id)}`);
 // Multipart: the browser sets Content-Type with the boundary, so it is deliberately not set here.

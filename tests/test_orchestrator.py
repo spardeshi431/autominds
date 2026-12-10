@@ -332,12 +332,12 @@ def test_merge_conflict_counts_as_failed_attempt(orch_env, monkeypatch):
     real_merge = orch_mod.run_merge
     calls = []
 
-    def flaky_merge(ctx, task, target_branch):
+    def flaky_merge(ctx, task, target_branch, *rest):
         calls.append(task.id)
         if len(calls) == 1:
             ctx.git.checkout(target_branch)
             raise GitError("git merge --no-ff autominds/task-1", "CONFLICT (content)")
-        return real_merge(ctx, task, target_branch)
+        return real_merge(ctx, task, target_branch, *rest)
 
     monkeypatch.setattr(orch_mod, "run_merge", flaky_merge)
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL},

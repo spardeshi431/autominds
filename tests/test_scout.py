@@ -119,3 +119,6 @@ def test_scout_baseline_runs_on_the_target_branch(ctx_factory, fake_detect, tmp_
     res = run_scout(ctx, url, target="release")
     assert res.baseline.passed == 3
     assert ctx.git.current_branch() == "release"
+    release = subprocess.run(["git", "rev-parse", "release"], cwd=url, capture_output=True,
+                             text=True, check=True).stdout.strip()
+    assert json.loads(ctx.read_artifact("start.json")) == {"sha": release, "branch": "release"}

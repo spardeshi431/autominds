@@ -130,6 +130,9 @@ def run_scout(ctx: RunContext, repo_url: str | None, target: str | None = None) 
     ctx.git.exclude(SCRATCH_EXCLUDES)
     if target:  # the baseline belongs to the branch the factory will merge into
         ctx.git.ensure_branch(target)
+        # the run's start commit: the base every later comparison starts from
+        ctx.write_artifact("start.json", json.dumps(
+            {"sha": ctx.git.head_sha(), "branch": target}, indent=2))
     greenfield = is_greenfield(ctx.workdir)
     readme, tree = _readme(ctx.workdir), _tree(ctx.workdir)
 

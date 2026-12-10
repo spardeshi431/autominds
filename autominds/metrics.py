@@ -8,9 +8,11 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 
 from autominds.db import DB
+from autominds.runoptions import RunOptions
 
 STATION_PROGRESS = {"scout": 2, "standards": 4, "analyst": 6, "planner": 10}
 IN_FLIGHT = ("developing", "gating", "reviewing")
+DONE = ("merged", "reviewed")  # reviewed: a review-mode run's finished task
 
 
 class RunMetrics(BaseModel):
@@ -45,24 +47,26 @@ def _plan_order(db: DB, run_id: str) -> list[dict]:
                     (run_id,))
 
 
-def _percent(run: dict, tasks: list[dict], merged: int) -> float:
-    """Merged share of the tasks still in the plan (a replan's dropped tasks never count); a
-    finished run is 100% only when all of them merged."""
+def _percent(run: dict, tasks: list[dict], done: int) -> float:
+    """Done (merged, or reviewed in review mode) share of the tasks still in the plan (a
+    replan's dropped tasks never count); a finished run is 100% only when all of them are done,
+    or when its options stopped it before the tasks (after the spec or the plan)."""
     eligible = [t for t in tasks if not (t["status"] == "skipped" and t["blocked_reason"] == DROPPED)]
-    if run["status"] == "done" and merged >= len(eligible):
+    if run["status"] == "done" and (
+            done >= len(eligible) or not RunOptions.from_json(run.get("options_json")).runs_tasks):
         return 100.0
     if not eligible:
         return float(STATION_PROGRESS.get(run["current_station"] or "", 0))
-    return 10 + 85 * merged / len(eligible)
+    return 10 + 85 * done / len(eligible)
 
 
-def _current(tasks: list[dict], merged: int) -> tuple[int, str]:
+def _current(tasks: list[dict], done: int) -> tuple[int, str]:
     if not tasks:
         return 0, ""
     for i, t in enumerate(tasks, 1):
         if t["status"] in IN_FLIGHT:
             return i, t["title"] or ""
-    i = min(merged + 1, len(tasks))
+    i = min(done + 1, len(tasks))
     return i, tasks[i - 1]["title"] or ""
 
 
@@ -83,8 +87,8 @@ def compute_metrics(db: DB, run_id: str, now: Callable[[], datetime] | None = No
     if run is None:
         raise ValueError(f"unknown run {run_id}")
     tasks = _plan_order(db, run_id)
-    merged = sum(1 for t in tasks if t["status"] == "merged")
-    index, title = _current(tasks, merged)
+    done = sum(1 for t in tasks if t["status"] in DONE)
+    index, title = _current(tasks, done)
     latest = db.one("SELECT passed, failed, errors, total FROM test_runs WHERE run_id=? AND "
                     "phase IN ('gate','final') ORDER BY id DESC LIMIT 1", (run_id,))
     base = db.one("SELECT total FROM test_runs WHERE run_id=? AND phase='baseline' "
@@ -113,10 +117,10 @@ def compute_metrics(db: DB, run_id: str, now: Callable[[], datetime] | None = No
     except (TypeError, ValueError):
         elapsed = 0.0
     return RunMetrics(
-        tasks_total=len(tasks), tasks_done=merged,
+        tasks_total=len(tasks), tasks_done=done,
         tasks_blocked=sum(1 for t in tasks if t["status"] == "blocked"),
         current_task_index=index, current_task_title=title,
-        percent_complete=_percent(run, tasks, merged), station=run["current_station"] or "",
+        percent_complete=_percent(run, tasks, done), station=run["current_station"] or "",
         phase=json.loads(phase["payload_json"]).get("to", "normal") if phase else "normal",
         stuck_on=_stuck_on(db, run_id, tasks),
         tests_passing=(latest or {}).get("passed") or 0,

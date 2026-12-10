@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 
 from autominds.prompts import render
+from autominds.runoptions import RunOptions
 from autominds.stations.base import RunContext
 
 AGENT = "reporter"
 SUMMARY_WORDS = 150
 CELL_CHARS = 160
 DECISIONS_SHOWN = 200
+SKIPPED = "_skipped (run option)_"
 
 
 def _cell(value) -> str:
@@ -83,6 +85,8 @@ def _report(ctx: RunContext) -> Path:
                   "ORDER BY id LIMIT ?", (rid, DECISIONS_SHOWN))
     stations = q("SELECT * FROM stations WHERE run_id=? ORDER BY id", (rid,))
     acceptance, deploy = _artifact_json(ctx, "acceptance.json"), _artifact_json(ctx, "deploy.json")
+    options = RunOptions.from_json(run.get("options_json"))
+    skipped = options.skipped_stations()
     statuses: dict[str, int] = {}
     for t in tasks:
         statuses[t["status"]] = statuses.get(t["status"], 0) + 1
@@ -95,12 +99,16 @@ def _report(ctx: RunContext) -> Path:
              "total_cost_usd": round(total["cost"], 6), "deploy": deploy,
              "acceptance": None if acceptance is None else [
                  {"ac": r["ac"], "status": r["status"]} for r in acceptance["rows"]],
-             "change_request_statuses": [c["status"] for c in crs]}
+             "change_request_statuses": [c["status"] for c in crs],
+             "run_options": options.summary(ctx.cfg), "skipped_stations": skipped}
     out = [f"# AutoMinds run report: {rid}", "",
            f"Problem: {_cell(run.get('problem'))}", "",
            f"Target branch: `{run.get('target_branch')}` | Repo: {run.get('repo_url')} | "
            f"Created: {run.get('created_at')}", "",
-           "## Summary", "", _summary(ctx, facts), "", "## Tasks", ""]
+           f"Run options: {options.summary(ctx.cfg)}", ""]
+    if skipped:
+        out += [f"Skipped by run options: {', '.join(skipped)}", ""]
+    out += ["## Summary", "", _summary(ctx, facts), "", "## Tasks", ""]
     out += [f"Total: {len(tasks)} ({', '.join(f'{n} {s}' for s, n in sorted(statuses.items())) or 'none'})", ""]
     out += _table(["ID", "Title", "Kind", "Status", "Attempts", "Review rounds", "Model", "Blocked reason"],
                   [[t["id"], t["title"], t["kind"], t["status"], t["attempts"], t["review_rounds"],
@@ -111,7 +119,7 @@ def _report(ctx: RunContext) -> Path:
                    for t in tests])
     out += ["## Acceptance", ""]
     if acceptance is None:
-        out += ["_not run_", ""]
+        out += [SKIPPED if "final_qa" in skipped else "_not run_", ""]
     else:
         covered = sum(1 for r in acceptance["rows"] if r["status"] == "covered")
         out += [f"Covered: {covered} of {len(acceptance['rows'])}"
@@ -143,7 +151,7 @@ def _report(ctx: RunContext) -> Path:
     out += _table(["Time", "Actor", "Decision"], [[d["ts"], d["actor"], d["summary"]] for d in decisions])
     out += ["## Deploy", ""]
     if deploy is None:
-        out += ["_not run_", ""]
+        out += [SKIPPED if "deploy" in skipped else "_not run_", ""]
     else:
         out += [f"- Method: {deploy['method']}", f"- URL: {deploy.get('url') or 'n/a'}",
                 f"- Healthy: {deploy['healthy']}", f"- Detail: {_cell(deploy.get('detail'))}", ""]

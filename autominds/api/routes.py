@@ -37,6 +37,7 @@ from autominds.modelset import (commit_overlay, delete_overlay, key_hint,
                                 stage_overlay)
 from autominds.probe.runner import LADDER_LEN
 from autominds.orchestrator import STATION_AGENT
+from autominds.runoptions import RunOptions, StopAfter
 
 api_router = APIRouter(prefix="/api")
 
@@ -134,6 +135,10 @@ async def create_run(
     target_branch: Annotated[str, Form()] = "main",
     freeze_at: Annotated[str | None, Form()] = None,
     checkpoint_at: Annotated[str | None, Form()] = None,
+    stop_after: Annotated[StopAfter, Form()] = "full",
+    push: Annotated[bool | None, Form()] = None,
+    deploy: Annotated[bool, Form()] = True,
+    final_qa: Annotated[bool, Form()] = True,
     standards: Annotated[list[UploadFile] | None, File()] = None,
 ):
     repo_url = (repo_url or "").strip() or None
@@ -141,6 +146,7 @@ async def create_run(
         raise HTTPException(422, "problem must not be empty")
     if bool(repo_url) == empty:
         raise HTTPException(422, "give exactly one of repo_url or empty=true")
+    options = RunOptions(stop_after=stop_after, push=push, deploy=deploy, final_qa=final_qa)
     orch = request.app.state.orchestrator
     uploads = [(_safe_name(f.filename), await f.read()) for f in standards or [] if f.filename]
 
@@ -153,7 +159,7 @@ async def create_run(
                 (folder / name).write_bytes(data)
                 docs.append(folder / name)
             run_id = orch.create_run(problem, repo_url, target_branch, docs,
-                                     (freeze_at or None), (checkpoint_at or None))
+                                     (freeze_at or None), (checkpoint_at or None), options=options)
         orch.start(run_id)
         return run_id
 
@@ -174,7 +180,8 @@ def run_detail(run_id: str, request: Request):
         stations=db.query("SELECT * FROM stations WHERE run_id=? ORDER BY id", (run_id,)),
         tasks=db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY id", (run_id,)),
         artifacts=db.query("SELECT name, kind, updated_at FROM artifacts WHERE run_id=? ORDER BY name",
-                           (run_id,)))
+                           (run_id,)),
+        options=RunOptions.from_json(run.get("options_json")))
 
 
 @api_router.get("/runs/{run_id}/events", response_model=list[S.Event])

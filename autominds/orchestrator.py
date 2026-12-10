@@ -3,6 +3,10 @@
 scout -> standards -> analyst -> planner, then per task hands -> gate -> reviewer -> merge with
 fix attempts, one model escalation, blocking, one retry of blocked tasks, and skipping of tasks
 whose dependencies never merged. Runs resume from DB state after a crash or a pause.
+
+Per-run options (`RunOptions`) stop a run after the spec, the plan, the reviews (stacked task
+branches, the target untouched) or the merges, and switch push, final QA and deploy off; the
+stations they leave out are recorded as `skipped`, and the report always runs.
 """
 from __future__ import annotations
 
@@ -31,11 +35,12 @@ from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
 from autominds.intake import IntakeRunner, build_adapters, pending_change_requests
 from autominds.llm import LLM
+from autominds.runoptions import SKIPPABLE, RunOptions
 from autominds.stations.analyst import _write as write_spec
 from autominds.stations.analyst import run_analyst, update_spec
 from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult, run_gate
-from autominds.stations.merge import run_merge
+from autominds.stations.merge import commit_task, run_merge
 from autominds.stations.deployer import run_deploy
 from autominds.stations.planner import _task_row, replan, run_planner
 from autominds.stations.qa import Acceptance, run_final_qa
@@ -81,6 +86,10 @@ CR_POLL_S = 5.0
 AUTO_RETRIES = 3  # a failure outside a task attempt: run the sequence again before failing
 CR_TRIES = 3  # tries to apply one change request before it is marked failed
 AUTO_RETRY_WAIT_S = 60
+# a task's finished states: `reviewed` is review mode's (its work on a stacked branch, unmerged),
+# and a dependency in either state is satisfied
+DONE = ("merged", "reviewed")
+SKIPPED_BY_OPTION = "run option"
 
 
 class _Stop(Exception):
@@ -125,6 +134,7 @@ class _TaskRun:
     base_ref: str | None = None
     model: str | None = None
     wind_down_attempt: bool = False
+    head_sha: str | None = None  # the merge commit, or in review mode the reviewed branch tip
 
 
 def _local_now() -> datetime:
@@ -153,6 +163,7 @@ class Orchestrator:
         self._checkpoint_failed: dict[str, datetime] = {}  # run -> time of the failed push
         self._wake: dict[str, threading.Event] = {}  # interrupts an idle wait on pause/abort
         self._push_seen_failing: dict[str, datetime] = {}  # run -> when a retry was last due
+        self._options: dict[str, RunOptions] = {}  # run -> its options (fixed at creation)
         self.cr_poll_s = CR_POLL_S
         self.auto_retry_wait_s = AUTO_RETRY_WAIT_S
 
@@ -168,9 +179,10 @@ class Orchestrator:
 
     def create_run(self, problem: str, repo_url: str | None, target_branch: str = "main",
                    standards_docs: list[Path] | None = None, freeze_at: str | None = None,
-                   checkpoint_at: str | None = None) -> str:
+                   checkpoint_at: str | None = None, options: RunOptions | None = None) -> str:
         ClockCfg(freeze_at=freeze_at, checkpoint_at=checkpoint_at)  # a bad HH:MM raises ValueError
         self.check_ladders()
+        options = options or RunOptions()
         run_id = f"r-{self.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
         inputs = self._run_dir(run_id) / "inputs"
         inputs.mkdir(parents=True, exist_ok=True)
@@ -187,9 +199,10 @@ class Orchestrator:
                        repo_url=repo_url, target_branch=target_branch, problem=problem,
                        workdir=str(self._run_dir(run_id) / "repo"), freeze_at=freeze_at,
                        checkpoint_at=checkpoint_at, human_inputs=0, external_inputs=0,
-                       push_failing=0)
+                       push_failing=0, options_json=options.model_dump_json())
         self.bus.emit(run_id, EventType.RUN_CREATED, ACTOR, f"run created: {problem[:120]}",
-                      repo_url=repo_url, target_branch=target_branch, standards_docs=copied)
+                      repo_url=repo_url, target_branch=target_branch, standards_docs=copied,
+                      options=options.model_dump())
         return run_id
 
     def start(self, run_id: str) -> threading.Thread:
@@ -250,6 +263,17 @@ class Orchestrator:
         if row is None:
             raise ValueError(f"unknown run {run_id}")
         return row
+
+    def _opts(self, run_id: str) -> RunOptions:
+        options = self._options.get(run_id)
+        if options is None:
+            options = RunOptions.from_json(self._run_row(run_id).get("options_json"))
+            self._options[run_id] = options
+        return options
+
+    def _push_on(self, ctx: RunContext) -> bool:
+        """This run pushes the target (its options over `factory.push`)."""
+        return self._opts(ctx.run_id).effective_push(self.cfg)
 
     def _launch(self, run_id: str, allowed: tuple[str, ...], resuming: bool) -> threading.Thread:
         with self._lock:
@@ -364,6 +388,7 @@ class Orchestrator:
 
     def _execute(self, ctx: RunContext, row: dict, resuming: bool) -> None:
         target = row["target_branch"] or "main"
+        stop_after = self._opts(ctx.run_id).stop_after
         scout = self._station(ctx, "scout", lambda: self._scout(ctx, row["repo_url"], target),
                               load=lambda: self._load_scout(ctx),
                               detail=lambda r: json.dumps({"greenfield": r.greenfield}))
@@ -376,6 +401,9 @@ class Orchestrator:
         spec = self._station(ctx, "analyst", lambda: self._analyse(ctx, row["problem"], context_md),
                              load=lambda: Spec.model_validate_json(ctx.read_artifact("spec.json")))
         self._finish_applying(ctx, spec_version=1)  # the analyst station is recorded done
+        if stop_after == "spec":
+            self._stop_early(ctx)
+            return
         planned: dict[str, Spec] = {}
 
         def plan_fn() -> Plan:
@@ -387,6 +415,9 @@ class Orchestrator:
         if "spec" in planned:  # the planner ran here, on a spec holding these requests
             self._finish_applying(ctx, above=1)
         spec = planned.get("spec", spec)
+        if stop_after == "plan":
+            self._stop_early(ctx)
+            return
         st = _RunState(target=target, scout=scout, standards=standards, spec=spec, plan=plan,
                        context_md=context_md, before=self._before(ctx, target, scout.baseline))
         self._task_loop(ctx, st)
@@ -410,10 +441,13 @@ class Orchestrator:
     def _final_stations(self, ctx: RunContext, st: _RunState) -> bool:
         """Final QA (+ coverage), deploy and report. True when a pending change request sent the
         run back to the task loop before one of them. An error in final QA or deploy is recorded
-        and never skips the report."""
+        and never skips the report. Final QA and deploy run only when the run options keep them."""
         target = st.target
+        options = self._opts(ctx.run_id)
         try:
-            if self._phase(ctx) != "frozen":  # frozen: no final QA and no deploy, only the report
+            self._skip_stations(ctx, upto="final_qa")
+            # frozen: no final QA and no deploy, only the report
+            if self._phase(ctx) != "frozen" and options.runs_final_qa:
                 self._late_change_check(ctx)
                 try:
                     acceptance = self._station(
@@ -426,7 +460,8 @@ class Orchestrator:
                     raise
                 except Exception as exc:  # noqa: BLE001 - the report must still be written
                     self._final_error(ctx, "final QA", exc)
-            if self._phase(ctx) != "frozen":
+            self._skip_stations(ctx, upto="deploy")
+            if self._phase(ctx) != "frozen" and options.runs_deploy:
                 self._late_change_check(ctx)
                 try:
                     self._station(ctx, "deploy",
@@ -440,6 +475,29 @@ class Orchestrator:
         except _LateChange:
             return True
         return False
+
+    def _stop_early(self, ctx: RunContext) -> None:
+        """A run that stops after the spec or the plan: the later stations are recorded skipped,
+        a change request still pending is deferred, and the report is written. Nothing is
+        merged or pushed."""
+        self._skip_stations(ctx)
+        self._defer_change_requests(
+            ctx, f"the run stops after the {self._opts(ctx.run_id).stop_after}")
+        self._station(ctx, "report", lambda: run_report(ctx))
+
+    def _skip_stations(self, ctx: RunContext, upto: str = SKIPPABLE[-1]) -> None:
+        """Once per station the run options leave out, up to `upto` in pipeline order (so the
+        timeline keeps that order): a `skipped` stations row and a decision."""
+        allowed = SKIPPABLE[:SKIPPABLE.index(upto) + 1]
+        for name in (n for n in self._opts(ctx.run_id).skipped_stations() if n in allowed):
+            if ctx.db.one("SELECT 1 FROM stations WHERE run_id=? AND name=? AND task_id IS NULL "
+                          "AND status='skipped'", (ctx.run_id, name)) is not None:
+                continue
+            ts = now_iso()
+            ctx.db.insert("stations", run_id=ctx.run_id, name=name, task_id=None,
+                          status="skipped", started_at=ts, ended_at=ts, detail=SKIPPED_BY_OPTION)
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          f"skipped {name} ({SKIPPED_BY_OPTION})", station=name)
 
     def _final_error(self, ctx: RunContext, what: str, exc: Exception) -> None:
         self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
@@ -502,19 +560,22 @@ class Orchestrator:
             if announced:
                 ctx.agent(ACTOR, "idle")
 
-    def _defer_change_requests(self, ctx: RunContext) -> None:
-        """Past the normal phase no change request is applied: say so instead of leaving it
-        silently pending."""
+    def _defer_change_requests(self, ctx: RunContext, why: str | None = None) -> None:
+        """Past the normal phase (or in a run that stops early) no change request is applied:
+        say so instead of leaving it silently pending."""
+        phase = self._phase(ctx)
+        why = why or f"the {phase} phase starts no new work"
         for c in self._crs(ctx, "pending"):
             ctx.db.update("change_requests", {"id": c["id"]}, status="deferred")
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
-                          f"change request {c['id']} deferred: the {self._phase(ctx)} phase "
-                          "starts no new work", cr_id=c["id"], phase=self._phase(ctx))
+                          f"change request {c['id']} deferred: {why}", cr_id=c["id"],
+                          phase=phase)
 
     def _final_push(self, ctx: RunContext, target: str) -> None:
         """Always push the target at the end, whatever the phase and even when a station raised:
-        it retries any earlier failed push, a few times unless frozen. Never raises."""
-        if not self.cfg.factory.push:
+        it retries any earlier failed push, a few times unless frozen. Never raises. Only when the
+        run pushes (its options over `factory.push`)."""
+        if not self._push_on(ctx):
             return
         try:
             if not ctx.git.has_remote():
@@ -685,9 +746,9 @@ class Orchestrator:
             old_spec = Spec.model_validate_json(ctx.read_artifact(f"spec_v{first - 1}.json"))
         except (FileNotFoundError, ValueError):
             pass
-        merged = {i for i, r in self._task_rows(ctx).items() if r["status"] == "merged"}
+        done = {i for i, r in self._task_rows(ctx).items() if r["status"] in DONE}
         try:
-            plan = replan(ctx, old_spec, new_spec, st.plan, merged,
+            plan = replan(ctx, old_spec, new_spec, st.plan, done,
                           greenfield=st.scout.greenfield, repo_map=st.scout.repo_map)
         except Exception as exc:  # noqa: BLE001 - continue on the old spec and plan
             write_spec(ctx, old_spec)  # spec.json must keep matching plan.json
@@ -744,12 +805,18 @@ class Orchestrator:
         return run_planner(ctx, spec, context_md, scout.repo_map, scout.greenfield)
 
     def _before(self, ctx: RunContext, target: str, baseline: TestResult | None) -> TestResult | None:
-        """Gate tests of the most recently merged task, else the baseline."""
-        last = ctx.db.one("SELECT task_id FROM commits WHERE run_id=? AND branch=? AND task_id IS "
-                          "NOT NULL ORDER BY id DESC LIMIT 1", (ctx.run_id, target))
-        if last is None:
+        """Gate tests of the most recently merged task (review mode: the newest reviewed one, the
+        top of the stack), else the baseline."""
+        if self._opts(ctx.run_id).merges:
+            last = ctx.db.one("SELECT task_id FROM commits WHERE run_id=? AND branch=? AND task_id "
+                              "IS NOT NULL ORDER BY id DESC LIMIT 1", (ctx.run_id, target))
+            task_id = None if last is None else last["task_id"]
+        else:
+            top = self._newest_reviewed(ctx)
+            task_id = None if top is None else top["id"]
+        if task_id is None:
             return baseline
-        gate = GateResult.model_validate_json(ctx.read_artifact(f"gate_{last['task_id']}.json"))
+        gate = GateResult.model_validate_json(ctx.read_artifact(f"gate_{task_id}.json"))
         return gate.tests or baseline
 
     def _recover_db(self, ctx: RunContext) -> None:
@@ -856,7 +923,7 @@ class Orchestrator:
 
     def _retry_failed_push(self, ctx: RunContext) -> None:
         """While `push_failing` is set, push the target again at most once a minute."""
-        if not self.cfg.factory.push or not self._run_row(ctx.run_id).get("push_failing"):
+        if not self._push_on(ctx) or not self._run_row(ctx.run_id).get("push_failing"):
             self._push_seen_failing.pop(ctx.run_id, None)
             return
         now = ctx.clock.now()
@@ -875,8 +942,9 @@ class Orchestrator:
         self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "push retried", pushed=pushed)
 
     def _checkpoint(self, ctx: RunContext) -> None:
-        """Push the target; the `checkpoint` event (the resume guard) is emitted only on success."""
-        if not self.cfg.factory.push:
+        """Push the target; the `checkpoint` event (the resume guard) is emitted only on success.
+        A run that does not push (review mode, `push` off) records the checkpoint unpushed."""
+        if not self._push_on(ctx):
             self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, "checkpoint: push disabled",
                           pushed=False, reason="push disabled")
             return
@@ -945,7 +1013,7 @@ class Orchestrator:
         for t in plan.tasks:
             row = rows.get(t.id)
             if (row and row["status"] in RUNNABLE
-                    and all(rows.get(d, {}).get("status") == "merged" for d in t.depends_on)):
+                    and all(rows.get(d, {}).get("status") in DONE for d in t.depends_on)):
                 return t
         for t in plan.tasks:
             row = rows.get(t.id)
@@ -974,7 +1042,7 @@ class Orchestrator:
             row = rows.get(t.id)
             if row is None or row["status"] not in RUNNABLE:
                 continue
-            dep = next((d for d in t.depends_on if rows.get(d, {}).get("status") != "merged"), None)
+            dep = next((d for d in t.depends_on if rows.get(d, {}).get("status") not in DONE), None)
             if dep is None:
                 continue
             reason = f"dependency {dep} {rows.get(dep, {}).get('status', 'missing')}"
@@ -1025,11 +1093,28 @@ class Orchestrator:
             return ladder[1]
         return ladder[0]
 
-    def _fresh_branch(self, ctx: RunContext, branch: str, target: str) -> str:
-        """(Re)create the task branch from the target head; returns that head (the gate base)."""
+    def _fresh_branch(self, ctx: RunContext, branch: str, start: str) -> str:
+        """(Re)create the task branch at `start`; returns that commit (the gate base)."""
         ctx.git.reset_hard()
-        ctx.git.checkout_new(branch, target)
+        ctx.git.checkout_new(branch, start)
         return ctx.git.head_sha()
+
+    def _newest_reviewed(self, ctx: RunContext) -> dict | None:
+        """Review mode: the task reviewed last (`id`, `head_sha`), the top of the branch stack."""
+        return ctx.db.one(
+            "SELECT t.id, t.head_sha FROM events e JOIN tasks t ON t.run_id=e.run_id AND "
+            "t.id=e.task_id WHERE e.run_id=? AND e.type=? AND "
+            "json_extract(e.payload_json, '$.status')='reviewed' AND t.status='reviewed' AND "
+            "t.head_sha IS NOT NULL ORDER BY e.id DESC LIMIT 1",
+            (ctx.run_id, str(EventType.TASK_STATUS)))
+
+    def _task_start(self, ctx: RunContext, st: _RunState) -> str:
+        """Where a task branch starts: the target head, or in review mode the newest reviewed
+        task's tip (stacked branches: later tasks see earlier work; the target is never touched)."""
+        if self._opts(ctx.run_id).merges:
+            return st.target
+        top = self._newest_reviewed(ctx)
+        return st.target if top is None else top["head_sha"]
 
     def _recover_workspace(self, ctx: RunContext) -> None:
         """Undo a failed attempt's workspace damage: a stale index.lock, then reset --hard."""
@@ -1081,7 +1166,7 @@ class Orchestrator:
         if not sha:
             return False
         ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, status="merged",
-                      merged_sha=sha)
+                      merged_sha=sha, head_sha=sha)
         if ctx.db.one("SELECT 1 FROM commits WHERE run_id=? AND sha=?", (ctx.run_id, sha)) is None:
             ctx.db.insert("commits", run_id=ctx.run_id, task_id=task.id, sha=sha,
                           message=f"merge: task-{task.id} {task.title}", branch=st.target,
@@ -1143,7 +1228,7 @@ class Orchestrator:
             except Exception as exc:  # noqa: BLE001 - any error inside an attempt is a failed attempt
                 tr.failure = f"{type(exc).__name__}: {exc}"
                 tr.attempts += 1
-                tr.base_ref = None  # the next attempt starts again from the current target
+                tr.base_ref = None  # the next attempt starts again on a fresh branch
                 self._save_progress(ctx, tr)
                 self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
                               f"task {task.id}: attempt failed with {type(exc).__name__}",
@@ -1157,8 +1242,8 @@ class Orchestrator:
                     self._block(ctx, st, tr, _first_line(reason))
                     return
                 continue
-            if outcome == "merged":
-                self._status(ctx, tr, "merged")
+            if outcome in DONE:
+                self._status(ctx, tr, outcome, head_sha=tr.head_sha)
                 return
             if outcome == "review":
                 tr.rounds += 1
@@ -1168,13 +1253,15 @@ class Orchestrator:
         self._block(ctx, st, tr, _first_line(tr.failure))
 
     def _attempt(self, ctx: RunContext, st: _RunState, tr: _TaskRun) -> str:
-        """One hands -> gate -> reviewer -> merge pass. Returns "merged", "review" or "failed"."""
+        """One hands -> gate -> reviewer -> merge pass. Returns "merged", "review" or "failed";
+        in review mode "reviewed" instead of "merged" (the work stays on the task branch)."""
         limits = self.cfg.factory.limits
         task = tr.task
+        merges = self._opts(ctx.run_id).merges
         self._freeze_check(ctx)
         if tr.base_ref is None:
-            tr.base_ref = self._fresh_branch(ctx, tr.branch, st.target)
-        self._status(ctx, tr, "developing")
+            tr.base_ref = self._fresh_branch(ctx, tr.branch, self._task_start(ctx, st))
+        self._status(ctx, tr, "developing", base_sha=tr.base_ref)
         brief = build_brief(ctx, task, st.spec, st.scout.repo_map, failure=tr.failure,
                             review_items=tr.review_items)
         if tr.retry:  # ruling 6: last failure plus repo context
@@ -1226,25 +1313,32 @@ class Orchestrator:
                 return "failed"
 
         self._freeze_check(ctx)
-        try:
-            self._station(ctx, "merge", partial(run_merge, ctx, task, st.target), task.id,
-                          skip_done=False)
-        except GitError as exc:
-            tr.failure = f"merge conflict: {exc}"
-            tr.base_ref = None  # the next attempt starts again from the current target
-            return "failed"
+        if merges:
+            try:
+                tr.head_sha = self._station(
+                    ctx, "merge", partial(run_merge, ctx, task, st.target, self._push_on(ctx)),
+                    task.id, skip_done=False)
+            except GitError as exc:
+                tr.failure = f"merge conflict: {exc}"
+                tr.base_ref = None  # the next attempt starts again from the current target
+                return "failed"
+        else:  # review mode: the reviewed work stays on its branch, the next task stacks on it
+            commit_task(ctx, ctx.git, task, tr.branch)
+            tr.head_sha = ctx.git.head_sha()
+        outcome = "merged" if merges else "reviewed"
         if review.verdict == "changes_requested":
-            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "merged with open review items",
-                          task_id=task.id, items=open_items)
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          f"{outcome} with open review items", task_id=task.id, items=open_items)
         if gate.tests is not None:
             st.before = gate.tests
         if not st.scout.commands.test:  # greenfield: keep trying until the stack is known
             self._redetect(ctx, st, task.id)
         self._refresh_repo_map(ctx, st)
-        return "merged"
+        return outcome
 
     def _refresh_repo_map(self, ctx: RunContext, st: _RunState) -> None:
-        """Later briefs and replans see the merged code (a greenfield run starts empty)."""
+        """Later briefs and replans see the merged (review mode: stacked) code (a greenfield run
+        starts empty)."""
         try:
             st.scout.repo_map = build_repo_map(ctx.workdir)
             ctx.write_artifact("repo_map.json", st.scout.repo_map)

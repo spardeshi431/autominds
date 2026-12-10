@@ -71,8 +71,9 @@ def _scan_diff(diff: str) -> tuple[int, list[str]]:
 
 
 def _merged_contract_items(ctx: RunContext, task: PlanTask) -> set[str]:
-    """Contract item ids delivered by merged tasks and not owned by any task still to do (a
-    change request may have changed them; their follow-up task checks them)."""
+    """Contract item ids delivered by merged (review mode: reviewed, so on the stacked branch)
+    tasks and not owned by any task still to do (a change request may have changed them; their
+    follow-up task checks them)."""
     merged, open_ = set(), set()
     for row in ctx.db.query("SELECT id, status, blocked_reason, spec_json FROM tasks "
                             "WHERE run_id=?", (ctx.run_id,)):
@@ -82,7 +83,7 @@ def _merged_contract_items(ctx: RunContext, task: PlanTask) -> set[str]:
             items = set(json.loads(row["spec_json"]).get("contract_items") or [])
         except ValueError:
             continue
-        if row["status"] == "merged":
+        if row["status"] in ("merged", "reviewed"):
             merged |= items
         elif row["blocked_reason"] != "dropped by replan":
             open_ |= items

@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, field_validator
 
 from autominds.metrics import RunMetrics
+from autominds.runoptions import RunOptions
 
 
 class RunSummary(BaseModel):
@@ -72,6 +73,7 @@ class RunDetail(BaseModel):
     stations: list[Station]
     tasks: list[Task]
     artifacts: list[Artifact]
+    options: RunOptions
 
 
 class Event(BaseModel):

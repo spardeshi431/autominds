@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS probe_results(
 """
 
 
-ADDED_COLUMNS = [("change_requests", "spec_version", "INT"), ("probe_results", "run_id", "TEXT")]
+ADDED_COLUMNS = [("change_requests", "spec_version", "INT"), ("probe_results", "run_id", "TEXT"),
+                 ("runs", "options_json", "TEXT"), ("tasks", "base_sha", "TEXT"),
+                 ("tasks", "head_sha", "TEXT")]
 
 
 class DB:

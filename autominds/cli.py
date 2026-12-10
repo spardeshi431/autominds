@@ -25,6 +25,7 @@ from autominds.db import DB
 from autominds.events import EventBus
 from autominds.gateway.core import Gateway, GatewayError
 from autominds.human import record_human_intervention
+from autominds.runoptions import STOP_AFTER, RunOptions
 from autominds.status_reporter import StatusReporter
 from autominds.watchdog import Watchdog
 
@@ -135,19 +136,30 @@ def run(
     branch: str = typer.Option("main", "--branch"),
     freeze: str = typer.Option(None, "--freeze", help="HH:MM"),
     checkpoint: str = typer.Option(None, "--checkpoint", help="HH:MM"),
+    stop_after: str = typer.Option("full", "--stop-after",
+                                   help="Run until: spec, plan, review (no merge), merge (no final "
+                                        "QA or deploy) or full"),
+    no_push: bool = typer.Option(False, "--no-push", help="Never push the target branch"),
+    no_deploy: bool = typer.Option(False, "--no-deploy", help="Skip the deploy station"),
+    no_qa: bool = typer.Option(False, "--no-qa", help="Skip final QA (and its coverage task)"),
     port: int = typer.Option(None, "--port"),
 ):
     """Create and run a run in-process, printing progress."""
     if bool(repo) == empty:
         typer.echo("give exactly one of --repo or --empty", err=True)
         raise typer.Exit(2)
+    if stop_after not in STOP_AFTER:
+        typer.echo(f"--stop-after must be one of {', '.join(STOP_AFTER)}", err=True)
+        raise typer.Exit(2)
+    options = RunOptions(stop_after=stop_after, push=False if no_push else None,
+                         deploy=not no_deploy, final_qa=not no_qa)
     cfg = _load(port)
     lock = _lock_or_exit(cfg)
     fastapi_app, server = _start_server(cfg, lock)
     orch = fastapi_app.state.orchestrator
     try:
         run_id = orch.create_run(problem.read_text(encoding="utf-8"), None if empty else repo,
-                                 branch, list(standards), freeze, checkpoint)
+                                 branch, list(standards), freeze, checkpoint, options=options)
     except ValueError as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(2) from e

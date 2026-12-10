@@ -88,11 +88,11 @@ def orch_env(tmp_path, monkeypatch):
                             now=morning_now())
     env.orch.auto_retry_wait_s = 0  # A2-I4 retries a failed step at once in tests (no minute wait)
 
-    def create(plan, reviews=None, repo_url=None, spec=None):
+    def create(plan, reviews=None, repo_url=None, spec=None, options=None):
         env.llm.script.update({
             "scout": ["repo context"], "analyst": [spec or _spec(plan)], "planner": [plan],
             "reviewer": list(reviews) if reviews is not None else [APPROVE] * len(plan.tasks)})
-        return env.orch.create_run("extend calc", str(repo_url or remote))
+        return env.orch.create_run("extend calc", str(repo_url or remote), options=options)
 
     def run(plan, script, **kw):
         env.hands.script.update(script)

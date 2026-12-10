@@ -156,6 +156,19 @@ test("a diff without hunks shows the binary message", async () => {
   expect(await screen.findByText("Binary file — no text diff.")).toBeInTheDocument();
 });
 
+test.each([
+  ["diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n", "Only the file mode changed — no text diff."],
+  ["diff --git a/empty.txt b/empty.txt\nnew file mode 100644\nindex 0000000..e69de29\n", "New empty file — no text diff."],
+  ["diff --git a/empty.txt b/empty.txt\ndeleted file mode 100644\nindex e69de29..0000000\n", "Empty file deleted — no text diff."],
+  ["diff --git a/x b/x\nindex 1..2\n", "No text changes to show."],
+])("a diff without hunks says what changed: %s", async (text, note) => {
+  vi.mocked(api.getRepoCompare).mockImplementation(async (_i, _b, _h, path) =>
+    (path ? { ...compare, path, diff: text } : compare));
+  renderPage("/runs/r1/changes?path=src/app.py");
+  expect(await screen.findByText(note)).toBeInTheDocument();
+  expect(screen.queryByText("Binary file — no text diff.")).toBeNull();
+});
+
 test("equal From and To shows the notice and does not fetch", async () => {
   renderPage(`/runs/r1/changes?base=main&head=main`);
   expect(await screen.findByText("Pick two different points to compare.")).toBeInTheDocument();

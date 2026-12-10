@@ -1,14 +1,17 @@
 import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { getRun, getTranscript, getTranscriptAgents } from "../api";
 import { useRunStream } from "../useRunStream";
 import { useStreamInvalidation } from "../useStreamInvalidation";
 import { TranscriptStream } from "../components/TranscriptItem";
-import type { TranscriptAgent } from "../types";
+import type { TranscriptAgent, TranscriptItem } from "../types";
 
 const PAGE = 200;
 const LIVE_DEBOUNCE_MS = 750;
+// live updates re-read this many trailing items, so an item recorded a moment late with an earlier time
+// still lands in its place (the server returns them in order; the re-read tail replaces ours)
+const OVERLAP = 20;
 const TRANSCRIPT_EVENTS = /^(llm\.call|tool\.command|hands\.step|station\.|gate\.result|review\.verdict|decision|error|escalation|fallback|task\.status|human\.|git\.merge|change_request\.)/;
 
 function counts(a: TranscriptAgent): string {
@@ -45,9 +48,41 @@ export default function Transcripts() {
     { match: (e) => TRANSCRIPT_EVENTS.test(e.type), keys: [["transcript-agents", id]] },
   ]);
 
-  // Live updates append: fetch only the items after the last loaded cursor, instead of refetching every page.
+  // Live updates: re-read only the tail (the last OVERLAP items and whatever came after them) and replace
+  // ours with it, instead of refetching every page. With nothing loaded yet it reads from the start.
+  const client = useQueryClient();
   const fetchRef = useRef(items);
   fetchRef.current = items;
+  const scope = useRef({ id, agent, task });
+  scope.current = { id, agent, task };
+  const busy = useRef(false);
+  const refreshTail = async () => {
+    const { id: rid, agent: a, task: t } = scope.current;
+    const key = ["transcript", rid, a, t ?? null];
+    const data = client.getQueryData<InfiniteData<TranscriptItem[], string | undefined>>(key);
+    if (!data) return;
+    const loaded = data.pages.flat();
+    const keep = Math.max(0, loaded.length - OVERLAP);
+    const after = keep > 0 ? loaded[keep - 1].cursor : undefined;
+    busy.current = true;
+    try {
+      const tail = await getTranscript(rid, { agent: a, task: t, after, limit: PAGE, bodies: false });
+      client.setQueryData<InfiniteData<TranscriptItem[], string | undefined>>(key, (old) => {
+        if (!old) return old;
+        const cur = old.pages.flat();
+        const cut = after === undefined ? 0 : cur.findIndex((i) => i.cursor === after) + 1;
+        if (after !== undefined && cut === 0) return old; // the list was reloaded meanwhile: the next event retries
+        const head = cur.slice(0, cut);
+        return head.length ? { pages: [head, tail], pageParams: [undefined, after] } : { pages: [tail], pageParams: [undefined] };
+      });
+    } catch {
+      // a failed live read changes nothing; the next event tries again
+    } finally {
+      busy.current = false;
+    }
+  };
+  const refreshRef = useRef(refreshTail);
+  refreshRef.current = refreshTail;
   const lastEvent = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -60,8 +95,10 @@ export default function Transcripts() {
     const tick = () => {
       const q = fetchRef.current;
       if (!q.data) return; // the first page is not loaded yet: it will include these items
-      if (q.isFetching) { timer.current = setTimeout(tick, LIVE_DEBOUNCE_MS); return; }
-      void q.fetchNextPage();
+      if (q.isFetching || busy.current) { timer.current = setTimeout(tick, LIVE_DEBOUNCE_MS); return; }
+      const ps = q.data.pages;
+      if (ps.length && ps[ps.length - 1].length === PAGE) return; // older items are still unloaded: "Load more" reaches the new ones
+      void refreshRef.current();
     };
     clearTimeout(timer.current);
     timer.current = setTimeout(tick, LIVE_DEBOUNCE_MS);

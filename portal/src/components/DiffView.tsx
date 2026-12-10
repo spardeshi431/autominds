@@ -19,6 +19,15 @@ function parse(diff: string): Row[] {
   return rows;
 }
 
+/** What a file diff with no hunks means (git prints only headers for these). */
+export function noHunkNote(diff: string): string {
+  if (/^(Binary files |GIT binary patch)/m.test(diff)) return "Binary file — no text diff.";
+  if (/^old mode /m.test(diff)) return "Only the file mode changed — no text diff.";
+  if (/^new file mode /m.test(diff)) return "New empty file — no text diff.";
+  if (/^deleted file mode /m.test(diff)) return "Empty file deleted — no text diff.";
+  return "No text changes to show.";
+}
+
 export function DiffView({ diff, truncated }: { diff: string; truncated?: boolean }) {
   const rows = parse(diff);
   return (

@@ -72,7 +72,7 @@ export function LlmCallItem({ item, runId }: { item: Item; runId?: string }) {
         <Meta item={item} />
       </header>
       <details className="tx-prompt" onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) setOpened(true); }}>
-        <summary>{`Prompt (${count} messages)`}</summary>
+        <summary>{`Prompt (${count} ${count === 1 ? "message" : "messages"})`}</summary>
         <Prompt messages={messages} loading={call.isLoading} error={call.isError ? (call.error as Error) : null} />
       </details>
       {reply ? <div className="tx-reply"><strong>Reply</strong><div className="tx-text">{reply}</div></div> : null}

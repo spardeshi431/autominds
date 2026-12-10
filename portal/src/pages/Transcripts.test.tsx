@@ -106,6 +106,12 @@ test("llm call shows template, header, reply, tool call and error without fetchi
   expect(api.getTranscriptCall).not.toHaveBeenCalled();
 });
 
+test("a call with one message says 'Prompt (1 message)'", async () => {
+  vi.mocked(api.getTranscript).mockResolvedValue([{ ...scoutItems[0], message_count: 1 }]);
+  renderPage("/runs/r1/transcripts?agent=scout");
+  expect(await screen.findByText("Prompt (1 message)")).toBeInTheDocument();
+});
+
 test("opening the prompt fetches the one call and shows role-labelled messages", async () => {
   renderPage("/runs/r1/transcripts?agent=scout");
   await userEvent.click(await screen.findByText("Prompt (3 messages)"));
@@ -198,23 +204,54 @@ test("empty agent list", async () => {
   expect(await screen.findByText("No agent activity yet.")).toBeInTheDocument();
 });
 
-test("a matching stream event appends after the last cursor without refetching the first page", async () => {
-  const appended = base(50, { kind: "event", agent: "scout", event_type: "decision", summary: "new item" });
-  vi.mocked(api.getTranscript).mockImplementation(async (_id, q = {}) => (q.after ? [appended] : scoutItems));
-  const view = renderPage("/runs/r1/transcripts?agent=scout");
-  await screen.findByText("$ pytest -q");
-  const calls = () => vi.mocked(api.getTranscript).mock.calls;
-  expect(calls().length).toBe(1);
-  vi.mocked(useRunStream).mockReturnValue({ events: [ev(1, "log")], metrics: null, connected: true });
+const evItem = (id: number, summary = `item ${id}`) => base(id, { kind: "event", agent: "scout", event_type: "decision", summary });
+const thirty = Array.from({ length: 30 }, (_, i) => evItem(i + 1));
+const fire = (view: ReturnType<typeof renderPage>, events: Event[]) => {
+  vi.mocked(useRunStream).mockReturnValue({ events, metrics: null, connected: true });
   view.rerenderTree();
+};
+
+test("a matching stream event re-reads only the last 20 items and appends new ones", async () => {
+  // after = the item 21st from the end (c10), so the page holds items 11..30 again plus the new one
+  vi.mocked(api.getTranscript).mockImplementation(async (_id, q = {}) =>
+    (q.after === "c10" ? [...thirty.slice(10), evItem(31, "new item")] : thirty));
+  const view = renderPage("/runs/r1/transcripts?agent=scout");
+  await screen.findByText("item 30", { exact: false });
+  const calls = () => vi.mocked(api.getTranscript).mock.calls;
+  fire(view, [ev(1, "log")]);
   await new Promise((r) => setTimeout(r, 1000));
   expect(calls().length).toBe(1);
-  vi.mocked(useRunStream).mockReturnValue({ events: [ev(1, "log"), ev(2, "tool.command")], metrics: null, connected: true });
-  view.rerenderTree();
+  fire(view, [ev(1, "log"), ev(2, "tool.command")]);
   expect(await screen.findByText("new item", { exact: false }, { timeout: 3000 })).toBeInTheDocument();
   expect(calls().length).toBe(2);
-  expect(calls()[1][1]).toEqual(expect.objectContaining({ after: "c4", limit: 200, bodies: false }));
-  expect(calls().filter(([, q]) => !q?.after).length).toBe(1);
-  expect(screen.getByText("$ pytest -q")).toBeInTheDocument();
+  expect(calls()[1][1]).toEqual(expect.objectContaining({ after: "c10", limit: 200, bodies: false }));
+  for (const n of [1, 11, 30]) expect(screen.getAllByText(new RegExp(`item ${n}$`))).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+});
+
+test("an item recorded late with an earlier time lands in order, with no duplicates", async () => {
+  const late = evItem(99, "late item");
+  vi.mocked(api.getTranscript).mockImplementation(async (_id, q = {}) =>
+    (q.after === "c10" ? [...thirty.slice(10, 25), late, ...thirty.slice(25)] : thirty));
+  const view = renderPage("/runs/r1/transcripts?agent=scout");
+  await screen.findByText("item 30", { exact: false });
+  fire(view, [ev(1, "llm.call")]);
+  const lateEl = await screen.findByText("late item", { exact: false }, { timeout: 3000 });
+  const after = screen.getByText("item 26", { exact: false });
+  const before = screen.getByText("item 25", { exact: false });
+  expect(before.compareDocumentPosition(lateEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(lateEl.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByText("item 26", { exact: false })).toHaveLength(1);
+});
+
+test("with nothing loaded yet (an empty task filter), a live event fetches from the start", async () => {
+  let ready = false;
+  vi.mocked(api.getTranscript).mockImplementation(async () => (ready ? [evItem(1, "first item")] : []));
+  const view = renderPage("/runs/r1/transcripts?agent=scout&task=2");
+  expect(await screen.findByText("No transcript yet for this agent.")).toBeInTheDocument();
+  ready = true;
+  fire(view, [ev(1, "llm.call")]);
+  expect(await screen.findByText("first item", { exact: false }, { timeout: 3000 })).toBeInTheDocument();
+  const calls = vi.mocked(api.getTranscript).mock.calls;
+  expect(calls[calls.length - 1][1]).toEqual(expect.objectContaining({ after: undefined, task: 2 }));
 });

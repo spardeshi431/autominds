@@ -5,7 +5,7 @@ import { ApiError, getArtifact, getRepoCompare, getRepoRefs, getStages } from ".
 import { useRunStream } from "../useRunStream";
 import { useStreamInvalidation } from "../useStreamInvalidation";
 import { RefSelect } from "../components/RefSelect";
-import { DiffView } from "../components/DiffView";
+import { DiffView, noHunkNote } from "../components/DiffView";
 import { errorText } from "./Repo";
 import type { ChangedFile } from "../types";
 
@@ -155,7 +155,7 @@ export default function Changes() {
             {!binary && diff.data?.diff != null ? (
               /^@@ /m.test(diff.data.diff)
                 ? <DiffView diff={diff.data.diff} truncated={diff.data.diff_truncated} />
-                : <p className="muted">Binary file — no text diff.</p>
+                : <p className="muted">{noHunkNote(diff.data.diff)}</p>
             ) : null}
           </>
         )}

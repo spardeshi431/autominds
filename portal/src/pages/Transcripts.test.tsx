@@ -7,7 +7,7 @@ import type { Event, RunDetail, TranscriptAgent, TranscriptItem } from "../types
 
 vi.mock("../api", async (orig) => ({
   ...(await orig<typeof import("../api")>()),
-  getRun: vi.fn(), getTranscript: vi.fn(), getTranscriptAgents: vi.fn(),
+  getRun: vi.fn(), getTranscript: vi.fn(), getTranscriptAgents: vi.fn(), getTranscriptCall: vi.fn(),
 }));
 vi.mock("../useRunStream", () => ({ useRunStream: vi.fn() }));
 
@@ -27,14 +27,18 @@ const scoutItems: TranscriptItem[] = [
   base(1, {
     kind: "llm_call", agent: "scout", model_key: "qwen3", prompt_name: "scout_summary", tokens_in: 120, tokens_out: 30,
     latency_ms: 900, status: "ok",
-    messages: [{ role: "system", content: "You are a scout." }, { role: "user", content: "Summarise the repo" }, { role: "user", content: longText }],
+    messages: null, message_count: 3,
     reply: "The repo is small.",
     tool_calls: [{ function: { name: "read_file", arguments: { path: "a.py" } } }],
   }),
   base(2, { kind: "command", agent: "scout", cmd: "pytest -q", cwd: "/work", exit_code: 1, duration_ms: 1500, output_tail: "FAILED test_x", truncated: true }),
   base(3, { kind: "event", agent: "scout", event_type: "gate.result", summary: "gate failed" }),
-  base(4, { kind: "llm_call", agent: "scout", model_key: "qwen3", prompt_name: null, messages: [], reply: "", status: "error", error: "boom" }),
+  base(4, { kind: "llm_call", agent: "scout", model_key: "qwen3", prompt_name: null, messages: null, message_count: 0, reply: "", status: "error", error: "boom" }),
 ];
+const fullCall: TranscriptItem = {
+  ...scoutItems[0],
+  messages: [{ role: "system", content: "You are a scout." }, { role: "user", content: "Summarise the repo" }, { role: "user", content: longText }],
+};
 const devItems: TranscriptItem[] = [
   base(10, { kind: "agent_step", agent: "developer", task_id: 1, attempt: 2, step: "text", text: "Planning the edit" }),
   base(11, { kind: "agent_step", agent: "developer", task_id: 1, attempt: 2, step: "tool_use", tool: "write", input: { file: "b.py" } }),
@@ -63,6 +67,7 @@ beforeEach(() => {
   vi.mocked(api.getRun).mockResolvedValue(run);
   vi.mocked(api.getTranscriptAgents).mockResolvedValue(agents);
   vi.mocked(api.getTranscript).mockImplementation(async (_id, q = {}) => (q.agent === "developer" ? devItems : scoutItems));
+  vi.mocked(api.getTranscriptCall).mockResolvedValue(fullCall);
 });
 
 test("agent list shows counts, first agent selected, its items load", async () => {
@@ -73,7 +78,7 @@ test("agent list shows counts, first agent selected, its items load", async () =
   expect(scout).toHaveTextContent("12 calls · 3 commands");
   expect(scout).not.toHaveTextContent("steps");
   expect(dev).toHaveAttribute("aria-pressed", "true");
-  await waitFor(() => expect(api.getTranscript).toHaveBeenCalledWith("r1", expect.objectContaining({ agent: "developer", limit: 500 })));
+  await waitFor(() => expect(api.getTranscript).toHaveBeenCalledWith("r1", expect.objectContaining({ agent: "developer", limit: 200, bodies: false })));
 });
 
 test("clicking an agent fetches with agent= and renders items in order", async () => {
@@ -87,22 +92,53 @@ test("clicking an agent fetches with agent= and renders items in order", async (
   expect(text.indexOf("pytest -q")).toBeLessThan(text.indexOf("gate failed"));
 });
 
-test("llm call shows template, roles, collapsed system message, reply, tool call and error", async () => {
+test("llm call shows template, header, reply, tool call and error without fetching the prompt", async () => {
   renderPage("/runs/r1/transcripts?agent=scout");
   expect(await screen.findByText("prompt template: scout_summary")).toBeInTheDocument();
   expect(screen.getByText("prompt template: (none)")).toBeInTheDocument();
-  const sys = screen.getByText(/System/).closest("details")!;
-  expect(sys).not.toHaveAttribute("open");
-  const user = screen.getAllByText(/Summarise the repo/)[0].closest("details")!;
-  expect(user).toHaveAttribute("open");
-  expect(screen.getAllByText(/^User/).length).toBe(2);
-  const long = screen.getAllByText(/^User/)[1].closest("details")!;
-  expect(long).not.toHaveAttribute("open");
+  expect(screen.getByText("Prompt (3 messages)").closest("details")).not.toHaveAttribute("open");
+  expect(screen.getByText("Prompt (0 messages)")).toBeInTheDocument();
   expect(screen.getByText("Reply")).toBeInTheDocument();
   expect(screen.getByText("The repo is small.")).toBeInTheDocument();
   expect(screen.getByText("read_file")).toBeInTheDocument();
   expect(screen.getByText(/"path": "a.py"/)).toBeInTheDocument();
   expect(screen.getByText("Error:").parentElement).toHaveTextContent("Error: boom");
+  expect(api.getTranscriptCall).not.toHaveBeenCalled();
+});
+
+test("opening the prompt fetches the one call and shows role-labelled messages", async () => {
+  renderPage("/runs/r1/transcripts?agent=scout");
+  await userEvent.click(await screen.findByText("Prompt (3 messages)"));
+  await waitFor(() => expect(api.getTranscriptCall).toHaveBeenCalledWith("r1", 1));
+  expect(api.getTranscriptCall).toHaveBeenCalledTimes(1);
+  const sys = (await screen.findByText(/System/)).closest("details")!;
+  expect(sys).not.toHaveAttribute("open");
+  const user = screen.getAllByText(/Summarise the repo/)[0].closest("details")!;
+  expect(user).toHaveAttribute("open");
+  expect(screen.getAllByText(/^User/).length).toBe(2);
+  expect(screen.getAllByText(/^User/)[1].closest("details")).not.toHaveAttribute("open");
+  expect(screen.getByText("prompt template: scout_summary")).toBeInTheDocument();
+});
+
+test("the opened call shows the full reply and tool calls when the light ones were cut", async () => {
+  const cut = { ...scoutItems[0], truncated: true, reply: "short…" };
+  vi.mocked(api.getTranscript).mockResolvedValue([cut]);
+  vi.mocked(api.getTranscriptCall).mockResolvedValue({ ...fullCall, reply: "the whole reply", messages: [{ role: "user", content: "hi" }] });
+  renderPage("/runs/r1/transcripts?agent=scout");
+  expect(await screen.findByText("short…")).toBeInTheDocument();
+  await userEvent.click(screen.getByText("Prompt (3 messages)"));
+  expect(await screen.findByText("the whole reply")).toBeInTheDocument();
+  expect(screen.queryByText("short…")).toBeNull();
+});
+
+test("the prompt shows Loading prompt… while the call loads", async () => {
+  let release: (v: TranscriptItem) => void = () => {};
+  vi.mocked(api.getTranscriptCall).mockReturnValue(new Promise((r) => { release = r; }));
+  renderPage("/runs/r1/transcripts?agent=scout");
+  await userEvent.click(await screen.findByText("Prompt (3 messages)"));
+  expect(await screen.findByText("Loading prompt…")).toBeInTheDocument();
+  await act(async () => { release(fullCall); });
+  await waitFor(() => expect(screen.queryByText("Loading prompt…")).toBeNull());
 });
 
 test("command shows exit badge, truncated badge and collapsed output", async () => {
@@ -134,11 +170,11 @@ test("task filter adds task= and keeps it in the URL", async () => {
 });
 
 test("Load more requests after=<cursor> when a full page came back", async () => {
-  const full = Array.from({ length: 500 }, (_, i) => base(i + 1, { kind: "event", agent: "scout", event_type: "e", summary: `s${i}` }));
+  const full = Array.from({ length: 200 }, (_, i) => base(i + 1, { kind: "event", agent: "scout", event_type: "e", summary: `s${i}` }));
   vi.mocked(api.getTranscript).mockImplementation(async (_id, q = {}) => (q.after ? [base(900, { summary: "page two", event_type: "e" })] : full));
   renderPage("/runs/r1/transcripts?agent=scout");
   await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
-  await waitFor(() => expect(api.getTranscript).toHaveBeenCalledWith("r1", expect.objectContaining({ after: "c500" })));
+  await waitFor(() => expect(api.getTranscript).toHaveBeenCalledWith("r1", expect.objectContaining({ after: "c200" })));
   expect(await screen.findByText("page two")).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
 });
@@ -162,16 +198,23 @@ test("empty agent list", async () => {
   expect(await screen.findByText("No agent activity yet.")).toBeInTheDocument();
 });
 
-test("a matching stream event refetches after the debounce; a non-matching one does not", async () => {
+test("a matching stream event appends after the last cursor without refetching the first page", async () => {
+  const appended = base(50, { kind: "event", agent: "scout", event_type: "decision", summary: "new item" });
+  vi.mocked(api.getTranscript).mockImplementation(async (_id, q = {}) => (q.after ? [appended] : scoutItems));
   const view = renderPage("/runs/r1/transcripts?agent=scout");
   await screen.findByText("$ pytest -q");
-  const calls = () => vi.mocked(api.getTranscript).mock.calls.length;
-  const before = calls();
+  const calls = () => vi.mocked(api.getTranscript).mock.calls;
+  expect(calls().length).toBe(1);
   vi.mocked(useRunStream).mockReturnValue({ events: [ev(1, "log")], metrics: null, connected: true });
   view.rerenderTree();
   await new Promise((r) => setTimeout(r, 1000));
-  expect(calls()).toBe(before);
+  expect(calls().length).toBe(1);
   vi.mocked(useRunStream).mockReturnValue({ events: [ev(1, "log"), ev(2, "tool.command")], metrics: null, connected: true });
   view.rerenderTree();
-  await waitFor(() => expect(calls()).toBeGreaterThan(before), { timeout: 3000 });
+  expect(await screen.findByText("new item", { exact: false }, { timeout: 3000 })).toBeInTheDocument();
+  expect(calls().length).toBe(2);
+  expect(calls()[1][1]).toEqual(expect.objectContaining({ after: "c4", limit: 200, bodies: false }));
+  expect(calls().filter(([, q]) => !q?.after).length).toBe(1);
+  expect(screen.getByText("$ pytest -q")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
 });

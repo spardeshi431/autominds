@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from autominds.db import DB
@@ -22,6 +22,8 @@ ITEM_BUDGET = 200_000      # characters in one llm_call item
 HANDS_MAX_LINES, HANDS_MAX_BYTES = 20_000, 20_000_000
 CURSOR_SLACK = timedelta(hours=1)  # an llm_call is sorted by completion, at most this after its start
 HANDS_AGENT = "developer"
+LLM_LIGHT_COLS = ("id, ts_start, latency_ms, agent, task_id, model_key, prompt_name, status, "
+                  "error, prompt_tokens, completion_tokens")
 _HANDS_FILE = re.compile(r"^task-(\d+)-(\d+)\.jsonl$")  # mini-swe *.traj.json is not read
 
 
@@ -35,12 +37,12 @@ def _utc(ts: str | None) -> datetime | None:
     except ValueError:
         return None
     if dt is not None and dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc) if dt else None
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC) if dt else None
 
 
 def _iso(dt: datetime | None) -> str:
-    return (dt or datetime.fromtimestamp(0, timezone.utc)).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+    return (dt or datetime.fromtimestamp(0, UTC)).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
 
 
 def _cap(value, flags: list[bool], limit: int = CONTENT_MAX):
@@ -79,7 +81,7 @@ def _reply(response) -> tuple[str, list]:
     return _content_text(msg.get("content")), list(msg.get("tool_calls") or [])
 
 
-def _cap_tool_calls(calls: list, flags: list[bool]) -> list:
+def _cap_tool_calls(calls: list, flags: list[bool], limit: int = CONTENT_MAX) -> list:
     if len(calls) > MAX_TOOL_CALLS:
         flags.append(True)
         calls = calls[:MAX_TOOL_CALLS]
@@ -87,9 +89,9 @@ def _cap_tool_calls(calls: list, flags: list[bool]) -> list:
     for tc in calls:
         fn = tc.get("function") if isinstance(tc, dict) else None
         if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
-            tc = {**tc, "function": {**fn, "arguments": _cap(fn["arguments"], flags)}}
+            tc = {**tc, "function": {**fn, "arguments": _cap(fn["arguments"], flags, limit)}}
         elif not isinstance(tc, dict):
-            tc = _cap(tc, flags)
+            tc = _cap(tc, flags, limit)
         out.append(tc)
     return out
 
@@ -121,10 +123,21 @@ def _fit_budget(item: dict) -> None:
         over -= cut
 
 
-def _llm_fill(item: dict, heavy: dict) -> None:
+def _llm_fill(item: dict, heavy: dict, bodies: bool = True) -> None:
+    """The prompt, reply and tool calls of one call. `bodies=False` is the light form of a list
+    page: no messages (only their count), the reply and each tool call's arguments cut at
+    SHORT_MAX; `truncated` is set when anything was cut, so a client knows to fetch the call."""
     flags: list[bool] = []
     request = _loads(heavy["request_json"])
     raw = request.get("messages") if isinstance(request, dict) else None
+    if not bodies:
+        item["messages"] = None
+        item["message_count"] = sum(1 for m in raw or [] if isinstance(m, dict))
+        text, tool_calls = _reply(_loads(heavy["response_json"]))
+        item["reply"] = _cap(text, flags, SHORT_MAX)
+        item["tool_calls"] = _cap_tool_calls(tool_calls, flags, SHORT_MAX)
+        item["truncated"] = bool(flags)
+        return
     item["messages"] = [
         {"role": str(m.get("role", "")), "content": _cap(_content_text(m.get("content")), flags)}
         for m in raw or [] if isinstance(m, dict)]
@@ -138,18 +151,18 @@ def _llm_fill(item: dict, heavy: dict) -> None:
 def _llm_light(row: dict) -> dict:
     start = _utc(row["ts_start"])
     done = start + timedelta(milliseconds=row["latency_ms"] or 0) if start else None
-    return dict(kind="llm_call", id=row["id"], ts=_iso(done), ts_start=_iso(start) if start else None,
-                agent=row["agent"], task_id=row["task_id"], model_key=row["model_key"],
-                prompt_name=row["prompt_name"], tokens_in=row["prompt_tokens"],
-                tokens_out=row["completion_tokens"], latency_ms=row["latency_ms"],
-                status=row["status"], error=row["error"], truncated=False)
+    return {"kind": "llm_call", "id": row["id"], "ts": _iso(done), "ts_start": _iso(start) if start else None,
+                "agent": row["agent"], "task_id": row["task_id"], "model_key": row["model_key"],
+                "prompt_name": row["prompt_name"], "tokens_in": row["prompt_tokens"],
+                "tokens_out": row["completion_tokens"], "latency_ms": row["latency_ms"],
+                "status": row["status"], "error": row["error"], "truncated": False}
 
 
 def _command_light(row: dict) -> dict:
     flags: list[bool] = []
-    return dict(kind="command", id=row["id"], ts=_iso(_utc(row["ts"])), agent=row["agent"],
-                task_id=row["task_id"], cwd=_cap(row["cwd"], flags, SHORT_MAX),
-                exit_code=row["exit_code"], duration_ms=row["duration_ms"], truncated=bool(flags))
+    return {"kind": "command", "id": row["id"], "ts": _iso(_utc(row["ts"])), "agent": row["agent"],
+                "task_id": row["task_id"], "cwd": _cap(row["cwd"], flags, SHORT_MAX),
+                "exit_code": row["exit_code"], "duration_ms": row["duration_ms"], "truncated": bool(flags)}
 
 
 def _command_fill(item: dict, heavy: dict) -> None:
@@ -161,9 +174,9 @@ def _command_fill(item: dict, heavy: dict) -> None:
 
 def _event_light(row: dict) -> dict:
     flags: list[bool] = []
-    return dict(kind="event", id=row["id"], ts=_iso(_utc(row["ts"])), agent=row["actor"],
-                task_id=row["task_id"], event_type=row["type"],
-                summary=_cap(row["summary"], flags, SHORT_MAX), truncated=bool(flags))
+    return {"kind": "event", "id": row["id"], "ts": _iso(_utc(row["ts"])), "agent": row["actor"],
+                "task_id": row["task_id"], "event_type": row["type"],
+                "summary": _cap(row["summary"], flags, SHORT_MAX), "truncated": bool(flags)}
 
 
 def _step_fields(event: dict) -> dict | None:
@@ -172,18 +185,18 @@ def _step_fields(event: dict) -> dict | None:
     kind = event.get("type")
     flags: list[bool] = []
     if kind == "text":
-        out = dict(step="text", text=_cap(part.get("text"), flags))
+        out = {"step": "text", "text": _cap(part.get("text"), flags)}
     elif kind == "tool_use":
         state = part.get("state")
         args = state.get("input", {}) if isinstance(state, dict) else {}
         if len(json.dumps(args, default=str)) > CONTENT_MAX:
             args = _cap(json.dumps(args, default=str), flags)
-        out = dict(step="tool_use", tool=part.get("tool"), input=args)
+        out = {"step": "tool_use", "tool": part.get("tool"), "input": args}
     elif kind == "step_finish":
         tokens = part.get("tokens")
         tokens = tokens if isinstance(tokens, dict) else {}
-        out = dict(step="step_finish", tokens_in=_int(tokens.get("input")),
-                   tokens_out=_int(tokens.get("output")), tokens_total=_int(tokens.get("total")))
+        out = {"step": "step_finish", "tokens_in": _int(tokens.get("input")),
+                   "tokens_out": _int(tokens.get("output")), "tokens_total": _int(tokens.get("total"))}
     else:
         return None
     return {**out, "truncated": bool(flags)}
@@ -211,7 +224,7 @@ def _hands_lines(path: Path, state: dict):
                     stamp = event.get("timestamp")
                     dt = None
                     if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
-                        dt = datetime.fromtimestamp(stamp / 1000, timezone.utc)
+                        dt = datetime.fromtimestamp(stamp / 1000, UTC)
                     elif stamp is not None:
                         continue
                 except (ValueError, TypeError, OverflowError, OSError, RecursionError):
@@ -275,13 +288,11 @@ def _light(db: DB, run_id: str, agent: str | None, task: int | None, since: date
     """Light rows (no request/response/output bodies) of every DB source, as sortable items."""
     out: list[dict] = []
     specs = (
-        ("llm_calls", "agent", "ts_start", _llm_light, CURSOR_SLACK,
-         "id, ts_start, latency_ms, agent, task_id, model_key, prompt_name, status, error, "
-         "prompt_tokens, completion_tokens"),
+        ("llm_calls", "agent", "ts_start", _llm_light, CURSOR_SLACK, LLM_LIGHT_COLS),
         ("tool_commands", "agent", "ts", _command_light, timedelta(0),
          "id, ts, agent, task_id, cwd, exit_code, duration_ms"),
         ("events", "actor", "ts", _event_light, timedelta(0),
-         "id, ts, actor, type, task_id, substr(summary, 1, %d) AS summary" % (SHORT_MAX + 1)))
+         f"id, ts, actor, type, task_id, substr(summary, 1, {SHORT_MAX + 1}) AS summary"))
     for table, acol, tscol, make, slack, cols in specs:
         sql, args = f"SELECT {cols} FROM {table} WHERE run_id=?", [run_id]
         if agent is not None:
@@ -301,9 +312,12 @@ def _light(db: DB, run_id: str, agent: str | None, task: int | None, since: date
     return out
 
 
-def _fill_heavy(db: DB, items: list[dict]) -> None:
+def _fill_heavy(db: DB, items: list[dict], bodies: bool = True) -> None:
+    def llm_fill(item: dict, heavy: dict) -> None:
+        _llm_fill(item, heavy, bodies)
+
     for kind, table, cols, fill in (
-            ("llm_call", "llm_calls", "id, request_json, response_json", _llm_fill),
+            ("llm_call", "llm_calls", "id, request_json, response_json", llm_fill),
             ("command", "tool_commands", "id, cmd, output_tail", _command_fill)):
         by_id = {i["id"]: i for i in items if i["kind"] == kind}
         if not by_id:
@@ -315,23 +329,35 @@ def _fill_heavy(db: DB, items: list[dict]) -> None:
 
 def transcript(db: DB, runs_dir: Path, run_id: str, agent: str | None = None,
                task: int | None = None, after: str | None = None,
-               limit: int = LIMIT_DEFAULT) -> list[dict]:
+               limit: int = LIMIT_DEFAULT, bodies: bool = True) -> list[dict]:
     cursor = _parse_cursor(after) if after else None
     limit = max(1, min(limit, LIMIT_MAX))
     since = _utc(after.split("|")[0]) if after else None
     items = _light(db, run_id, agent, task, since)
     if agent in (None, HANDS_AGENT):
         run = db.one("SELECT created_at FROM runs WHERE id=?", (run_id,)) or {}
-        fallback = _utc(run.get("created_at")) or datetime.fromtimestamp(0, timezone.utc)
+        fallback = _utc(run.get("created_at")) or datetime.fromtimestamp(0, UTC)
         items += _hands_items(runs_dir / run_id / "hands", task, fallback)
     items.sort(key=_key)
     if cursor:
         items = [i for i in items if _key(i) > cursor]
     items = items[:limit]
-    _fill_heavy(db, items)
+    _fill_heavy(db, items, bodies)
     for i in items:
         i["cursor"] = f"{i['ts']}|{i['kind']}|{i['id']}"
     return items
+
+
+def transcript_call(db: DB, run_id: str, call_id: int) -> dict | None:
+    """One LLM call of the run, filled exactly as `transcript(bodies=True)` returns it; None
+    when the call does not belong to the run."""
+    row = db.one(f"SELECT {LLM_LIGHT_COLS} FROM llm_calls WHERE id=? AND run_id=?", (call_id, run_id))
+    if row is None:
+        return None
+    item = _llm_light(row)
+    _fill_heavy(db, [item])
+    item["cursor"] = f"{item['ts']}|{item['kind']}|{item['id']}"
+    return item
 
 
 def _count_steps(hands_dir: Path) -> int:

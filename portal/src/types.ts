@@ -348,6 +348,7 @@ export interface TranscriptItem {
   model_key?: string | null;
   prompt_name?: string | null;
   messages?: TranscriptMessage[] | null;
+  message_count?: number | null;
   reply?: string | null;
   tool_calls?: unknown[] | null;
   tokens_in?: number | null;
@@ -382,6 +383,7 @@ export interface TranscriptQuery {
   task?: number;
   after?: string;
   limit?: number;
+  bodies?: boolean;
 }
 
 export interface RepoRef {

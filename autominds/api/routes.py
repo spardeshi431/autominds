@@ -9,18 +9,27 @@ import re
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from pydantic import ValidationError
-
-from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import ValidationError
 
 from autominds.api import schemas as S
 from autominds.app import config_dir
@@ -29,16 +38,36 @@ from autominds.db import DB
 from autominds.events import EventType
 from autominds.human import record_human_intervention
 from autominds.intake import submit_change_request
-from autominds.ladders import (LADDER_EXPLAINER, ROLE_DESCRIPTIONS, ROLES, AutoLadders,
-                               auto_ladders, guess_family)
+from autominds.ladders import (
+    LADDER_EXPLAINER,
+    ROLE_DESCRIPTIONS,
+    ROLES,
+    AutoLadders,
+    auto_ladders,
+    guess_family,
+)
 from autominds.metrics import compute_metrics
-from autominds.modelset import (commit_overlay, delete_overlay, key_hint,
-                                provider_env_name, restore_secrets, save_secret, snapshot_secrets,
-                                stage_overlay)
-from autominds.probe.runner import LADDER_LEN
+from autominds.modelset import (
+    commit_overlay,
+    delete_overlay,
+    key_hint,
+    provider_env_name,
+    restore_secrets,
+    save_secret,
+    snapshot_secrets,
+    stage_overlay,
+)
 from autominds.orchestrator import STATION_AGENT
-from autominds.transcript import BadCursor, LIMIT_DEFAULT, LIMIT_MAX, transcript as build_transcript, transcript_agents
+from autominds.probe.runner import LADDER_LEN
 from autominds.runoptions import RunOptions, StopAfter
+from autominds.transcript import (
+    LIMIT_DEFAULT,
+    LIMIT_MAX,
+    BadCursor,
+    transcript_agents,
+    transcript_call,
+)
+from autominds.transcript import transcript as build_transcript
 from autominds.workspace import gitread
 
 api_router = APIRouter(prefix="/api")
@@ -65,7 +94,7 @@ def _parse(ts: str | None) -> datetime | None:
     except ValueError:
         return None
     if dt is not None and dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -105,7 +134,7 @@ def _summary(db: DB, run: dict) -> S.RunSummary:
     tokens = db.one("SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM llm_calls "
                     "WHERE run_id=?", (run["id"],))["n"]
     created = _parse(run["created_at"])
-    end = datetime.now(timezone.utc)
+    end = datetime.now(UTC)
     if run["status"] != "running":
         last = db.one("SELECT ts FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", (run["id"],))
         end = _parse(last["ts"]) if last else None
@@ -259,7 +288,7 @@ def agents(run_id: str, request: Request):
         "SELECT agent, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS tin, "
         "COALESCE(SUM(completion_tokens),0) AS tout, COALESCE(SUM(cost_usd),0) AS cost, "
         "COALESCE(AVG(latency_ms),0) AS lat FROM llm_calls WHERE run_id=? GROUP BY agent", (run_id,))}
-    now, spent = datetime.now(timezone.utc), {}
+    now, spent = datetime.now(UTC), {}
     for st in db.query("SELECT name, started_at, ended_at FROM stations WHERE run_id=?", (run_id,)):
         a, b = _parse(st["started_at"]), _parse(st["ended_at"]) or now  # a running station counts up to now
         if a:
@@ -323,14 +352,25 @@ def llm_calls(run_id: str, request: Request, agent: str | None = None, model: st
 
 @api_router.get("/runs/{run_id}/transcript", response_model=list[S.TranscriptItem])
 def run_transcript(run_id: str, request: Request, agent: str | None = None, task: int | None = None,
-                   after: str | None = None, limit: int = Query(LIMIT_DEFAULT, ge=1, le=LIMIT_MAX)):
+                   after: str | None = None, limit: int = Query(LIMIT_DEFAULT, ge=1, le=LIMIT_MAX),
+                   bodies: bool = True):
     db = _db(request)
     _run_row(db, run_id)
     try:
         return build_transcript(db, request.app.state.cfg.factory.runs_dir, run_id, agent, task,
-                                after, limit)
+                                after, limit, bodies)
     except BadCursor as e:
         raise HTTPException(422, str(e)) from e
+
+
+@api_router.get("/runs/{run_id}/transcript/llm-calls/{call_id}", response_model=S.TranscriptItem)
+def run_transcript_call(run_id: str, call_id: int, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    item = transcript_call(db, run_id, call_id)
+    if item is None:
+        raise HTTPException(404, "llm call not found in this run")
+    return item
 
 
 @api_router.get("/runs/{run_id}/transcript/agents", response_model=list[S.TranscriptAgent])
@@ -471,7 +511,9 @@ def probe_latest(request: Request):
 
 @api_router.get("/probe/suggested")
 def probe_suggested(request: Request):
-    from autominds.probe.runner import suggest_ladders  # lazy: the probe module is optional
+    from autominds.probe.runner import (
+        suggest_ladders,  # lazy: the probe module is optional
+    )
 
     rows = probe_latest(request)
     if not rows:

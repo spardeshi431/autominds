@@ -336,3 +336,64 @@ def test_agents_summary_with_event_rows(client):
         client.db.insert("events", run_id=RUN, ts=ts(1), actor=actor, type=typ, summary="s",
                          payload_json="{}")
     assert [a["agent"] for a in get(client, "/agents")] == ["analyst", "system"]
+
+
+def _big_call(client):
+    args = json.dumps({"path": "a.py", "content": "z" * 5_000})
+    return call(client, 1, agent="developer", task=1, prompt_name="developer_brief",
+                request={"messages": [{"role": "system", "content": "s" * 3_000},
+                                      {"role": "user", "content": "u" * 3_000}]},
+                response={"choices": [{"message": {"content": "r" * 5_000, "tool_calls": [
+                    {"id": "t", "function": {"name": "write", "arguments": args}}]}}]})
+
+
+def test_light_page_has_no_messages_and_caps_reply_and_tool_args(client):
+    _big_call(client)
+    light = get(client, bodies="false")[0]
+    assert light["messages"] is None and light["message_count"] == 2
+    assert len(light["reply"]) == 2_000
+    assert len(light["tool_calls"][0]["function"]["arguments"]) == 2_000
+    assert light["truncated"] is True
+    assert light["prompt_name"] == "developer_brief" and light["tokens_in"] == 3
+    assert light["cursor"].endswith(f"|llm_call|{light['id']}")
+
+
+def test_light_page_of_a_short_call_is_not_truncated(client):
+    call(client, 1)
+    item = get(client, bodies="false")[0]
+    assert item["messages"] is None and item["message_count"] == 1
+    assert item["reply"] == "yo" and item["truncated"] is False
+
+
+def test_light_page_leaves_other_kinds_unchanged(client):
+    client.db.insert("tool_commands", run_id=RUN, agent="developer", ts=ts(2), cmd="ls",
+                     cwd="/w", exit_code=0, duration_ms=1, output_tail="out")
+    client.db.insert("events", run_id=RUN, ts=ts(3), actor="system", type="decision",
+                     summary="d", payload_json="{}")
+    hands_file(client, 1, 1, [{"type": "text", "part": {"text": "x"}}])
+    assert get(client, bodies="false") == get(client)
+
+
+def test_default_transcript_is_the_full_body(client):
+    _big_call(client)
+    assert get(client) == get(client, bodies="true")
+    full = get(client)[0]
+    assert [m["role"] for m in full["messages"]] == ["system", "user"]
+    assert len(full["reply"]) == 5_000 and "message_count" in full
+
+
+def test_single_call_endpoint_returns_the_full_body(client):
+    cid = _big_call(client)
+    r = client.get(f"/api/runs/{RUN}/transcript/llm-calls/{cid}")
+    assert r.status_code == 200
+    assert r.json() == get(client)[0]
+    assert len(r.json()["messages"][0]["content"]) == 3_000 and r.json()["cursor"]
+
+
+def test_single_call_endpoint_404_for_another_runs_call(client):
+    client.db.insert("runs", id="r-other", created_at=ts(0), status="running", problem="p")
+    other = client.db.insert("llm_calls", run_id="r-other", agent="scout", model_key="m",
+                             ts_start=ts(1), status="ok", request_json="{}", response_json="{}")
+    assert client.get(f"/api/runs/{RUN}/transcript/llm-calls/{other}").status_code == 404
+    assert client.get(f"/api/runs/{RUN}/transcript/llm-calls/99999").status_code == 404
+    assert client.get("/api/runs/nope/transcript/llm-calls/1").status_code == 404

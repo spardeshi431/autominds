@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { getTranscriptCall } from "../api";
 import { clock, compact, dash, prettyJson } from "../format";
 import type { TranscriptItem as Item } from "../types";
 
@@ -29,8 +32,34 @@ function toolCall(tc: unknown, i: number) {
   );
 }
 
-export function LlmCallItem({ item }: { item: Item }) {
+function Prompt({ messages, loading, error }: { messages: Item["messages"]; loading: boolean; error: Error | null }) {
+  return (
+    <>
+      {loading ? <p className="muted">Loading prompt…</p> : null}
+      {error ? <p role="alert" className="form-error">{error.message}</p> : null}
+      {(messages ?? []).map((m, i) => (
+        <details key={i} className="tx-msg" open={m.role !== "system" && m.content.length <= COLLAPSE_OVER}>
+          <summary><strong>{roleLabel(m.role)}</strong> <span className="muted">{preview(m.content)}</span></summary>
+          <div className="tx-text">{m.content}</div>
+        </details>
+      ))}
+    </>
+  );
+}
+
+export function LlmCallItem({ item, runId }: { item: Item; runId?: string }) {
   const ok = !item.status || item.status === "ok";
+  const [opened, setOpened] = useState(false);
+  const inline = item.messages ?? null; // a full item already carries its prompt
+  const call = useQuery({
+    queryKey: ["transcript-call", runId ?? "", item.id],
+    queryFn: () => getTranscriptCall(runId ?? "", item.id),
+    enabled: opened && inline === null && !!runId,
+  });
+  const messages = inline ?? call.data?.messages ?? null;
+  const count = item.message_count ?? inline?.length ?? 0;
+  const reply = call.data?.reply ?? item.reply; // the opened call holds the uncut reply and tool calls
+  const toolCalls = call.data?.tool_calls ?? item.tool_calls;
   return (
     <article className="tx-item tx-llm" aria-label="LLM call">
       <header className="tx-head">
@@ -42,14 +71,12 @@ export function LlmCallItem({ item }: { item: Item }) {
         <span className={`badge ${ok ? "badge-ok" : "badge-error"}`}>{item.status ?? "ok"}</span>
         <Meta item={item} />
       </header>
-      {(item.messages ?? []).map((m, i) => (
-        <details key={i} className="tx-msg" open={m.role !== "system" && m.content.length <= COLLAPSE_OVER}>
-          <summary><strong>{roleLabel(m.role)}</strong> <span className="muted">{preview(m.content)}</span></summary>
-          <div className="tx-text">{m.content}</div>
-        </details>
-      ))}
-      {item.reply ? <div className="tx-reply"><strong>Reply</strong><div className="tx-text">{item.reply}</div></div> : null}
-      {(item.tool_calls ?? []).map(toolCall)}
+      <details className="tx-prompt" onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) setOpened(true); }}>
+        <summary>{`Prompt (${count} messages)`}</summary>
+        <Prompt messages={messages} loading={call.isLoading} error={call.isError ? (call.error as Error) : null} />
+      </details>
+      {reply ? <div className="tx-reply"><strong>Reply</strong><div className="tx-text">{reply}</div></div> : null}
+      {(toolCalls ?? []).map(toolCall)}
       {!ok ? <p className="form-error"><strong>Error:</strong> {item.error ?? ""}</p> : null}
     </article>
   );
@@ -121,13 +148,13 @@ function group(items: Item[]): Block[] {
   return blocks;
 }
 
-export function TranscriptStream({ items }: { items: Item[] }) {
+export function TranscriptStream({ items, runId }: { items: Item[]; runId?: string }) {
   return (
     <div className="tx-stream">
       {group(items).map((b) => {
         if (b.kind === "steps") return <AgentStepGroup key={b.steps[0].id} steps={b.steps} />;
         const { item } = b;
-        if (item.kind === "llm_call") return <LlmCallItem key={item.cursor} item={item} />;
+        if (item.kind === "llm_call") return <LlmCallItem key={item.cursor} item={item} runId={runId} />;
         if (item.kind === "command") return <CommandItem key={item.cursor} item={item} />;
         return <EventItem key={item.cursor} item={item} />;
       })}

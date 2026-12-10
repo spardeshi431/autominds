@@ -161,6 +161,7 @@ class TranscriptItem(BaseModel):
     model_key: str | None = None
     prompt_name: str | None = None
     messages: list[TranscriptMessage] | None = None
+    message_count: int | None = None
     reply: str | None = None
     tool_calls: list[Any] | None = None
     tokens_in: int | None = None

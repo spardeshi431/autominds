@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getRun, getTranscript, getTranscriptAgents } from "../api";
@@ -6,7 +7,8 @@ import { useStreamInvalidation } from "../useStreamInvalidation";
 import { TranscriptStream } from "../components/TranscriptItem";
 import type { TranscriptAgent } from "../types";
 
-const PAGE = 500;
+const PAGE = 200;
+const LIVE_DEBOUNCE_MS = 750;
 const TRANSCRIPT_EVENTS = /^(llm\.call|tool\.command|hands\.step|station\.|gate\.result|review\.verdict|decision|error|escalation|fallback|task\.status|human\.|git\.merge|change_request\.)/;
 
 function counts(a: TranscriptAgent): string {
@@ -31,20 +33,49 @@ export default function Transcripts() {
     queryKey: ["transcript", id, agent, task ?? null],
     enabled: agent !== "",
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => getTranscript(id, { agent, task, after: pageParam, limit: PAGE }),
-    getNextPageParam: (last) => (last.length === PAGE ? last[last.length - 1].cursor : undefined),
+    queryFn: ({ pageParam }) => getTranscript(id, { agent, task, after: pageParam, limit: PAGE, bodies: false }),
+    // the cursor of the last item loaded, so fetchNextPage appends whatever came after it (an empty page is fine)
+    getNextPageParam: (_last, pages) => {
+      for (let i = pages.length - 1; i >= 0; i--) { const p = pages[i]; if (p.length) return p[p.length - 1].cursor; }
+      return undefined;
+    },
   });
 
   useStreamInvalidation(stream.events, [
-    { match: (e) => TRANSCRIPT_EVENTS.test(e.type), keys: [["transcript", id], ["transcript-agents", id]] },
+    { match: (e) => TRANSCRIPT_EVENTS.test(e.type), keys: [["transcript-agents", id]] },
   ]);
+
+  // Live updates append: fetch only the items after the last loaded cursor, instead of refetching every page.
+  const fetchRef = useRef(items);
+  fetchRef.current = items;
+  const lastEvent = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    const evs = stream.events;
+    if (!evs.length) { lastEvent.current = 0; return; }
+    const fresh = evs.filter((e) => e.id > lastEvent.current);
+    if (!fresh.length) return;
+    lastEvent.current = fresh[fresh.length - 1].id;
+    if (!fresh.some((e) => TRANSCRIPT_EVENTS.test(e.type))) return;
+    const tick = () => {
+      const q = fetchRef.current;
+      if (!q.data) return; // the first page is not loaded yet: it will include these items
+      if (q.isFetching) { timer.current = setTimeout(tick, LIVE_DEBOUNCE_MS); return; }
+      void q.fetchNextPage();
+    };
+    clearTimeout(timer.current);
+    timer.current = setTimeout(tick, LIVE_DEBOUNCE_MS);
+  }, [stream.events]);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   const select = (next: Record<string, string | null>) => {
     const p = new URLSearchParams(params);
     for (const [k, v] of Object.entries(next)) { if (v) p.set(k, v); else p.delete(k); }
     setParams(p);
   };
-  const all = (items.data?.pages ?? []).flat();
+  const pages = items.data?.pages ?? [];
+  const all = pages.flat();
+  const moreHistory = pages.length > 0 && pages[pages.length - 1].length === PAGE; // the last fetch came back full
 
   return (
     <div className="floor">
@@ -76,8 +107,8 @@ export default function Transcripts() {
             {items.isLoading ? <p className="muted">Loading transcript…</p> : null}
             {items.isError ? <p role="alert" className="form-error">{(items.error as Error).message}</p> : null}
             {!items.isLoading && !items.isError && all.length === 0 ? <p className="muted">No transcript yet for this agent.</p> : null}
-            <TranscriptStream items={all} />
-            {items.hasNextPage ? (
+            <TranscriptStream items={all} runId={id} />
+            {moreHistory ? (
               <button type="button" className="btn" disabled={items.isFetchingNextPage} onClick={() => void items.fetchNextPage()}>Load more</button>
             ) : null}
           </section>

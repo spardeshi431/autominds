@@ -83,6 +83,8 @@ export const getTranscriptAgents = (id: string) =>
   http<TranscriptAgent[]>(`/api/runs/${enc(id)}/transcript/agents`);
 export const getTranscript = (id: string, q: TranscriptQuery = {}) =>
   http<TranscriptItem[]>(`/api/runs/${enc(id)}/transcript${qs(q)}`);
+export const getTranscriptCall = (id: string, callId: number) =>
+  http<TranscriptItem>(`/api/runs/${enc(id)}/transcript/llm-calls/${callId}`);
 export const getLlmCall = (callId: number) => http<LlmCallDetail>(`/api/llm-calls/${callId}`);
 export const getArtifact = (id: string, name: string) =>
   http<string>(`/api/runs/${enc(id)}/artifacts/${enc(name)}`);

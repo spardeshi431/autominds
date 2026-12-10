@@ -1,6 +1,7 @@
 """Login routes and the dependencies that protect the API and gateway when login is on."""
 from __future__ import annotations
 
+import hmac
 import secrets
 from html import escape
 
@@ -9,6 +10,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from autominds.auth import SESSION_COOKIE, SESSION_MAX_AGE_S, PotatoError, User, pkce_pair, safe_next
 
+LOGIN_COOKIE = "autominds_login"
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 GATEWAY_REFUSAL = "the model gateway only accepts local callers while login is on"
 
@@ -74,16 +76,30 @@ def login(request: Request, next: str | None = None):
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
     auth.pending.put(state, verifier, safe_next(next))
-    return RedirectResponse(auth.client.authorize_url(state, challenge), status_code=302)
+    resp = RedirectResponse(auth.client.authorize_url(state, challenge), status_code=302)
+    # binds the login to this browser, so a callback URL handed to someone else is refused
+    resp.set_cookie(LOGIN_COOKIE, state, max_age=600, path="/auth", httponly=True, samesite="lax",
+                    secure=auth.cfg.secure_cookie)
+    return resp
 
 
 @login_router.get("/auth/callback")
 def callback(request: Request, code: str | None = None, state: str | None = None,
              error: str | None = None):
     auth = request.app.state.auth
-    pending = auth.pending.pop(state) if state else None
+    resp = _finish_login(request, auth, code, state, error)
+    resp.delete_cookie(LOGIN_COOKIE, path="/auth", httponly=True, samesite="lax",
+                       secure=auth.cfg.secure_cookie)
+    return resp
+
+
+def _finish_login(request: Request, auth, code: str | None, state: str | None, error: str | None):
+    bound = request.cookies.get(LOGIN_COOKIE)
+    pending = None
+    if state and bound and hmac.compare_digest(bound.encode(), state.encode()):
+        pending = auth.pending.pop(state)
     if pending is None or (not code and not error):
-        return _page("Sign-in expired — try again",
+        return _page("Sign-in expired \u2014 try again",
                      '<p><a href="/auth/login">Sign in again</a></p>', 400)
     verifier, next_path = pending
     try:
@@ -91,13 +107,13 @@ def callback(request: Request, code: str | None = None, state: str | None = None
             raise PotatoError(str(error)[:200])
         tokens = auth.client.exchange_code(code, verifier)
         profile = auth.client.userinfo(tokens["access_token"])
+        if not auth.cfg.allows(profile["email"]):
+            return _page("This account isn't allowed to use this AutoMinds",
+                         f'<p>{escape(profile["email"])}</p>', 403)
+        cookie = auth.sessions.create(tokens, profile)
     except PotatoError as e:
         return _page("Couldn't reach Potato to finish signing in",
                      f'<p>{escape(e.message)}</p><p><a href="/auth/login">Try again</a></p>', 502)
-    if not auth.cfg.allows(profile["email"]):
-        return _page("This account isn't allowed to use this AutoMinds",
-                     f'<p>{escape(profile["email"])}</p>', 403)
-    cookie = auth.sessions.create(tokens, profile)
     resp = RedirectResponse(next_path, status_code=302)
     resp.set_cookie(SESSION_COOKIE, cookie, max_age=SESSION_MAX_AGE_S, path="/", httponly=True,
                     samesite="lax", secure=auth.cfg.secure_cookie)

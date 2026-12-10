@@ -20,7 +20,7 @@ from autominds.app import (
     load_dotenv,
     lock_held_message,
 )
-from autominds.auth import network_warning
+from autominds.auth import AuthConfigError, network_warning
 from autominds.config import AppConfig, load_config
 from autominds.db import DB
 from autominds.events import EventBus
@@ -115,7 +115,11 @@ def serve(port: int = typer.Option(None, "--port", help="Bind port (default from
     """Run the AutoMinds server (gateway, API, portal)."""
     cfg = _load(port)
     lock = _lock_or_exit(cfg)
-    web = create_app(cfg, lock=lock)
+    try:
+        web = create_app(cfg, lock=lock)
+    except AuthConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(EXIT_LOCKED) from None  # 3: the watchdog does not restart a config error
     warning = network_warning(host, web.state.auth is not None)
     if warning:
         typer.echo(f"warning: {warning}", err=True)

@@ -28,6 +28,8 @@ CHECK_EVERY_S = 600
 PENDING_TTL_S = 600
 SESSION_MAX_AGE_S = 2_592_000
 RETRY_AFTER_S = 60
+MAX_PENDING = 1000
+DEFAULT_EXPIRES_IN_S = 604_800
 DEFAULT_BASE_URL = "https://potato.coditas.org"
 _TRUE = {"1", "true", "yes", "on"}
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -162,8 +164,11 @@ class PotatoClient:
             "client_id": self.cfg.client_id, "client_secret": self.cfg.client_secret}), "access_token")
 
     def userinfo(self, access_token: str) -> dict:
-        return self._need(self._send("GET", "/auth/userinfo",
+        data = self._need(self._send("GET", "/auth/userinfo",
                                      headers={"Authorization": f"Bearer {access_token}"}), "email")
+        if not isinstance(data["email"], str):
+            raise PotatoUnreachable("Potato answer has an invalid email")
+        return data
 
     def logout(self, access_token: str, refresh_token: str) -> None:
         self._send("POST", "/auth/logout", json={"refresh_token": refresh_token},
@@ -191,6 +196,8 @@ class PendingLogins:
         with self._lock:
             self._items = {k: v for k, v in self._items.items() if v[0] > now}
             self._items[state] = (now + PENDING_TTL_S, verifier, next_path)
+            while len(self._items) > MAX_PENDING:
+                del self._items[next(iter(self._items))]  # dicts keep insertion order: oldest first
 
     def pop(self, state: str) -> tuple[str, str] | None:
         with self._lock:
@@ -219,7 +226,11 @@ class SessionStore:
             return self._locks.setdefault(sid, threading.Lock())
 
     def _expires(self, tokens: dict) -> str:
-        return self._iso(self._clock() + float(tokens.get("expires_in") or 0))
+        try:
+            seconds = float(tokens.get("expires_in") or 0)
+        except (TypeError, ValueError):
+            seconds = DEFAULT_EXPIRES_IN_S
+        return self._iso(self._clock() + seconds)
 
     def create(self, tokens: dict, profile: dict) -> str:
         cookie = secrets.token_urlsafe(32)

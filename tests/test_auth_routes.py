@@ -1,4 +1,4 @@
-import json
+import logging
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from autominds import app as app_mod
 from autominds.app import create_app
+from autominds import cli
 from autominds.auth import AuthConfig, AuthConfigError
 from autominds.config import load_config
 from tests.conftest import REPO_ROOT
@@ -108,7 +109,8 @@ def test_callback_state_is_single_use(tmp_cfg):
 def test_callback_disallowed_email(tmp_cfg):
     c, _, _ = make(tmp_cfg, auth_cfg=on(POTATO_ALLOWED_EMAILS="bob@coditas.com"))
     _, r = login(c)
-    assert r.status_code == 403 and "ann@coditas.com" in r.text and "set-cookie" not in r.headers
+    assert r.status_code == 403 and "ann@coditas.com" in r.text
+    assert not any(h.startswith("autominds_session=") for h in r.headers.get_list("set-cookie"))
 
 
 def test_callback_potato_rejects(tmp_cfg):
@@ -178,3 +180,113 @@ def test_gateway_loopback_only_when_on(tmp_cfg):
     off = TestClient(create_app(tmp_cfg, recover=False, auth_cfg=AuthConfig.from_env(8100, {})),
                      client=("10.0.0.5", 1))
     assert off.get("/g/r/-/-/v1/models").status_code != 403
+
+
+def _state(c, **kw):
+    r = c.get("/auth/login", follow_redirects=False)
+    return parse_qs(urlparse(r.headers["location"]).query)["state"][0], r
+
+
+def test_login_sets_browser_binding_cookie(tmp_cfg):
+    c, _, _ = make(tmp_cfg)
+    state, r = _state(c)
+    sc = r.headers["set-cookie"]
+    assert sc.startswith(f"autominds_login={state}") and "HttpOnly" in sc and "SameSite=lax" in sc
+    assert "Path=/auth" in sc and "Max-Age=600" in sc and "Secure" not in sc
+
+
+def test_callback_requires_matching_login_cookie(tmp_cfg):
+    c, _, _ = make(tmp_cfg)
+    state, _ = _state(c)
+    c.cookies.clear()
+    r = c.get("/auth/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 400 and "Sign-in expired" in r.text
+    c.cookies.set("autominds_login", "other-state", path="/auth")
+    r = c.get("/auth/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 400
+    c.cookies.clear()
+    c.cookies.set("autominds_login", state, path="/auth")  # the pending login was not consumed
+    r = c.get("/auth/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 302 and "autominds_session=" in r.headers["set-cookie"]
+    assert "autominds_login=" in r.headers["set-cookie"] or any(
+        "autominds_login" in h and "Max-Age=0" in h for h in r.headers.get_list("set-cookie"))
+
+
+def test_callback_clears_login_cookie_on_every_outcome(tmp_cfg):
+    c, _, _ = make(tmp_cfg, auth_cfg=on(POTATO_ALLOWED_EMAILS="bob@coditas.com"))
+    _, r = login(c)
+    assert r.status_code == 403
+    cleared = [h for h in r.headers.get_list("set-cookie") if h.startswith("autominds_login=")]
+    assert cleared and "Max-Age=0" in cleared[0] and "Path=/auth" in cleared[0]
+
+
+def test_malformed_potato_answers_are_502_or_ok(tmp_cfg):
+    def handler(email, expires):
+        def h(req):
+            if req.url.path == "/auth/token":
+                return httpx.Response(200, json={"access_token": "acc1", "refresh_token": "ref1",
+                                                 "expires_in": expires})
+            return httpx.Response(200, json={"email": email, "name": "Ann"})
+        return h
+    app = create_app(tmp_cfg, recover=False, auth_cfg=on(),
+                     potato_transport=httpx.MockTransport(handler(123, 3600)))
+    _, r = login(TestClient(app, client=LOCAL))
+    assert r.status_code == 502
+    app = create_app(tmp_cfg, recover=False, auth_cfg=on(),
+                     potato_transport=httpx.MockTransport(handler("ann@coditas.com", "soon")))
+    _, r = login(TestClient(app, client=LOCAL))
+    assert r.status_code == 302 and "autominds_session=" in r.headers["set-cookie"]
+
+
+def test_no_secrets_in_any_callback_body_or_log(tmp_cfg, caplog):
+    caplog.set_level(logging.DEBUG)
+    def reject(req):
+        return httpx.Response(400, json={"error_description": "bad code"})
+    bodies, cookies = [], []
+    c, _, _ = make(tmp_cfg)
+    state, r = login(c)
+    bodies.append(r.text)
+    cookies.append(c.cookies.get("autominds_session"))
+    bodies.append(c.get("/auth/callback", params={"code": "c1", "state": state}).text)  # 400
+    c2, _, _ = make(tmp_cfg, auth_cfg=on(POTATO_ALLOWED_EMAILS="bob@coditas.com"))
+    bodies.append(login(c2)[1].text)  # 403
+    c3 = TestClient(create_app(tmp_cfg, recover=False, auth_cfg=on(),
+                               potato_transport=httpx.MockTransport(reject)), client=LOCAL)
+    bodies.append(login(c3)[1].text)  # 502
+    assert cookies[0] and all(bodies[1:])  # the 302 body is empty; the three error pages are not
+    for secret in ("acc1", "ref1", SECRET, cookies[0]):
+        assert all(secret not in b for b in bodies)
+        assert secret not in caplog.text
+
+
+def test_secure_cookies_when_redirect_is_https(tmp_cfg):
+    c, _, _ = make(tmp_cfg, auth_cfg=on(POTATO_REDIRECT_URI="https://am.example/auth/callback"))
+    c.base_url = "https://testserver"  # Secure cookies are only sent over https
+    state, r = _state(c)
+    assert "Secure" in r.headers["set-cookie"]
+    r = c.get("/auth/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    assert all("Secure" in h for h in r.headers.get_list("set-cookie")) and r.status_code == 302
+
+
+def test_callback_error_text_is_escaped(tmp_cfg):
+    c, _, _ = make(tmp_cfg)
+    state, _ = _state(c)
+    r = c.get("/auth/callback", params={"error": "<script>x</script>", "state": state})
+    assert r.status_code == 502 and "&lt;script&gt;" in r.text and "<script>" not in r.text
+
+
+def test_logout_cookie_path(tmp_cfg):
+    c, _, _ = make(tmp_cfg)
+    login(c)
+    sc = c.post("/auth/logout").headers["set-cookie"]
+    assert "Max-Age=0" in sc and "Path=/" in sc
+
+
+def test_serve_exits_3_on_auth_config_error(tmp_cfg, monkeypatch):
+    from typer.testing import CliRunner
+    monkeypatch.setenv("POTATO_AUTH", "true")
+    monkeypatch.setattr(cli, "_load", lambda port=None: tmp_cfg)
+    monkeypatch.setattr(cli, "_lock_or_exit", lambda cfg: None)
+    monkeypatch.setattr(cli.uvicorn, "run", lambda *a, **k: pytest.fail("server started"))
+    res = CliRunner().invoke(cli.app, ["serve"])
+    assert res.exit_code == 3 and "POTATO_CLIENT_ID and POTATO_CLIENT_SECRET" in res.output

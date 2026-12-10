@@ -182,6 +182,13 @@ def test_pending_logins_single_use_and_ttl(clock):
     assert p.pop("s") is None
 
 
+def test_pending_logins_are_capped(clock):
+    p = PendingLogins(clock=clock)
+    for i in range(1001):
+        p.put(f"s{i}", "v", "/")
+    assert len(p._items) == 1000 and p.pop("s0") is None and p.pop("s1") == ("v", "/")
+
+
 def test_session_round_trip(db, potato, clock):
     store, _ = make_store(db, potato, clock)
     cookie = store.create(TOKENS, potato.profile)

@@ -87,7 +87,7 @@ All in `config/` (override the directory with `AUTOMINDS_CONFIG`).
 
 The Models page can connect the organizers' models without editing YAML. Open **Models** and use **Connect models**:
 
-1. Enter a provider name, its base URL (for example `https://host/v1`) and the API key, then **Discover models**. This calls `GET {base URL}/models` with the key and lists the ids; errors are shown inline. Tick the models to use, or type an id and **Add**. Per model you can edit the key, the family (blank = guessed from the id) and the open-weight flag. **Add provider** repeats this for another provider.
+1. Enter a provider name, its base URL (for example `https://host/v1`) and the API key, then **Discover models**. This calls `GET {base URL}/models` with the key and lists the ids; errors are shown inline. Up to 8 discovered ids are pre-ticked (more than 8: tick the ones you want); ids that look like embedding, rerank, speech or guard models (`embed`, `rerank`, `whisper`, `tts`, `guard`, `moderation`) are listed but never pre-ticked, so untick anything that is not a chat model. You can also type an id and **Add**. Per model you can edit the model key (its short name), the family (blank = guessed from the id) the open-weight flag and **JSON mode** (on by default; untick it for a server that rejects `response_format`, then **Save & use**). **Add provider** repeats this for another provider.
 2. **Preview ladders** shows the automatic role ladders without saving. **Save & use** writes the set and applies it immediately, to new and running runs.
 3. Check **Role ladders** below it (see next section), then press **Test** on each model in the models table.
 
@@ -95,9 +95,9 @@ Behaviour:
 
 - The portal set is stored in `data/models.local.yaml` and **replaces `config/models.yaml` while that file exists**. `competition_mode` always comes from `config/models.yaml`, so closed models are still refused in competition mode and at least one open-weight model is required.
 - API keys are stored in `data/secrets.env` (mode 0600, one `AUTOMINDS_KEY_<PROVIDER>` line per provider) and loaded at startup. The portal never shows a key again, only "key set ...abcd" (the last 4 characters; "key set ...set" for short keys). Leave the key box empty on a later save to keep the stored key. A stored key is only reused for the same base URL, so after changing the URL type the key again; renaming a provider also asks for its key again. Re-running Discover keeps the models you unchecked unchecked.
-- **Use config file instead** (with a confirmation) deletes the overlay and goes back to `config/models.yaml` immediately. Stored keys are kept. The page header badge shows which source is active (Portal or Config file).
+- **Use config file instead** (with a confirmation) deletes the overlay and goes back to `config/models.yaml` immediately. Stored keys are kept. The **Active model set** card shows which source is active (Portal or Config file). Ladders of a config-file set are read-only on the Models page: edit `config/models.yaml`, or connect models.
 - If a model is removed while a run is in progress, its calls fall back down the role's ladder and a `fallback` event is logged.
-- `autominds models test` and `autominds probe` (CLI) read `config/models.yaml` only, not the portal set; with portal-connected models use the **Test** and **Run probe** buttons on the Models page.
+- `autominds models test`, `autominds probe`, `run`, `resume` and `serve` use the active model set (the portal set when one exists and loads, otherwise `config/models.yaml`); `autominds bench --models PATH` keeps the models file you give it. After `autominds probe` with a portal set active, apply the result with **Auto-assign**, then **Save ladders**, on the Models page.
 - API: `GET`, `PUT` and `DELETE /api/model-set`, `POST /api/model-set/discover`, `POST /api/model-set/auto-assign`.
 
 ### Role ladders
@@ -107,7 +107,7 @@ A role ladder is the ordered list of models one factory role may use. The first 
 - **1 model**: it takes every role, with a warning (no fallback, no escalation, the reviewer is the same model as the developer).
 - **2 models**: the coding model (or the larger one) is the developer and the other reviews; the larger plans and analyses; the smaller or faster one does scout, standards, qa, reporter and probe. Each ladder has both models.
 - **3 or more**: developer ladder puts coding models first, then largest; reviewer puts models from a different family than the developer's first choice first; planner and analyst go largest first; light roles (scout, standards, qa, reporter, probe) go fast or small first. At most 3 models per ladder.
-- Size is read from the id (`480B`, `70b`), then a built-in table for known ids without a size (DeepSeek-V3, Kimi-K2, GLM-4.x and others), otherwise the median of the known sizes. If the latest probe batch covers all usable models, probe scores rank them instead.
+- Size is read from the id (`480B`, `70b`), then a built-in table for known ids without a size (DeepSeek-V3, Kimi-K2, GLM-4.x and others), otherwise the median of the known sizes. If the latest probe batch covers all usable models with at least one positive score each, probe scores rank them instead (an all-zero batch, for example from a dead key, is ignored).
 
 On the Models page, **Role ladders** lets you edit each role: move a model up or down, remove it with the x button (a ladder keeps at least 1 model), **Add model** (at most 3 per role), **Auto-assign** to preview the automatic proposal, and **Save ladders** to apply. "What is a role ladder?" opens the same explanation in the portal, and each role shows what it does and why its ladder was chosen.
 

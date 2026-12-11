@@ -1,4 +1,4 @@
-"""Audited shell runner: deny-list, process-group timeout, tool_commands row + event."""
+"""Audited shell runner: deny-list, process-group timeout and abort, tool_commands row + event."""
 from __future__ import annotations
 
 import os
@@ -17,6 +17,9 @@ from autominds.events import EventBus, EventType
 TAIL_CHARS = 20_000
 DRAIN_TIMEOUT_S = 10
 READ_CHUNK = 65536
+CANCEL_POLL_S = 0.2  # how soon an abort reaches a running command
+ABORTED_EXIT = 130  # a command killed by an abort, as after Ctrl-C
+ABORTED_NOTE = "[aborted by request]"
 NON_INTERACTIVE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/true",
                        "GCM_INTERACTIVE": "never", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
 
@@ -64,6 +67,27 @@ def untrusted_env() -> dict[str, str]:
     return env
 
 
+def wait_or_cancel(proc: subprocess.Popen, timeout_s: float,
+                   cancel: threading.Event | None) -> int | None:
+    """proc's exit code, or None once `cancel` is set; raises TimeoutExpired after timeout_s.
+
+    With a cancel event the wait runs in CANCEL_POLL_S slices, so an abort is seen at once.
+    Killing the process group is the caller's job.
+    """
+    if cancel is None:
+        return proc.wait(timeout=timeout_s)
+    deadline = time.monotonic() + timeout_s
+    while not cancel.is_set():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+        try:
+            return proc.wait(timeout=min(CANCEL_POLL_S, left))
+        except subprocess.TimeoutExpired:
+            continue
+    return None
+
+
 @dataclass
 class CmdResult:
     exit_code: int
@@ -77,10 +101,15 @@ class CommandDenied(Exception):
 
 
 class Shell:
-    def __init__(self, db: DB, bus: EventBus, deny_patterns: list[str], default_timeout_s: int = 900):
+    def __init__(self, db: DB, bus: EventBus, deny_patterns: list[str], default_timeout_s: int = 900,
+                 cancel: threading.Event | None = None):
         self.db = db
         self.bus = bus
         self.default_timeout_s = default_timeout_s
+        # the run's abort: once set, a running repo command is killed at once (exit 130). The
+        # factory's own trusted git commands always finish: they are short, and a git write
+        # killed half-way would leave a lock or a half-made merge behind.
+        self.cancel = cancel
         self._deny = []
         for p in deny_patterns:
             try:
@@ -110,9 +139,13 @@ class Shell:
 
         reader = threading.Thread(target=pump, name="autominds-shell-reader", daemon=True)
         reader.start()
-        timed_out, code = False, 124
-        try:
-            code = proc.wait(timeout=timeout)  # the command's exit, not EOF on its output pipe
+        timed_out, aborted, code = False, False, 124
+        try:  # the command's exit, not EOF on its output pipe
+            exited = wait_or_cancel(proc, timeout, None if trusted else self.cancel)
+            if exited is None:  # aborted: the group dies below, as on a timeout
+                aborted, code = True, ABORTED_EXIT
+            else:
+                code = exited
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
@@ -127,6 +160,8 @@ class Shell:
         # else: a grandchild in its own session still holds the pipe; keep what was read
         duration_ms = int((time.monotonic() - start) * 1000)
         text = b"".join(list(chunks)).decode("utf-8", errors="replace")
+        if aborted:
+            text += ("" if not text or text.endswith("\n") else "\n") + ABORTED_NOTE
         cid = self.db.insert(
             "tool_commands", run_id=run_id, agent=agent, task_id=task_id, ts=now_iso(), cmd=cmd,
             cwd=str(cwd), exit_code=code, duration_ms=duration_ms, timed_out=int(timed_out),
@@ -134,5 +169,5 @@ class Shell:
         )
         self.bus.emit(run_id, EventType.TOOL_COMMAND, agent, f"{cmd[:200]} → exit {code}",
                       task_id=task_id, exit_code=code, duration_ms=duration_ms,
-                      timed_out=timed_out, command_id=cid)
+                      timed_out=timed_out, command_id=cid, **({"aborted": True} if aborted else {}))
         return CmdResult(code, text, duration_ms, timed_out)

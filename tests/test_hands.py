@@ -208,6 +208,76 @@ def test_run_streaming_survives_failing_on_line(tmp_path, bus):
     assert len(errs) == 1 and "bad handler" in errs[0]["summary"]
 
 
+def _group_gone(pgid: int) -> bool:
+    import time
+    for _ in range(50):  # a killed child may linger briefly as a zombie
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_run_streaming_cancel_kills_the_group_at_once(tmp_path, bus):
+    """An abort stops the coding agent now: exit 130, not a timeout, the group is killed."""
+    import threading
+    import time
+    from autominds.hands.base import run_streaming
+    pids: list[str] = []
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    t0 = time.monotonic()
+    code, timed_out = run_streaming(
+        bus, "run-1", 1, ["bash", "-c", "echo $$; sleep 30 & sleep 30"], "cmd", tmp_path,
+        {"PATH": os.environ["PATH"]}, 60, pids.append, cancel=cancel)
+    assert time.monotonic() - t0 < 3
+    assert (code, timed_out) == (130, False)
+    assert _group_gone(int(pids[0]))
+    row = bus.db.one("SELECT exit_code, timed_out FROM tool_commands")
+    assert (row["exit_code"], row["timed_out"]) == (130, 0)
+
+
+def test_run_streaming_with_an_unset_cancel_keeps_the_exit_code(tmp_path, bus):
+    import threading
+    from autominds.hands.base import run_streaming
+    code, timed_out = run_streaming(
+        bus, "run-1", 1, ["bash", "-c", "exit 3"], "cmd", tmp_path, {"PATH": os.environ["PATH"]},
+        30, lambda line: None, cancel=threading.Event())
+    assert (code, timed_out) == (3, False)
+
+
+def test_opencode_cancel_returns_aborted_by_request(tmp_path, bus, cfg):
+    import threading
+    import time
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    work = tmp_path / "work"
+    work.mkdir()
+    t0 = time.monotonic()
+    res = _oc(tmp_path, bus, cfg).run(_brief(goal="sleep:30"), work, "qwen3-coder",
+                                      "http://127.0.0.1:8100", 60, 1, cancel=cancel)
+    assert time.monotonic() - t0 < 3
+    assert not res.ok and res.error == "aborted by request"
+
+
+def test_miniswe_cancel_returns_aborted_by_request(tmp_path, bus, cfg):
+    import threading
+    import time
+    py = tmp_path / "sleepy"
+    py.write_text("#!/bin/bash\nsleep 30\n")
+    py.chmod(py.stat().st_mode | stat.S_IEXEC)
+    work = tmp_path / "work"
+    work.mkdir()
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    t0 = time.monotonic()
+    res = MiniSweHands(bus, tmp_path / "runs", cfg.models, python=str(py)).run(
+        _brief(), work, "qwen3-coder", "http://gw", 60, 2, cancel=cancel)
+    assert time.monotonic() - t0 < 3
+    assert not res.ok and res.error == "aborted by request"
+
+
 CACHE_VARS = ("MAVEN_USER_HOME", "MAVEN_ARGS", "GRADLE_USER_HOME", "PIP_CACHE_DIR")
 
 

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from autominds.config import ModelNotAllowed, ModelsConfig, UnknownModel
 from autominds.events import EventBus, EventType
-from autominds.hands.base import HandsResult, build_cache_env, child_env, gateway_base, run_streaming
+from autominds.hands.base import (ABORTED, HandsResult, build_cache_env, child_env, gateway_base,
+                                  run_streaming, was_aborted)
 from autominds.hands.brief import TaskBrief
 from autominds.stations.standards import _read_doc
 
@@ -75,7 +77,8 @@ class OpenCodeHands:
                 encoding="utf-8")
 
     def run(self, brief: TaskBrief, workdir: Path, model_key: str, gateway_url: str,
-            timeout_s: int, attempt: int) -> HandsResult:
+            timeout_s: int, attempt: int,
+            cancel: threading.Event | None = None) -> HandsResult:
         run_id, n = brief.run_id, brief.task_id
         hands_dir = (self.runs_dir / run_id / "hands").resolve()
         home = hands_dir / "home"
@@ -116,9 +119,11 @@ class OpenCodeHands:
 
             code, timed_out = run_streaming(
                 self.bus, run_id, n, argv, " ".join([*tail, "<brief>"]), Path(workdir), env,
-                timeout_s, on_line)
+                timeout_s, on_line, cancel)
         error = None
-        if timed_out:
+        if was_aborted(code, cancel):
+            error = ABORTED
+        elif timed_out:
             error = f"timeout after {timeout_s}s"
         elif code != 0:
             error = f"opencode exited with code {code}"

@@ -43,6 +43,7 @@ class FakeOrchestrator:
 
     def pause(self, run_id):
         self.paused.append(run_id)
+        return True  # a new request
 
 
 @pytest.fixture
@@ -246,6 +247,58 @@ def test_control_counts_as_human_intervention(client_with_fake_orchestrator):
     assert db.one("SELECT human_inputs AS n FROM runs WHERE id='r-1'")["n"] == 1
     assert c.post("/api/runs/nope/pause").status_code == 404
     assert c.post("/api/runs/r-1/explode").status_code == 422
+
+
+ABORT_REQUESTED = "abort requested — stopping the current step"
+PAUSE_REQUESTED = "pause requested — stopping after the current step"
+
+
+def _busy_run(c, monkeypatch):
+    """A running run whose step stays busy until the run's cancel event is set, as a coding
+    agent would."""
+    orch = c.app_.state.orchestrator
+    monkeypatch.setattr(orch, "_run", lambda run_id, resuming: orch._cancel[run_id].wait(30))
+    rid = orch.create_run("busy run", None)
+    orch.start(rid)
+    return orch, rid
+
+
+def _human_inputs(db, rid):
+    return db.one("SELECT human_inputs AS n FROM runs WHERE id=?", (rid,))["n"]
+
+
+def _decisions(db, rid):
+    return [e["summary"] for e in db.query(
+        "SELECT summary FROM events WHERE run_id=? AND type='decision' ORDER BY id", (rid,))]
+
+
+def test_repeated_abort_counts_once_and_shows_pending(client_seeded, monkeypatch):
+    c, db = client_seeded, client_seeded.db
+    orch, rid = _busy_run(c, monkeypatch)
+    assert c.get(f"/api/runs/{rid}").json()["stop_pending"] is None
+    assert c.post(f"/api/runs/{rid}/abort").status_code == 204
+    assert c.post(f"/api/runs/{rid}/abort").status_code == 204
+    assert _human_inputs(db, rid) == 1
+    assert _decisions(db, rid).count(ABORT_REQUESTED) == 1
+    assert _decisions(db, rid).count("human intervention: abort") == 1
+    assert c.get(f"/api/runs/{rid}").json()["stop_pending"] == "abort"
+    assert orch._cancel[rid].is_set()  # the running step is told to stop now
+
+
+def test_repeated_pause_counts_once_and_an_abort_upgrades_it(client_seeded, monkeypatch):
+    c, db = client_seeded, client_seeded.db
+    orch, rid = _busy_run(c, monkeypatch)
+    for _ in range(2):
+        assert c.post(f"/api/runs/{rid}/pause").status_code == 204
+    assert _human_inputs(db, rid) == 1
+    assert _decisions(db, rid).count(PAUSE_REQUESTED) == 1
+    assert c.get(f"/api/runs/{rid}").json()["stop_pending"] == "pause"
+    assert not orch._cancel[rid].is_set()  # a pause lets the running step finish
+    assert c.post(f"/api/runs/{rid}/abort").status_code == 204  # an upgrade: a new request
+    assert c.post(f"/api/runs/{rid}/pause").status_code == 204  # never a downgrade
+    assert _human_inputs(db, rid) == 2
+    assert c.get(f"/api/runs/{rid}").json()["stop_pending"] == "abort"
+    assert _decisions(db, rid).count(ABORT_REQUESTED) == 1
 
 
 def test_agent_cards_union_and_station_mapped_time(client_seeded):

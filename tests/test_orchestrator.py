@@ -3,6 +3,8 @@ import shutil
 import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -317,6 +319,110 @@ def test_abort_of_paused_run_is_final(orch_env, monkeypatch):
         env.orch.resume(rid)
 
 
+ABORT_REQUESTED = "abort requested — stopping the current step"
+PAUSE_REQUESTED = "pause requested — stopping after the current step"
+SLOW_TEST = {"tests/test_slow.py": "import time\n\n\ndef test_slow():\n    time.sleep(60)\n"}
+
+
+def _entered(env, rid):
+    return [e["payload"]["station"] for e in _events(env, rid, "station.enter")]
+
+
+def _decisions(env, rid):
+    return [e["summary"] for e in _events(env, rid, "decision")]
+
+
+def _start_blocked(env, key=(1, 0)):
+    """A run whose coding agent is busy (blocked) on its first step."""
+    env.hands.block_on = {key}
+    rid = env.create(_plan(_task(1)))
+    env.orch.start(rid)
+    assert env.hands.entered.wait(TIMEOUT)
+    return rid
+
+
+def test_abort_kills_the_running_hands_and_stops_at_once(orch_env):
+    env = orch_env
+    rid = _start_blocked(env)
+    t0 = time.monotonic()
+    assert env.orch.abort(rid) is True
+    assert env.orch.abort(rid) is False  # already pending: the same request, not a new one
+    assert env.orch.stop_pending(rid) == "abort"
+    assert env.orch.wait(rid, timeout_s=5) == "aborted"
+    assert time.monotonic() - t0 < 5
+    assert env.hands.cancelled == [(1, 0)]
+    assert "gate" not in _entered(env, rid)  # nothing runs after the kill
+    assert not env.db.query("SELECT 1 FROM stations WHERE run_id=? AND name IN "
+                            "('gate', 'reviewer', 'merge')", (rid,))
+    assert _decisions(env, rid).count(ABORT_REQUESTED) == 1
+    assert _tasks(env, rid)[1]["attempts"] == 0  # an abort is no failed attempt
+    assert len(_events(env, rid, "run.aborted")) == 1
+    assert env.orch.stop_pending(rid) is None
+    assert env.orch.abort(rid) is False  # a finished run: nothing to do
+
+
+def test_pause_lets_the_running_hands_finish_then_stops(orch_env):
+    env = orch_env
+    env.hands.script[(1, 0)] = MUL
+    rid = _start_blocked(env)
+    assert env.orch.pause(rid) is True
+    assert env.orch.pause(rid) is False
+    assert env.orch.stop_pending(rid) == "pause"
+    time.sleep(0.5)  # a pause never interrupts the step: the hands keep working
+    cancel = env.hands.calls[0]["cancel"]
+    assert cancel is not None and not cancel.is_set() and not env.hands.cancelled
+    assert env.orch._threads[rid].is_alive()
+    env.hands.release.set()
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "paused"
+    assert not env.hands.cancelled and "gate" not in _entered(env, rid)
+    assert _decisions(env, rid).count(PAUSE_REQUESTED) == 1
+    assert env.orch.stop_pending(rid) is None
+    # a resumed run gets a fresh cancel event: an old one, even set, cannot reach it
+    cancel.set()
+    env.hands.block_on.clear()
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    fresh = env.hands.calls[-1]["cancel"]
+    assert fresh is not None and fresh is not cancel and not fresh.is_set()
+    assert _tasks(env, rid)[1]["status"] == "merged"
+
+
+def test_a_pending_pause_upgrades_to_abort_never_back(orch_env):
+    env = orch_env
+    rid = _start_blocked(env)
+    assert env.orch.pause(rid) is True
+    assert env.orch.abort(rid) is True  # an upgrade is a new request
+    assert env.orch.pause(rid) is False  # an abort is never downgraded
+    assert env.orch.stop_pending(rid) == "abort"
+    assert env.orch.wait(rid, timeout_s=5) == "aborted"
+    assert env.hands.cancelled == [(1, 0)]
+    assert _decisions(env, rid).count(PAUSE_REQUESTED) == 1
+    assert _decisions(env, rid).count(ABORT_REQUESTED) == 1
+
+
+def test_abort_kills_a_running_gate_command(orch_env, monkeypatch):
+    env = orch_env
+    fired = []
+
+    def abort_soon(run_id):
+        def go():
+            fired.append(time.monotonic())
+            env.orch.abort(run_id)
+        threading.Timer(1.5, go).start()
+
+    _on_event(env, monkeypatch, lambda t, p: t == "station.enter" and p.get("station") == "gate",
+              abort_soon)
+    env.hands.script[(1, 0)] = {**MUL, **SLOW_TEST}  # the gate's test run would take a minute
+    rid = env.create(_plan(_task(1)))
+    env.orch.start(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "aborted"
+    assert fired and time.monotonic() - fired[0] < 5
+    killed = env.db.query("SELECT output_tail FROM tool_commands WHERE run_id=? AND agent='gate' "
+                          "AND exit_code=130", (rid,))
+    assert killed and all(r["output_tail"].endswith("[aborted by request]") for r in killed)
+    assert "reviewer" not in _entered(env, rid) and "merge" not in _entered(env, rid)
+
+
 def test_budget_exhausted_disables_escalation(orch_env):
     env = orch_env
     env.cfg.factory.limits.run_token_budget = 100
@@ -571,6 +677,21 @@ def test_orchestrator_adds_coverage_task_once(orch_env):
     assert (env.cfg.factory.runs_dir / rid / "artifacts" / "REPORT.md").exists()
     assert json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "plan.json").read_text())["version"] == 2
     assert len(env.hands.calls) == 2  # no second coverage task although AC-2 stayed uncovered
+
+
+def test_abort_in_final_qa_adds_no_coverage_task(orch_env, monkeypatch):
+    env = orch_env
+    plan, spec = _coverage_env(env, [[("AC-1", ["tests/test_ops.py::test_add"])]])
+    ops_test = {"tests/test_ops.py": "from calc.ops import add\n\n\ndef test_add():\n"
+                                     "    assert add(1, 2) == 3\n"}
+    _on_event(env, monkeypatch,
+              lambda t, p: t == "station.enter" and p.get("station") == "final_qa", env.orch.abort)
+    rid, status = env.run(plan, {(1, 0): ops_test}, spec=spec, reviews=[APPROVE])
+    assert status == "aborted"
+    assert "coverage task added" not in _decisions(env, rid)
+    assert sorted(_tasks(env, rid)) == [1] and len(env.hands.calls) == 1
+    assert env.db.query("SELECT 1 FROM tool_commands WHERE run_id=? AND agent='qa' AND "
+                        "exit_code=130", (rid,))  # its test run was killed
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")

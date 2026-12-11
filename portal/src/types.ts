@@ -119,6 +119,9 @@ export interface RunOptions {
   final_qa: boolean;
 }
 
+// A pause or abort requested while the run works on toward it; null once it has stopped.
+export type StopPending = "pause" | "abort" | null;
+
 export interface RunDetail {
   run: RunRow;
   metrics: RunMetrics;
@@ -126,6 +129,7 @@ export interface RunDetail {
   tasks: Task[];
   artifacts: Artifact[];
   options: RunOptions;
+  stop_pending: StopPending;
 }
 
 export interface Event {

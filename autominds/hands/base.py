@@ -13,13 +13,14 @@ from typing import TYPE_CHECKING, Protocol
 
 from autominds.db import now_iso
 from autominds.events import EventBus, EventType
-from autominds.workspace.shell import clean_path
+from autominds.workspace.shell import ABORTED_EXIT, clean_path, wait_or_cancel
 
 if TYPE_CHECKING:
     from autominds.hands.brief import TaskBrief
 
 TAIL_CHARS = 20_000
 DRAIN_TIMEOUT_S = 10
+ABORTED = "aborted by request"  # HandsResult.error of a coding agent stopped by an abort
 
 
 @dataclass
@@ -35,7 +36,16 @@ class Hands(Protocol):
     name: str
 
     def run(self, brief: TaskBrief, workdir: Path, model_key: str, gateway_url: str,
-            timeout_s: int, attempt: int) -> HandsResult: ...
+            timeout_s: int, attempt: int,
+            cancel: threading.Event | None = None) -> HandsResult:
+        """`cancel` is set when the run is aborted: stop at once and return
+        HandsResult(ok=False, error=ABORTED)."""
+        ...
+
+
+def was_aborted(code: int, cancel: threading.Event | None) -> bool:
+    """run_streaming's exit code came from the run's abort killing the agent."""
+    return code == ABORTED_EXIT and cancel is not None and cancel.is_set()
 
 
 def gateway_base(gateway_url: str, run_id: str, task_id: int) -> str:
@@ -78,11 +88,13 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 def run_streaming(bus: EventBus, run_id: str, task_id: int, argv: list[str], shown_cmd: str,
                   cwd: Path, env: dict[str, str], timeout_s: int,
-                  on_line: Callable[[str], None]) -> tuple[int, bool]:
+                  on_line: Callable[[str], None],
+                  cancel: threading.Event | None = None) -> tuple[int, bool]:
     """Run argv, feeding stdout lines to on_line; the process group is killed on every exit.
 
     Writes exactly one tool_commands row (brief text already masked in `shown_cmd`).
-    Returns (exit_code, timed_out); the exit code is 124 on timeout.
+    Returns (exit_code, timed_out); the exit code is 124 on timeout, and 130 (not timed out)
+    once `cancel` is set: the run was aborted, the agent is killed at once.
     """
     start = time.monotonic()
     proc = subprocess.Popen(
@@ -106,8 +118,8 @@ def run_streaming(bus: EventBus, run_id: str, task_id: int, argv: list[str], sho
     timed_out = False
     code = 124
     try:
-        proc.wait(timeout=timeout_s)
-        code = proc.returncode
+        exited = wait_or_cancel(proc, timeout_s, cancel)
+        code = ABORTED_EXIT if exited is None else exited
     except subprocess.TimeoutExpired:
         timed_out = True
     finally:

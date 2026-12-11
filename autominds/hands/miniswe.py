@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 from autominds.config import ModelsConfig
 from autominds.events import EventBus
-from autominds.hands.base import HandsResult, build_cache_env, child_env, gateway_base, run_streaming
+from autominds.hands.base import (ABORTED, HandsResult, build_cache_env, child_env, gateway_base,
+                                  run_streaming, was_aborted)
 from autominds.hands.brief import TaskBrief
 
 TAIL_LINES = 5
@@ -24,7 +26,8 @@ class MiniSweHands:
         self.python = python
 
     def run(self, brief: TaskBrief, workdir: Path, model_key: str, gateway_url: str,
-            timeout_s: int, attempt: int) -> HandsResult:
+            timeout_s: int, attempt: int,
+            cancel: threading.Event | None = None) -> HandsResult:
         run_id, n = brief.run_id, brief.task_id
         hands_dir = (self.runs_dir / run_id / "hands").resolve()
         home = hands_dir / "home"
@@ -44,9 +47,11 @@ class MiniSweHands:
                            task_id=n, model_key=model_key)
         lines: list[str] = []
         code, timed_out = run_streaming(self.bus, run_id, n, argv, " ".join(argv), Path(workdir),
-                                        env, timeout_s + 30, lines.append)
+                                        env, timeout_s + 30, lines.append, cancel)
         error = None
-        if timed_out:
+        if was_aborted(code, cancel):
+            error = ABORTED
+        elif timed_out:
             error = f"timeout after {timeout_s}s"
         elif code != 0:
             error = f"mini-swe-agent exited with code {code}: " + " | ".join(lines[-TAIL_LINES:])

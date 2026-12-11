@@ -39,6 +39,7 @@ const detail: RunDetail = {
     review_rounds: 1, model_key: null, branch: null, blocked_reason: null, merged_sha: null, pr_number: null, pr_url: null }],
   artifacts: [{ name: "spec.md", kind: "spec", updated_at: null }],
   options: { stop_after: "full", push: null, deploy: true, final_qa: true },
+  stop_pending: null,
 };
 const ev = (id: number, type = "log"): Event => ({ id, ts: "2026-12-09T10:00:00Z", type, actor: "a",
   summary: `event ${id}`, task_id: null, payload: {} });
@@ -151,6 +152,14 @@ test("abort needs an inline confirm", async () => {
   expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
 });
 
+test("a pending abort in the run detail shows on the controls", async () => {
+  vi.mocked(api.getRun).mockResolvedValue({ ...detail, stop_pending: "abort" });
+  renderFloor();
+  expect(await screen.findByText("Aborting… stopping the current step")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Abort" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
+});
+
 test("artifact viewer shows the selected artifact", async () => {
   renderFloor();
   await userEvent.click(await screen.findByRole("tab", { name: "spec.md" }));
@@ -175,6 +184,24 @@ test("refetches the run (debounced) when a task.status event arrives", async () 
   vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), ev(2, "task.status")], metrics, connected: true });
   rerender(floorTree(client));
   expect(vi.mocked(api.getRun).mock.calls.length).toBe(before);
+  await settle();
+  await waitFor(() => expect(vi.mocked(api.getRun).mock.calls.length).toBe(before + 1));
+  vi.useRealTimers();
+});
+
+test("a pause or abort request (a decision event) refetches the run", async () => {
+  const { rerender } = renderFloor({ events: [ev(1)] });
+  await screen.findByText("parse csv");
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const before = vi.mocked(api.getRun).mock.calls.length;
+  const other = { ...ev(2, "decision"), summary: "task 1 skipped: dependency 2 blocked" };
+  vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), other], metrics, connected: true });
+  rerender(floorTree(client));
+  await settle();
+  expect(vi.mocked(api.getRun).mock.calls.length).toBe(before); // an ordinary decision: no refetch
+  const asked = { ...ev(3, "decision"), summary: "abort requested — stopping the current step" };
+  vi.mocked(useRunStream).mockReturnValue({ events: [ev(1), other, asked], metrics, connected: true });
+  rerender(floorTree(client));
   await settle();
   await waitFor(() => expect(vi.mocked(api.getRun).mock.calls.length).toBe(before + 1));
   vi.useRealTimers();

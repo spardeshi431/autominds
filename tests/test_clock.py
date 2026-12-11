@@ -148,8 +148,8 @@ def test_hands_timeout_never_runs_into_the_final_phase(orch_env):
     env.cfg.factory.limits.hands_timeout_s = 99999
     seen = []
     real = env.hands.run
-    env.hands.run = lambda brief, wd, model, url, timeout_s, attempt: (
-        seen.append(timeout_s), real(brief, wd, model, url, timeout_s, attempt))[1]
+    env.hands.run = lambda brief, wd, model, url, timeout_s, attempt, cancel=None: (
+        seen.append(timeout_s), real(brief, wd, model, url, timeout_s, attempt, cancel))[1]
     env.hands.script.update({(1, 0): MUL})
     rid = env.create(_plan(_task(1)))
     env.orch.db.update("runs", {"id": rid}, freeze_at="11:00")  # final starts 10:50

@@ -353,6 +353,9 @@ class _NoStart:
     def start(self, run_id):
         self.started.append(run_id)
 
+    def stop_pending(self, run_id):
+        return self.real.stop_pending(run_id)
+
 
 @pytest.fixture
 def api(tmp_path):

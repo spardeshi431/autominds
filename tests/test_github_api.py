@@ -256,6 +256,9 @@ def test_create_run_github_rules(make_client, tmp_cfg):
 
         def start(self, rid):
             self.started.append(rid)
+
+        def stop_pending(self, rid):
+            return self.real.stop_pending(rid)
     client.app_.state.orchestrator = Fake(client.app_.state.orchestrator)
 
     def post(**form):

@@ -77,6 +77,8 @@ class RunDetail(BaseModel):
     artifacts: list[Artifact]
     options: RunOptions
     github_repo: str | None = None
+    # a pause or abort requested while the run works on toward it; None once it has stopped
+    stop_pending: Literal["pause", "abort"] | None = None
 
 
 class Event(BaseModel):

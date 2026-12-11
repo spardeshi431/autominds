@@ -1,3 +1,5 @@
+import os
+import threading
 import time
 
 import pytest
@@ -38,6 +40,41 @@ def test_timeout_kills_process_group(shell, tmp_path):
     r = shell.run("r1", "tester", "sleep 30 & sleep 30", tmp_path, timeout_s=1)
     assert r.timed_out and r.exit_code == 124
     assert time.monotonic() - t < 5
+
+
+def _group_gone(pgid: int) -> bool:
+    for _ in range(50):  # a killed child may linger briefly as a zombie
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_cancel_kills_the_process_group_at_once(db, bus, tmp_path):
+    """An abort stops a repo command now: exit 130, not a timeout, the group is killed."""
+    cancel = threading.Event()
+    shell = Shell(db, bus, DENY, cancel=cancel)
+    threading.Timer(0.2, cancel.set).start()
+    t = time.monotonic()
+    r = shell.run("r1", "gate", "echo $$; sleep 30 & sleep 30", tmp_path, timeout_s=60)
+    assert time.monotonic() - t < 3
+    assert (r.exit_code, r.timed_out) == (130, False)
+    assert r.output.endswith("[aborted by request]")
+    assert _group_gone(int(r.output.split()[0]))
+    row = db.one("SELECT exit_code, timed_out, output_tail FROM tool_commands")
+    assert (row["exit_code"], row["timed_out"]) == (130, 0)
+    assert "[aborted by request]" in row["output_tail"]
+
+
+def test_cancel_leaves_trusted_factory_commands_alone(db, bus, tmp_path):
+    """The factory's own git commands are short and must not die mid-write: they finish."""
+    cancel = threading.Event()
+    cancel.set()
+    shell = Shell(db, bus, DENY, cancel=cancel)
+    r = shell.run("r1", "git", "sleep 0.3; echo done", tmp_path, trusted=True)
+    assert (r.exit_code, r.output, r.timed_out) == (0, "done\n", False)
 
 
 def test_untrusted_denied_trusted_runs(shell, db, tmp_path):

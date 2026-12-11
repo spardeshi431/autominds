@@ -245,7 +245,8 @@ def run_detail(run_id: str, request: Request):
         tasks=db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY id", (run_id,)),
         artifacts=db.query("SELECT name, kind, updated_at FROM artifacts WHERE run_id=? ORDER BY name",
                            (run_id,)),
-        options=RunOptions.from_json(run.get("options_json")), github_repo=run.get("github_repo"))
+        options=RunOptions.from_json(run.get("options_json")), github_repo=run.get("github_repo"),
+        stop_pending=request.app.state.orchestrator.stop_pending(run_id))
 
 
 @api_router.get("/runs/{run_id}/events", response_model=list[S.Event])
@@ -496,11 +497,16 @@ def control(run_id: str, action: Literal["pause", "resume", "abort"], request: R
     if status not in CONTROL_FROM[action]:
         raise HTTPException(409, f"cannot {action} run {run_id} in status {status!r}")
     try:
-        getattr(orch, action)(run_id)
+        if action == "resume":
+            orch.resume(run_id)
+            new = True
+        else:  # False: the same pause or abort is already pending; the click changes nothing
+            new = getattr(orch, action)(run_id)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
-    record_human_intervention(db, request.app.state.bus, run_id, action, "api",
-                             by=current_email(request))
+    if new:
+        record_human_intervention(db, request.app.state.bus, run_id, action, "api",
+                                 by=current_email(request))
     return Response(status_code=204)
 
 

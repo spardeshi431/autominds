@@ -65,6 +65,13 @@ Collect: the endpoints (model provider URLs, status endpoint), the status payloa
 - If Potato is down mid-run, people already signed in stay signed in and the run is unaffected (the gateway never uses login). Only new sign-ins fail, with a retry page.
 - If Potato misbehaves in any other way, set `POTATO_AUTH=false` (or remove the line) in `.env` and restart through the watchdog. A restart that resumes runs is recorded as an intervention.
 
+### GitHub (optional)
+
+- **Friday:** connect and fork the organizers' repo from New Run, then run one small rehearsal through the fork. Sign in with GitHub needs a registered OAuth App (GitHub -> Settings -> Developer settings -> OAuth Apps -> New OAuth App, any homepage and callback such as `http://localhost:8100`, **Enable Device Flow** ticked) and `GITHUB_CLIENT_ID=...` in `.env` (no trailing comment), then a restart. Without it, paste a token: fine-grained with Contents and Pull requests read/write and Metadata read, or classic `repo`. Details: README, "GitHub connection (optional)".
+- **Review on GitHub** is a per-run tick box (one PR per task, with the review conversation); leave it unticked for a plain run.
+- **If GitHub misbehaves:** nothing to do, runs carry on locally (decision "GitHub unavailable — reviewed locally"; `github.sync_failed` events are retried later). If the review conversation causes trouble, set `factory.review_threads: false` in `config/factory.yaml` and restart through the watchdog: it is the kill switch.
+- **Revoke:** **Disconnect** on New Run (deletes `AUTOMINDS_GITHUB_TOKEN` from `data/secrets.env`), then on GitHub Settings -> Applications -> Authorized OAuth Apps, or delete the personal access token.
+
 ### During the run
 
 - Humans only watch the Observability page (`/runs/<id>/observability`). Transcripts, Repo and Changes are read-only too and safe to open (see "Run options and inspecting a run" below).

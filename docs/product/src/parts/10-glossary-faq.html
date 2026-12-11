@@ -31,6 +31,7 @@
     <div><dt>Contract</dt><dd>The exact names the problem uses (routes, functions, fields, files, flags, response shapes), copied verbatim and checked in the code.</dd></div>
     <div><dt>Coverage task</dt><dd>One extra task, added at most once, to write tests for criteria Final QA found uncovered.</dd></div>
     <div><dt>Deny-list</dt><dd>Patterns of shell commands that are never run, such as <code>sudo</code> or a forced push.</dd></div>
+    <div><dt>Device flow</dt><dd>GitHub&rsquo;s sign-in for programs without a browser page of their own: the portal shows a code, you type it on github.com and approve. Needs <code>GITHUB_CLIENT_ID</code>.</dd></div>
     <div><dt>Diff</dt><dd>The lines a change adds and removes. The Reviewer reads it, the Gate limits its size, and the Changes page shows it with + and &minus; rows.</dd></div>
     <div><dt>Discover</dt><dd>The portal button that asks a provider for its list of models.</dd></div>
     <div><dt>Escalation</dt><dd>Moving a task to the next, usually stronger, model after 3 failed attempts; also a JSON call moving to the next model after invalid replies.</dd></div>
@@ -39,10 +40,12 @@
     <div><dt>Fallback</dt><dd>The gateway switching to the next model on a role's ladder when one fails.</dd></div>
     <div><dt>Family</dt><dd>A line of models from the same lab (Qwen, DeepSeek, GLM, Llama&hellip;). The reviewer prefers a different family than the developer.</dd></div>
     <div><dt>Final QA</dt><dd>The station that runs the full suite on the target branch and maps each criterion to its tests.</dd></div>
+    <div><dt>Fork</dt><dd>Your own copy of someone else&rsquo;s repository on GitHub, which you may push to. The portal&rsquo;s <strong>Fork to my account</strong> makes one.</dd></div>
     <div><dt>Freeze</dt><dd>15:30 on the day: the last pushed commit is the submission.</dd></div>
     <div><dt>Freeze clock</dt><dd>The component that turns the time of day into a phase: normal, wind_down, final, frozen.</dd></div>
     <div><dt>Gate</dt><dd>The station that runs the real tests and rule checks on every change, with no model involved.</dd></div>
     <div><dt>Gateway (Model Gateway)</dt><dd>The single door every model call goes through; it picks, retries, falls back, refuses and records.</dd></div>
+    <div><dt>GitHub connection</dt><dd>The link between the portal and your GitHub account, made by device flow or a pasted token. The token is stored only in <code>data/secrets.env</code> and never shown.</dd></div>
     <div><dt>Greenfield</dt><dd>Starting from an empty repository. The first task is then a scaffold.</dd></div>
     <div><dt>Hallucination</dt><dd>A model confidently producing something untrue, such as a function that does not exist.</dd></div>
     <div><dt>Hands</dt><dd>AutoMinds' name for the borrowed coding agent that writes the code.</dd></div>
@@ -74,14 +77,17 @@
     <div><dt>Prompt</dt><dd>The text sent to a model. AutoMinds keeps its prompt templates in <code>prompts/</code>.</dd></div>
     <div><dt>Prompt template</dt><dd>A prompt file in <code>prompts/</code> with blanks that are filled in for each job. Its name is stored with every model call, as <code>prompt_name</code>.</dd></div>
     <div><dt>Provider</dt><dd>A service that hosts models and answers requests, such as OpenRouter or the organizers' server.</dd></div>
+    <div><dt>Pull request</dt><dd>A proposal on GitHub to merge one branch into another, with a place for review comments. With Review on GitHub, AutoMinds opens one per task.</dd></div>
     <div><dt>Push</dt><dd>Sending commits from the run's local repository to the team's fork on the git host.</dd></div>
     <div><dt>Repo map</dt><dd>A list of every source file with its functions and classes, built by code without a model.</dd></div>
     <div><dt>Replan</dt><dd>The Planner updating only the unfinished part of the plan after a change request.</dd></div>
     <div><dt>Reporter</dt><dd>The station that writes <code>REPORT.md</code> from the database.</dd></div>
     <div><dt>Resume</dt><dd>Continuing a stopped run from where it was, reusing every finished step.</dd></div>
     <div><dt>Retry</dt><dd>Trying the same model again after a short wait, for temporary errors.</dd></div>
-    <div><dt>Review mode</dt><dd>A run that stops after review: every task is built, gated and reviewed on stacked branches, nothing is merged and nothing is pushed. Its tasks end as <em>reviewed</em>.</dd></div>
+    <div><dt>Review mode</dt><dd>A run that stops after review: every task is built, gated and reviewed on stacked branches, nothing is merged and, normally, nothing is pushed (with Review on GitHub the task branches are pushed for their pull requests). Its tasks end as <em>reviewed</em>.</dd></div>
+    <div><dt>Review on GitHub</dt><dd>A per-run option that mirrors each task&rsquo;s review onto its own pull request: comments, replies and resolved threads.</dd></div>
     <div><dt>Review round</dt><dd>One pass of the Reviewer asking for changes and the Developer addressing them; at most 2 per task.</dd></div>
+    <div><dt>Review thread</dt><dd>One review comment with the Developer&rsquo;s replies and its status: open, resolved or won&rsquo;t fix. Shown on the Changes page; <code>factory.review_threads</code> turns it on or off.</dd></div>
     <div><dt>Reviewer</dt><dd>The station where a second model reviews each change before it is merged.</dd></div>
     <div><dt>Role</dt><dd>A kind of model work (scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe), each with its own ladder.</dd></div>
     <div><dt>Run</dt><dd>One execution of the factory on one repository and problem, with its own id, folder and records.</dd></div>
@@ -171,7 +177,13 @@
   <p>Give a run its own freeze and checkpoint times (New Run form, or <code>--freeze</code> and <code>--checkpoint</code>), which work on any day, or run <code>autominds bench</code>, which adds a change request and hidden tests.</p></div>
 
   <div class="item"><h3>Does AutoMinds open pull requests?</h3>
-  <p>No. It commits and pushes to the target branch of the team's fork, which is what is judged. Each task arrives as a merge commit, so the history still shows one unit of work per task.</p></div>
+  <p>Only if you ask: tick <em>Review on GitHub</em> on a run started from a GitHub repository, and each task gets its own pull request with the review conversation on it (section 9.6). Otherwise it commits and pushes to the target branch of the team&rsquo;s fork, which is what is judged. Each task arrives as a merge commit, so the history still shows one unit of work per task.</p></div>
+
+  <div class="item"><h3>Where is my GitHub token stored, and how do I revoke it?</h3>
+  <p>Only in <code>data/secrets.env</code> as <code>AUTOMINDS_GITHUB_TOKEN</code>, never in a repository URL, log or event, and never shown again. <strong>Disconnect</strong> on New Run deletes it from the machine; to revoke it on GitHub, remove the app under Settings &rarr; Applications &rarr; Authorized OAuth Apps, or delete the personal access token.</p></div>
+
+  <div class="item"><h3>What if GitHub is down during the event?</h3>
+  <p>Runs carry on locally: the review happens inside AutoMinds, tasks still finish, and failed updates are retried later. Pushes to the target are retried as always. To switch the review conversation off, set <code>factory.review_threads: false</code> and restart.</p></div>
 
   <div class="item"><h3>Why does the Commits tile show more commits than tasks?</h3>
   <p>A merged task normally records two commits: the task's own commit on its branch and the merge commit on the target branch.</p></div>
@@ -180,7 +192,7 @@
   <p>The work is finished and reported, but it is not yet 15:00 on the event day. The run stays open so that a late change request can still be applied. At the wind-down it finishes by itself.</p></div>
 
   <div class="item"><h3>Can I run only up to review, without pushing?</h3>
-  <p>Yes: set <strong>Run until</strong> to <em>Review &mdash; no merge</em> (or <code>autominds run --stop-after review</code>). Every task is built, tested and reviewed on its own branch, each stacked on the one before; nothing is merged into the target branch and nothing at all is pushed. Read the result on the Repo and Changes pages. Not for the real submission: such a run never pushes.</p></div>
+  <p>Yes: set <strong>Run until</strong> to <em>Review &mdash; no merge</em> (or <code>autominds run --stop-after review</code>). Every task is built, tested and reviewed on its own branch, each stacked on the one before; nothing is merged into the target branch and nothing is pushed to the target (with <em>Review on GitHub</em> ticked, the task branches are pushed for their pull requests). Read the result on the Repo and Changes pages. Not for the real submission: such a run never pushes the target.</p></div>
 
   <div class="item"><h3>How do I see exactly what prompt an agent got?</h3>
   <p>Open <strong>Transcripts</strong> (or the <strong>Transcript</strong> link on the agent's Observability card) and pick the agent, and a task if you like. Each model call shows the template it was written from and the reply; open its <strong>Prompt</strong> to read every message, word for word, with its role.</p></div>

@@ -23,7 +23,7 @@
   <table class="compact">
     <thead><tr><th style="width:24%">Field</th><th>Meaning</th></tr></thead>
     <tbody>
-      <tr><td>Repository URL</td><td>The git URL of the team's fork, for example <code>https://github.com/org/repo.git</code> or an SSH URL. Never put a token in it (chapter 9).</td></tr>
+      <tr><td>Repository URL</td><td>The git URL of the team's fork, for example <code>https://github.com/org/repo.git</code> or an SSH URL. Never put a token in it (chapter 9). With the <em>GitHub</em> source you instead connect and pick a repository and branch from a list, or fork one (section 9.6).</td></tr>
       <tr><td>Empty repo</td><td>Start from nothing instead of a URL. AutoMinds creates a fresh local repository with one empty commit and no remote. The Scout sees an empty project (greenfield), so the first planned task is a scaffold: stack, test framework, a passing smoke test, a README and a run command. With no remote, nothing is pushed: the result stays in <code>runs/&lt;run_id&gt;/repo</code>. To get a pushed greenfield result, create an empty repository on the git host and give its URL instead.</td></tr>
       <tr><td>Target branch</td><td>The branch to merge into and push, <code>main</code> by default. It is checked out, or created if it does not exist yet.</td></tr>
       <tr><td>Problem statement</td><td>The organizers' text, pasted in, or loaded with <strong>Upload problem</strong> (<code>.md</code> or <code>.txt</code>).</td></tr>

@@ -90,6 +90,27 @@ Other commands:
 
 **One process per data dir.** AutoMinds takes a lock (`data/autominds.lock`). While a server is up, `serve`, `run`, `resume` and `bench` exit 3; use the portal or `POST /api/runs` instead.
 
+## GitHub connection (optional)
+
+Connect a GitHub account from **New Run** (source **GitHub**, then **Connect with GitHub**) to pick a repo and branch, fork the organizers' repo with **Fork to my account**, and clone and push as that account. Two ways to connect:
+
+- **Sign in with GitHub** (OAuth device flow). Register an OAuth App once: GitHub -> Settings -> Developer settings -> OAuth Apps -> New OAuth App. Any homepage and callback URL work (for example `http://localhost:8100`). Tick **Enable Device Flow**. Copy the Client ID into `.env` and restart:
+
+  ```bash
+  GITHUB_CLIENT_ID=...
+  ```
+
+  No trailing `# comment` on that line. The scope asked for is `repo`.
+- **Paste a token** (**Use a token instead**; the only option while `GITHUB_CLIENT_ID` is unset). Fine-grained: Contents read/write, Pull requests read/write, Metadata read. Classic: `repo`.
+
+**Where the token lives.** Only in `data/secrets.env` as `AUTOMINDS_GITHUB_TOKEN`, with the non-secret part (login, avatar, source, scopes, time) in `data/github.json`. A `GITHUB_TOKEN` in your shell is never used. The portal never shows it back, and it never appears in a repo URL, `.git/config`, a log, an event, an artifact or the coding agent's environment. Git gets it through an `Authorization` header set in environment variables, only for `clone`, `fetch`, `push` and `ls-remote` against `github.com`, with git tracing forced off and `core.hooksPath=/dev/null`. If the repo's own git config sets `http.*`, `url.*`, `credential.*`, `core.gitProxy` or `core.sshCommand`, the push goes without credentials and the run logs `local git config overrides network settings; pushing without GitHub credentials`. **Disconnect** on New Run deletes the token. To revoke it on GitHub: Settings -> Applications -> Authorized OAuth Apps, or delete the personal access token.
+
+**Review on GitHub** (a per-run tick box, on by default when available): each task that passes the gate is pushed to `autominds/<run_id>/task-<N>` (`-a<k>` from attempt 2) and gets one pull request, `AutoMinds: task <N> — <title>`. The reviewer's comments, the developer's replies and the resolved threads are mirrored there, posted as the connected account. The factory still merges locally and pushes the target, so GitHub shows the PR as merged; in review mode (**Run until: Review**) the target is untouched and the PRs are stacked. It needs a repo picked from GitHub and push not switched off; the server answers 422 otherwise (`Connect GitHub first to review on pull requests`, `Review on GitHub needs a repo picked from GitHub`, `Review on GitHub needs push on`, `Review on GitHub needs the run to reach review`).
+
+**Review conversation.** Every run keeps review threads (open, resolved, won't fix) with the developer's replies, shown on the Changes page, with a `PR #<n>` link and **View on GitHub** when there is a pull request. `factory.review_threads: false` in `config/factory.yaml` turns this off and restores the previous behaviour exactly (default `true`).
+
+**If GitHub misbehaves.** Runs carry on locally: at most one GitHub write per second per run, `Retry-After` is honoured, a failed update emits `github.sync_failed` and is retried at later review rounds (3 times), and a GitHub failure never fails, pauses or stalls a task. A superseded PR (the task restarted on a fresh branch) is closed with `Superseded by #<m> — the factory restarted this task from the latest target.` Nothing is ever force-pushed.
+
 ## Login with Coditas (optional)
 
 By default the portal and API have no login (the server listens on `127.0.0.1` only). To require a Coditas sign-in, switch on Login with Coditas, which signs people in through Potato, Coditas's OAuth 2.0 + PKCE identity service.

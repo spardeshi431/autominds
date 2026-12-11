@@ -25,7 +25,7 @@ def _client(tmp_cfg, signed_in):  # noqa: F811
     else:
         app = create_app(tmp_cfg, recover=False)
     app.state.orchestrator.start = lambda run_id: None
-    app.state.orchestrator.pause = lambda run_id: None
+    app.state.orchestrator.pause = lambda run_id: True  # a new request: counted
     c = TestClient(app, client=("127.0.0.1", 5000))
     if signed_in:
         cookie = app.state.auth.sessions.create(TOKENS, {"sub": "s1", "email": EMAIL, "name": "A"})

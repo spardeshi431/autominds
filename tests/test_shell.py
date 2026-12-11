@@ -1,4 +1,9 @@
+import os
+import re
+import sys
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +43,139 @@ def test_timeout_kills_process_group(shell, tmp_path):
     r = shell.run("r1", "tester", "sleep 30 & sleep 30", tmp_path, timeout_s=1)
     assert r.timed_out and r.exit_code == 124
     assert time.monotonic() - t < 5
+
+
+def _group_gone(pgid: int) -> bool:
+    for _ in range(50):  # a killed child may linger briefly as a zombie
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_cancel_kills_the_process_group_at_once(db, bus, tmp_path):
+    """An abort stops a repo command now: exit 130, not a timeout, the group is killed."""
+    cancel = threading.Event()
+    shell = Shell(db, bus, DENY, cancel=cancel)
+    threading.Timer(0.2, cancel.set).start()
+    t = time.monotonic()
+    r = shell.run("r1", "gate", "echo $$; sleep 30 & sleep 30", tmp_path, timeout_s=60)
+    assert time.monotonic() - t < 3
+    assert (r.exit_code, r.timed_out) == (130, False)
+    assert r.output.endswith("[aborted by request]")
+    assert _group_gone(int(r.output.split()[0]))
+    row = db.one("SELECT exit_code, timed_out, output_tail FROM tool_commands")
+    assert (row["exit_code"], row["timed_out"]) == (130, 0)
+    assert "[aborted by request]" in row["output_tail"]
+
+
+# A repo command whose child runs in a session of its own (a daemonizing dev server, a test
+# runner's worker): killing the command's group misses it.
+DETACHED = (f"{sys.executable} -c \"import subprocess; p = subprocess.Popen(['sleep', '60'], "
+            "start_new_session=True, stdout=subprocess.DEVNULL); print(p.pid, flush=True); "
+            "p.wait()\"")
+# A double-forked child reparented to init that keeps the command's stdout (our pipe) open.
+ORPHAN = (f"{sys.executable} -c \"import os, time\n"
+          "if os.fork() == 0:\n"
+          "    os.setsid()\n"
+          "    pid = os.fork()\n"
+          "    if pid == 0:\n"
+          "        os.execvp('sleep', ['sleep', '60'])\n"
+          "    print(pid, flush=True)\n"
+          "    os._exit(0)\n"
+          "os.wait()\n"
+          "time.sleep(60)\"")
+
+
+def _dead(pid: int, wait_s: float = 3.0) -> bool:
+    """Gone or a zombie (no longer running), within wait_s."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return True
+        if state == "Z":
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _aborting_shell(db, bus, after=0.5):
+    cancel = threading.Event()
+    threading.Timer(after, cancel.set).start()
+    return Shell(db, bus, DENY, cancel=cancel)
+
+
+def test_abort_kills_a_session_detached_child(db, bus, tmp_path):
+    r = _aborting_shell(db, bus).run("r1", "gate", DETACHED, tmp_path, timeout_s=60)
+    assert r.exit_code == 130
+    assert _dead(int(r.output.split()[0]))
+
+
+def test_timeout_kills_a_session_detached_child(shell, tmp_path):
+    r = shell.run("r1", "gate", DETACHED, tmp_path, timeout_s=1)
+    assert r.timed_out
+    assert _dead(int(r.output.split()[0]))
+
+
+def test_abort_kills_a_reparented_orphan_holding_our_pipe_and_returns_fast(db, bus, tmp_path):
+    t = time.monotonic()
+    r = _aborting_shell(db, bus).run("r1", "gate", ORPHAN, tmp_path, timeout_s=60)
+    assert r.exit_code == 130
+    assert time.monotonic() - t < 3  # without the kill, the drain waits 10 s for the pipe
+    assert _dead(int(r.output.split()[0]))
+
+
+def test_an_aborted_run_starts_no_new_command_but_audits_it(db, bus, tmp_path, monkeypatch):
+    import autominds.workspace.shell as shell_mod
+    cancel = threading.Event()
+    cancel.set()
+    started = []
+    real_popen = shell_mod.subprocess.Popen
+    monkeypatch.setattr(shell_mod.subprocess, "Popen",
+                        lambda *a, **kw: started.append(a) or real_popen(*a, **kw))
+    r = Shell(db, bus, DENY, cancel=cancel).run("r1", "gate", f"touch {tmp_path}/ran", tmp_path)
+    assert started == [] and not (tmp_path / "ran").exists()
+    assert (r.exit_code, r.output, r.timed_out) == (130, "[aborted by request]", False)
+    row = db.one("SELECT cmd, exit_code, output_tail FROM tool_commands")
+    assert (row["exit_code"], row["output_tail"]) == (130, "[aborted by request]")
+    ev = db.one("SELECT summary, payload_json FROM events WHERE type='tool.command'")
+    assert ev["summary"].endswith("→ exit 130") and '"aborted": true' in ev["payload_json"]
+
+
+def test_a_non_cancellable_command_runs_through_an_abort(db, bus, tmp_path):
+    """Clean-up and the factory's read-only queries run even while the run aborts."""
+    from autominds.workspace.shell import PROC_TAG
+    cancel = threading.Event()
+    cancel.set()
+    shell = Shell(db, bus, DENY, cancel=cancel)
+    r = shell.run("r1", "deployer", f"sleep 0.3; echo done ${PROC_TAG}.", tmp_path,
+                  cancellable=False)
+    assert (r.exit_code, r.output, r.timed_out) == (0, "done .\n", False)  # and carries no tag
+    late = _aborting_shell(db, bus, after=0.1)
+    assert late.run("r1", "deployer", "sleep 0.5; echo done", tmp_path,
+                    cancellable=False).output == "done\n"
+
+
+def test_a_cancellable_repo_command_carries_a_fresh_tag(shell, tmp_path):
+    from autominds.workspace.shell import PROC_TAG
+    show = f"echo ${PROC_TAG}"
+    tags = [shell.run("r1", "gate", show, tmp_path).output.strip() for _ in range(2)]
+    assert all(re.fullmatch(r"[0-9a-f]{32}", t) for t in tags) and tags[0] != tags[1]
+    assert shell.run("r1", "git", show, tmp_path, trusted=True).output.strip() == ""
+
+
+def test_cancel_leaves_trusted_factory_commands_alone(db, bus, tmp_path):
+    """The factory's own git commands are short and must not die mid-write: they finish."""
+    cancel = threading.Event()
+    cancel.set()
+    shell = Shell(db, bus, DENY, cancel=cancel)
+    r = shell.run("r1", "git", "sleep 0.3; echo done", tmp_path, trusted=True)
+    assert (r.exit_code, r.output, r.timed_out) == (0, "done\n", False)
 
 
 def test_untrusted_denied_trusted_runs(shell, db, tmp_path):

@@ -103,8 +103,9 @@ def run_deploy(ctx: RunContext, commands: Commands) -> DeployResult:
     return result
 
 
-def _docker(ctx: RunContext, cmd: str):
-    return ctx.shell.run(ctx.run_id, AGENT, cmd, ctx.workdir, timeout_s=DOCKER_TIMEOUT_S)
+def _docker(ctx: RunContext, cmd: str, cancellable: bool = True):
+    return ctx.shell.run(ctx.run_id, AGENT, cmd, ctx.workdir, timeout_s=DOCKER_TIMEOUT_S,
+                         cancellable=cancellable)
 
 
 def _deploy(ctx: RunContext, commands: Commands) -> DeployResult:
@@ -132,7 +133,7 @@ def _deploy(ctx: RunContext, commands: Commands) -> DeployResult:
 def _docker_down(ctx: RunContext, method: str) -> None:
     cmd = (f"docker compose -p {_project(ctx)} down" if method == "compose"
            else f"docker rm -f {_project(ctx)}")
-    _docker(ctx, cmd)
+    _docker(ctx, cmd, cancellable=False)  # an abort must not leave containers behind
 
 
 def _http_result(method, port: int | None, ok: bool, detail: str, **extra) -> DeployResult:
@@ -282,9 +283,7 @@ def stop_deploy(ctx: RunContext) -> None:
     method = data.get("method")
     if method == "run_cmd" and data.get("pid"):
         _kill(ctx, data["pid"], data.get("starttime"))
-    elif method == "compose":
-        ctx.shell.run(ctx.run_id, AGENT, f"docker compose -p {_project(ctx)} down", ctx.workdir,
-                      timeout_s=DOCKER_TIMEOUT_S)
+    elif method == "compose":  # clean-up: runs even while the run aborts
+        _docker(ctx, f"docker compose -p {_project(ctx)} down", cancellable=False)
     elif method == "dockerfile":
-        ctx.shell.run(ctx.run_id, AGENT, f"docker rm -f {_project(ctx)}", ctx.workdir,
-                      timeout_s=DOCKER_TIMEOUT_S)
+        _docker(ctx, f"docker rm -f {_project(ctx)}", cancellable=False)

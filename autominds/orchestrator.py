@@ -74,6 +74,8 @@ IN_FLIGHT = ("developing", "gating", "reviewing")
 RUNNABLE = ("pending", *IN_FLIGHT)
 INTERRUPTED = "interrupted; redone on resume"
 STALE = "process restarted while running"
+ABORT_REQUESTED = "abort requested — stopping the current step"
+PAUSE_REQUESTED = "pause requested — stopping after the current step"
 RETRY = "retry blocked task {id} once on a fresh branch"
 ERROR_TB_CHARS = 2000
 STATION_AGENT = {"final_qa": "qa", "final_qa_recheck": "qa", "deploy": "deployer",
@@ -187,7 +189,10 @@ class Orchestrator:
         self._lock = threading.RLock()
         self._threads: dict[str, threading.Thread] = {}
         self._active: set[str] = set()
-        self._flags: dict[str, str] = {}
+        self._flags: dict[str, str] = {}  # run -> "pause" | "abort", until the run stops
+        # run -> its abort signal, a fresh one per launch: an abort sets it and the running
+        # coding agent or repo command is killed at once (a pause never sets it)
+        self._cancel: dict[str, threading.Event] = {}
         self._phases: dict[str, str | None] = {}
         self._checkpoint_failed: dict[str, datetime] = {}  # run -> time of the failed push
         self._wake: dict[str, threading.Event] = {}  # interrupts an idle wait on pause/abort
@@ -245,21 +250,47 @@ class Orchestrator:
     def resume(self, run_id: str) -> threading.Thread:
         return self._launch(run_id, ("failed", "paused"), resuming=True)
 
-    def pause(self, run_id: str) -> None:
+    def pause(self, run_id: str) -> bool:
+        """Stop an active run at the next step boundary: the running step finishes first.
+
+        True for a new request; False when a pause or an abort is already pending (an abort is
+        never downgraded) or the run is not active.
+        """
         with self._lock:
             self._run_row(run_id)
-            if run_id in self._active and self._flags.get(run_id) != "abort":
-                self._flags[run_id] = "pause"
-                self._wake_up(run_id)
+            if run_id not in self._active or run_id in self._flags:
+                return False
+            self._flags[run_id] = "pause"
+            self._wake_up(run_id)
+            self.bus.emit(run_id, EventType.DECISION, ACTOR, PAUSE_REQUESTED)
+            return True
 
-    def abort(self, run_id: str) -> None:
+    def abort(self, run_id: str) -> bool:
+        """Stop the run now: an active run's coding agent or repo command is killed and the run
+        stops right after it (a pending pause is upgraded); a created, paused or failed run is
+        aborted at once.
+
+        True for a new request; False when an abort is already pending or nothing can be aborted.
+        """
         with self._lock:
             row = self._run_row(run_id)
             if run_id in self._active:
+                if self._flags.get(run_id) == "abort":
+                    return False
                 self._flags[run_id] = "abort"
+                self._cancel[run_id].set()
                 self._wake_up(run_id)
-            elif row["status"] in ("created", "paused", "failed"):
+                self.bus.emit(run_id, EventType.DECISION, ACTOR, ABORT_REQUESTED)
+                return True
+            if row["status"] in ("created", "paused", "failed"):
                 self._finish(run_id, "aborted")
+                return True
+            return False
+
+    def stop_pending(self, run_id: str) -> str | None:
+        """"pause" or "abort" while an active run is on its way to stop, else None."""
+        with self._lock:
+            return self._flags.get(run_id) if run_id in self._active else None
 
     def _wake_up(self, run_id: str) -> None:
         event = self._wake.get(run_id)
@@ -267,9 +298,14 @@ class Orchestrator:
             event.set()
 
     def _idle(self, ctx: RunContext, seconds: float) -> None:
-        """Sleep between polls; a pause or abort ends the sleep at once."""
+        """Sleep between polls; a pause or abort ends the sleep at once, or skips it when it
+        is already pending (it may have come before this run's wake event existed)."""
         event = self._wake.setdefault(ctx.run_id, threading.Event())
-        event.wait(seconds)
+        # read once the event exists: a request after this sets it, one before shows here
+        with self._lock:
+            pending = ctx.run_id in self._flags
+        if not pending:
+            event.wait(seconds)
         event.clear()
 
     def wait(self, run_id: str, timeout_s: float | None = None) -> str:
@@ -317,6 +353,7 @@ class Orchestrator:
                 raise ValueError(f"cannot {verb} run {run_id} in status {status!r}")
             self.check_ladders()
             self._flags.pop(run_id, None)
+            self._cancel[run_id] = threading.Event()  # an earlier launch's abort cannot leak in
             self._active.add(run_id)
             self.db.update("runs", {"id": run_id}, status="running", error=None)
             thread = threading.Thread(target=self._run, args=(run_id, resuming),
@@ -411,7 +448,10 @@ class Orchestrator:
 
     def _context(self, row: dict) -> RunContext:
         run_id, factory = row["id"], self.cfg.factory
-        shell = Shell(self.db, self.bus, factory.deny_patterns, factory.limits.command_timeout_s)
+        with self._lock:
+            cancel = self._cancel.get(run_id)  # this launch's abort signal (None: not launched)
+        shell = Shell(self.db, self.bus, factory.deny_patterns, factory.limits.command_timeout_s,
+                      cancel=cancel)
         run_dir = self._run_dir(run_id)
         workdir = run_dir / "repo"
         llm = (self.llm_factory(run_id) if self.llm_factory
@@ -498,6 +538,7 @@ class Orchestrator:
                         lambda: run_final_qa(ctx, st.spec, st.scout.commands, target),
                         load=lambda: Acceptance.model_validate_json(
                             ctx.read_artifact("acceptance.json")))
+                    self._abort_check(ctx)  # its test run killed by an abort: no coverage task
                     self._coverage(ctx, st, acceptance)
                 except (_Stop, _LateChange):
                     raise
@@ -702,7 +743,8 @@ class Orchestrator:
         ctx.write_artifact("plan.md", st.plan.to_markdown())
 
     def _add_coverage_task(self, ctx: RunContext, st: _RunState, ids: list[str]) -> PlanTask:
-        tracked = ctx.shell.run(ctx.run_id, "orchestrator", "git ls-files", ctx.workdir).output
+        tracked = ctx.shell.run(ctx.run_id, "orchestrator", "git ls-files", ctx.workdir,
+                                cancellable=False).output  # read-only: never killed by an abort
         files = [f for f in tracked.splitlines() if f and is_test_file(f)][:COVERAGE_FILES]
         top = max([t.id for t in st.plan.tasks] + list(self._task_rows(ctx)))
         joined = ", ".join(ids)
@@ -933,14 +975,22 @@ class Orchestrator:
         return result
 
     def _boundary(self, ctx: RunContext) -> None:
-        with self._lock:
-            flag = self._flags.pop(ctx.run_id, None)
+        with self._lock:  # the flag stays until the run stops (_run clears it): still pending
+            flag = self._flags.get(ctx.run_id)
         if flag == "abort":
             raise _Stop("aborted")
         if flag == "pause":
             raise _Stop("paused")
         self._budget_check(ctx)
         self._clock_tick(ctx)
+
+    def _abort_check(self, ctx: RunContext) -> None:
+        """Right after a step an abort cuts short (the hands, the gate, final QA): stop before
+        anything runs on its result. A pause waits for the next boundary and keeps the step's
+        outcome."""
+        with self._lock:
+            if self._flags.get(ctx.run_id) == "abort":
+                raise _Stop("aborted")
 
     # ---------------------------------------------------------------- freeze clock
 
@@ -1007,7 +1057,8 @@ class Orchestrator:
                           target=target)
             return
         self._checkpoint_failed.pop(ctx.run_id, None)
-        sha = ctx.shell.run(ctx.run_id, ACTOR, f"git rev-parse {target}", ctx.workdir).output.strip()
+        sha = ctx.shell.run(ctx.run_id, ACTOR, f"git rev-parse {target}", ctx.workdir,
+                            cancellable=False).output.strip()  # read-only: an abort never kills it
         self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, f"checkpoint: {target} pushed",
                       pushed=True, sha=sha)
 
@@ -1350,8 +1401,9 @@ class Orchestrator:
         result = self._station(
             ctx, "developer",
             partial(self.hands.run, brief, ctx.workdir, tr.model, self.gateway_url,
-                    self._hands_timeout(ctx), index),
+                    self._hands_timeout(ctx), index, cancel=ctx.shell.cancel),
             task.id, model_key=tr.model, skip_done=False)
+        self._abort_check(ctx)  # killed by an abort: no failed attempt, nothing runs on it
         if not result.ok:
             tr.failure = result.error or "the hands failed without an error message"
             return "failed"
@@ -1365,6 +1417,7 @@ class Orchestrator:
             partial(run_gate, ctx, task, st.spec, st.scout.commands, tr.base_ref, st.before,
                     st.scout.baseline),
             task.id, skip_done=False)
+        self._abort_check(ctx)  # a gate command killed by an abort: no verdict, no review
         if not gate.passed:
             tr.failure = gate.failure_text
             return "failed"

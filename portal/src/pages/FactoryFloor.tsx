@@ -23,6 +23,8 @@ const STATION_LABEL: Record<string, string> = {
   deploy: "Deploy", report: "Report",
 };
 const REFRESH = /^(task\.status|git\.merge|station\.|artifact\.written|change_request\.|run\.|human\.)/;
+// The orchestrator's decision on a new pause or abort: the controls show it as pending.
+const STOP_REQUESTED = /^(pause|abort) requested/;
 const LOG_LINES = 200;
 // Time portion of the ISO string, in its own offset (no browser timezone conversion).
 const freezeClock = (iso: string) => /[T ](\d{2}:\d{2})/.exec(iso)?.[1] ?? iso;
@@ -68,6 +70,7 @@ export default function FactoryFloor() {
 
   useStreamInvalidation(stream.events, [
     { match: (e) => REFRESH.test(e.type), keys: [["run", id], ["questions", id]] },
+    { match: (e) => e.type === "decision" && STOP_REQUESTED.test(e.summary ?? ""), keys: [["run", id]] },
     { match: (e) => e.type === "artifact.written", keys: [["artifact", id]] },
   ]);
 
@@ -119,7 +122,7 @@ export default function FactoryFloor() {
         <div className="stack">
           <section className="card" aria-label="Run controls">
             <h3>Controls</h3>
-            <Controls runId={id} status={status} />
+            <Controls runId={id} status={status} stopPending={detail?.stop_pending ?? null} />
           </section>
           <ChangeRequestBox runId={id} events={stream.events} />
         </div>

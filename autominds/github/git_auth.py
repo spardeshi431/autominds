@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import base64
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from autominds.github.connection import load_token
 
+# GitHub's token formats: classic, OAuth (device flow), user-to-server, server-to-server and
+# refresh tokens, and fine-grained personal access tokens
+GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}")
 
 def is_github_url(url: str) -> bool:
     try:

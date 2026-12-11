@@ -62,6 +62,14 @@ def save_secret(data_dir: Path, env_name: str, value: str) -> None:
     os.environ[env_name] = value
 
 
+def delete_secret(data_dir: Path, env_name: str) -> None:
+    secrets = _read_secrets(data_dir)
+    if env_name in secrets:
+        del secrets[env_name]
+        _write_secrets(data_dir, secrets)
+    os.environ.pop(env_name, None)
+
+
 def snapshot_secrets(data_dir: Path) -> dict[str, str]:
     return _read_secrets(data_dir)
 

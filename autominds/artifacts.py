@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
 
@@ -94,12 +94,47 @@ class Plan(BaseModel):
         return "\n".join(out)
 
 
+REPLY_MAX_CHARS = 600
+
+
+def _thread_id(v):
+    """A thread id as models write it: 3, "3" or "#3"."""
+    return v.strip().lstrip("#").strip() if isinstance(v, str) else v
+
+
 class ReviewItem(BaseModel):
     severity: Literal["must", "should"]
     file: str | None = None
+    line: int | None = Field(None, ge=1)  # a line number in the new version of the file
     text: str
     # set by the code, not the model: an unapproved test modification, never merged
     test_mod: SkipJsonSchema[bool] = False
+
+    @field_validator("line", mode="before")
+    @classmethod
+    def _usable_line(cls, v):
+        """A line the model got wrong ("10-12", 0) is dropped, never a failed review."""
+        if isinstance(v, str) and v.strip().isdigit():
+            v = int(v.strip())
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else None
+
+
+class ThreadDecision(BaseModel):
+    thread_id: int
+    resolved: bool
+    note: str = ""
+
+    @field_validator("thread_id", mode="before")
+    @classmethod
+    def _id(cls, v):
+        return _thread_id(v)
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _note(cls, v):
+        return "" if v is None else v
 
 
 class TestModApproval(BaseModel):
@@ -115,3 +150,47 @@ class Review(BaseModel):
     items: list[ReviewItem] = Field(default_factory=list)
     test_modifications: list[TestModApproval] = Field(default_factory=list)
     summary: str = ""
+    # review threads: one decision per open thread; the code applies them and sets the verdict
+    thread_decisions: list[ThreadDecision] = Field(default_factory=list)
+
+    @field_validator("thread_decisions", mode="before")
+    @classmethod
+    def _drop_bad_decisions(cls, v):
+        """A malformed decision is dropped (its thread stays open), never a failed review."""
+        if not isinstance(v, list):
+            return []
+        out = []
+        for d in v:
+            try:
+                out.append(ThreadDecision.model_validate(d))
+            except ValidationError:
+                continue
+        return out
+
+
+class DeveloperReply(BaseModel):
+    thread_id: int
+    status: Literal["fixed", "wont_fix", "not_addressed"]
+    reply: str = Field(max_length=REPLY_MAX_CHARS)
+
+    @field_validator("thread_id", mode="before")
+    @classmethod
+    def _id(cls, v):
+        return _thread_id(v)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _status(cls, v):
+        """Spellings like `won't fix`, `Wont-Fix` or `not addressed` are the statuses they mean."""
+        if isinstance(v, str):
+            v = v.strip().lower().replace("'", "").replace("-", "_").replace(" ", "_")
+        return v
+
+    @field_validator("reply", mode="before")
+    @classmethod
+    def _cap(cls, v):
+        return v[:REPLY_MAX_CHARS] if isinstance(v, str) else v
+
+
+class DeveloperReplies(BaseModel):
+    replies: list[DeveloperReply] = Field(default_factory=list)

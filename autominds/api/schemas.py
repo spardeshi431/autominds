@@ -204,6 +204,32 @@ class StatusPost(BaseModel):
     error: str | None = None
 
 
+class ReviewReply(BaseModel):
+    id: int
+    author: str
+    round: int
+    text: str
+    status: str | None = None  # the developer's fixed | wont_fix | not_addressed
+    gh_url: str | None = None
+    ts: str | None = None
+
+
+class ReviewThread(BaseModel):
+    id: int
+    task_id: int
+    attempt: int
+    opened_round: int
+    severity: str
+    file: str | None = None
+    line: int | None = None
+    text: str
+    status: str  # open | resolved | wont_fix
+    gh_comment_id: int | None = None
+    gh_thread_id: str | None = None
+    gh_url: str | None = None
+    replies: list[ReviewReply] = []
+
+
 class Question(BaseModel):
     id: int
     asked_by: str | None = None

@@ -9,6 +9,7 @@ import re
 import tempfile
 import threading
 import time
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -62,6 +63,7 @@ from autominds.modelset import (
 )
 from autominds.orchestrator import STATION_AGENT
 from autominds.probe.runner import LADDER_LEN
+from autominds.review_threads import ThreadStore
 from autominds.runoptions import RunOptions, StopAfter
 from autominds.transcript import (
     LIMIT_DEFAULT,
@@ -439,6 +441,14 @@ def status_posts(run_id: str, request: Request):
     return [S.StatusPost(id=r["id"], ts=r["ts"], url=r["url"], payload=_json(r["payload_json"]),
                          http_status=r["http_status"], error=r["error"])
             for r in db.query("SELECT * FROM status_posts WHERE run_id=? ORDER BY id", (run_id,))]
+
+
+@api_router.get("/runs/{run_id}/review-threads", response_model=list[S.ReviewThread])
+def review_threads(run_id: str, request: Request, task: int | None = None):
+    """The run's review threads (or one task's) with their replies, by task, attempt and id."""
+    db = _db(request)
+    _run_row(db, run_id)
+    return [S.ReviewThread.model_validate(asdict(t)) for t in ThreadStore(db, run_id).threads(task)]
 
 
 # ------------------------------------------------------------------ human input and control

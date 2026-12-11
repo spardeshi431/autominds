@@ -1,0 +1,36 @@
+# Review task 1: t
+
+You are the code reviewer. You did not write this change. Review the diff against the acceptance criteria and the contract.
+
+## Goal
+g
+
+## Acceptance criteria
+- AC-1: adds
+
+## Contract (must hold exactly)
+- C-1 [symbol] divide
+
+
+
+## Gate result
+- lint: not run
+
+
+## Rules
+- List a `must` item only for a real defect: an unmet acceptance criterion, a broken contract item, a bug, or a security problem. Use `should` for style or minor suggestions.
+- Use verdict `changes_requested` if there is any `must` item, otherwise `approve`.
+
+## Diff
+```diff
+diff --git a/calc/mul.py b/calc/mul.py
++def mul(a, b):
++    return a * b
+
+```
+
+Reply with JSON only:
+{"verdict": "approve" | "changes_requested",
+ "items": [{"severity": "must" | "should", "file": "path or null", "text": "..."}],
+ "test_modifications": [{"file": "path", "approved": true, "ac": "AC-1", "reason": "..."}],
+ "summary": "one or two sentences"}

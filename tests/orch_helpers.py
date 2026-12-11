@@ -73,6 +73,9 @@ def orch_env(tmp_path, monkeypatch):
     # the fixture's clock is the event day: finish after the report instead of waiting for
     # late change requests until the wind-down (tests of that wait turn it back on)
     cfg.factory.await_change_requests = False
+    # the existing scripts predate review threads (no developer replies scripted): keep today's
+    # review flow; the thread tests turn it back on
+    cfg.factory.review_threads = False
     db = DB(tmp_path / "orch.db")
     db.migrate()
     bus = EventBus(db, cfg.factory.runs_dir)

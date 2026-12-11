@@ -166,6 +166,9 @@ class FactoryConfig(BaseModel):
     # after the report, keep a run with an active freeze clock waiting for late change requests
     # until the wind-down; runs without an active clock finish at once
     await_change_requests: bool = True
+    # review threads: the developer answers every review comment and the next review decides
+    # each one; false restores the old review (each review starts fresh, no developer replies)
+    review_threads: bool = True
     deny_patterns: list[str]
     intake_adapters: list[dict] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)

@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS probe_results(
     id INTEGER PRIMARY KEY, model_key TEXT, check_name TEXT, score REAL, latency_ms INT,
     tokens INT, ts TEXT
 );
+CREATE TABLE IF NOT EXISTS review_threads(
+    id INTEGER PRIMARY KEY, run_id TEXT, task_id INT, attempt INT, opened_round INT,
+    severity TEXT, file TEXT, line INT, text TEXT, status TEXT, gh_comment_id INT,
+    gh_thread_id TEXT, gh_url TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS review_replies(
+    id INTEGER PRIMARY KEY, thread_id INT, author TEXT, round INT, text TEXT, status TEXT,
+    gh_comment_id INT, gh_url TEXT, ts TEXT
+);
 CREATE TABLE IF NOT EXISTS auth_sessions(
     id TEXT PRIMARY KEY, sub TEXT, email TEXT, name TEXT, picture TEXT, access_token TEXT,
     refresh_token TEXT, expires_at TEXT, checked_at TEXT, created_at TEXT, last_seen TEXT

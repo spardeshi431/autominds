@@ -1,0 +1,38 @@
+{
+  "run_id": "r",
+  "task_id": 3,
+  "title": "t",
+  "goal": "g",
+  "acceptance": [
+    "AC-1: adds"
+  ],
+  "contract": [
+    {
+      "id": "C-1",
+      "kind": "symbol",
+      "value": "divide",
+      "detail": "d",
+      "ac": []
+    }
+  ],
+  "files": {
+    "a.py": "x = 1"
+  },
+  "repo_map_excerpt": "a.py (python, 1 lines): x",
+  "standards_rules": [
+    "be nice"
+  ],
+  "skills": [
+    {
+      "topic": "feature",
+      "title": "T",
+      "path": "p"
+    }
+  ],
+  "test_cmd": "pytest -q",
+  "failure": "boom",
+  "review_items": [
+    "rename mul to multiply",
+    "add a docstring"
+  ]
+}

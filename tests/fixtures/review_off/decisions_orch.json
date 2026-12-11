@@ -1,0 +1,16 @@
+[
+  [
+    "deploy none: not healthy",
+    {
+      "method": "none",
+      "url": null,
+      "healthy": false
+    }
+  ],
+  [
+    "final push",
+    {
+      "pushed": true
+    }
+  ]
+]

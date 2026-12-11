@@ -1,16 +1,27 @@
-"""Reviewer: cross-model review of a gated change, with the test-modification rule enforced in code."""
+"""Reviewer: cross-model review of a gated change, with the test-modification rule enforced in code.
+
+With review threads (`open_threads` given, possibly empty) the prompt carries the attempt's open
+threads and their replies, and asks for a decision per thread; `on_review` (the orchestrator's
+thread bookkeeping) sets the verdict before the review is recorded. Without them the prompt, the
+artifact and the event are exactly the pre-thread ones.
+"""
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from autominds.artifacts import PlanTask, Review, ReviewItem, Spec
 from autominds.config import ModelsConfig
 from autominds.events import EventType
 from autominds.llm import LLMOutputError
 from autominds.prompts import render
+from autominds.review_threads import Thread
 from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult
 
 AGENT = "reviewer"
 DIFF_LIMIT = 30_000
+# thread-only fields, left out of the artifact and the event when review threads are off
+OFF_EXCLUDE = {"thread_decisions": True, "items": {"__all__": {"line"}}}
 
 
 def pick_reviewer_model(models: ModelsConfig, developer_model_key: str) -> str:
@@ -52,7 +63,10 @@ def _apply_rules(review: Review, spec: Spec, modified: list[str]) -> Review:
 
 
 def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: GateResult,
-                 checklist: str, developer_model_key: str, round_no: int) -> Review:
+                 checklist: str, developer_model_key: str, round_no: int,
+                 open_threads: list[Thread] | None = None,
+                 on_review: Callable[[Review], Review] | None = None) -> Review:
+    threads = open_threads is not None
     model_key = pick_reviewer_model(ctx.cfg.models, developer_model_key)
     ctx.agent(AGENT, "working", f"reviewing round {round_no}", task.id, model_key)
     try:
@@ -67,7 +81,8 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
             contract=[f"{i} [{contract_by_id[i].kind}] {contract_by_id[i].value}"
                       for i in task.contract_items if i in contract_by_id],
             lint="not run" if gate.lint_ok is None else
-            f"{'ok' if gate.lint_ok else 'failed'}\n{gate.lint_output}".rstrip())
+            f"{'ok' if gate.lint_ok else 'failed'}\n{gate.lint_output}".rstrip(),
+            threads=threads, open_threads=open_threads or [])
         error: str | None = None
         try:
             review = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],
@@ -78,14 +93,24 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
             review = Review(verdict="approve", items=[], test_modifications=[],
                             summary=f"reviewer unavailable: {error}")
         review = _apply_rules(review, spec, modified)
-        ctx.write_artifact(f"review_{task.id}_{round_no}.json", review)
+        if on_review is not None:
+            review = on_review(review)
+        extra: dict = {}
+        if threads:
+            ctx.write_artifact(f"review_{task.id}_{round_no}.json", review)
+            items = [i.model_dump() for i in review.items]
+            extra["thread_decisions"] = [d.model_dump() for d in review.thread_decisions]
+        else:
+            ctx.write_artifact(f"review_{task.id}_{round_no}.json",
+                               review.model_dump_json(indent=2, exclude=OFF_EXCLUDE))
+            items = [i.model_dump(exclude={"line"}) for i in review.items]
         if error is not None:
             ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT, f"reviewer unavailable: {error}",
                          task_id=task.id)
         ctx.bus.emit(ctx.run_id, EventType.REVIEW_VERDICT, AGENT,
                      f"review {review.verdict}: task {task.id} round {round_no}", task_id=task.id,
-                     verdict=review.verdict, round=round_no, model=model_key,
-                     items=[i.model_dump() for i in review.items])
+                     verdict=review.verdict, round=round_no, model=model_key, items=items,
+                     **extra)
         return review
     finally:
         ctx.agent(AGENT, "idle", "", task.id)

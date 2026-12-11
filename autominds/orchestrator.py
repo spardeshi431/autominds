@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from autominds.artifacts import Plan, PlanTask, Spec
+from autominds.artifacts import Plan, PlanTask, Review, Spec
 from autominds.clock import FreezeClock
 from autominds.config import AppConfig, ClockCfg
 from autominds.db import DB, now_iso
@@ -36,6 +36,7 @@ from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
 from autominds.intake import IntakeRunner, build_adapters, pending_change_requests
 from autominds.llm import LLM
+from autominds.review_threads import Thread, ThreadStore, brief_line, verdict
 from autominds.runoptions import SKIPPABLE, RunOptions
 from autominds.stations.analyst import _write as write_spec
 from autominds.stations.analyst import run_analyst, update_spec
@@ -43,6 +44,7 @@ from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult, run_gate
 from autominds.stations.merge import commit_task, run_merge
 from autominds.stations.deployer import run_deploy
+from autominds.stations.developer_reply import run_developer_reply
 from autominds.stations.planner import _task_row, replan, run_planner
 from autominds.stations.qa import Acceptance, run_final_qa
 from autominds.stations.reporter import run_report
@@ -1274,8 +1276,11 @@ class Orchestrator:
         if tr.base_ref is None:
             tr.base_ref = self._fresh_branch(ctx, tr.branch, self._task_start(ctx, st))
         self._status(ctx, tr, "developing", base_sha=ctx.git.resolve(tr.base_ref))
+        store = ThreadStore(ctx.db, ctx.run_id) if self.cfg.factory.review_threads else None
+        review_items = tr.review_items if store is None else [
+            brief_line(t) for t in store.open_threads(task.id, tr.attempts)]
         brief = build_brief(ctx, task, st.spec, st.scout.repo_map, failure=tr.failure,
-                            review_items=tr.review_items)
+                            review_items=review_items)
         if tr.retry:  # ruling 6: last failure plus repo context
             brief.failure = (brief.failure or "") + "\n\n## Repo context\n" + st.context_md
         index = tr.invocation
@@ -1304,23 +1309,29 @@ class Orchestrator:
 
         self._freeze_check(ctx)
         self._status(ctx, tr, "reviewing")
+        diff = ctx.git.diff(tr.base_ref, None)
+        open_threads = None if store is None else self._developer_replies(
+            ctx, tr, store, diff, gate)
         review = self._station(
             ctx, "reviewer",
-            partial(run_reviewer, ctx, task, st.spec, ctx.git.diff(tr.base_ref, None), gate,
-                    st.standards.checklist, tr.model, tr.rounds + 1),
+            partial(run_reviewer, ctx, task, st.spec, diff, gate, st.standards.checklist,
+                    tr.model, tr.rounds + 1, open_threads=open_threads,
+                    on_review=None if store is None else partial(
+                        self._decide_threads, store, tr, tr.rounds + 1)),
             task.id, skip_done=False)
         open_items: list[str] = []
         if review.verdict == "changes_requested":
             # in the wind-down another round would lose the green work: merge it now (A2-I7)
             rounds_left = tr.rounds - tr.rounds_base < limits.max_review_rounds
             if rounds_left and self._phase(ctx) == "normal":
-                tr.review_items = [i.text for i in review.items]
+                tr.review_items = self._review_items(store, tr, review)
                 tr.failure = None
                 return "review"
-            open_items = [i.text for i in review.items]
+            open_items = ([i.text for i in review.items] if store is None else
+                          [t.text for t in store.open_threads(task.id, tr.attempts)])
             test_mods = [i.text for i in review.items if i.test_mod]
             if test_mods:  # an unapproved test change is never merged (A2-I6)
-                tr.review_items = [i.text for i in review.items]
+                tr.review_items = self._review_items(store, tr, review)
                 tr.failure = "unapproved test modifications:\n" + "\n".join(test_mods)
                 return "failed"
 
@@ -1347,6 +1358,36 @@ class Orchestrator:
             self._redetect(ctx, st, task.id)
         self._refresh_repo_map(ctx, st)
         return outcome
+
+    # ---------------------------------------------------------------- review threads
+    # (factory.review_threads; off, none of these run and the review flow is the old one)
+
+    def _developer_replies(self, ctx: RunContext, tr: _TaskRun, store: ThreadStore, diff: str,
+                           gate: GateResult) -> list[Thread]:
+        """The developer answers the attempt's open threads; returns them, replies included,
+        for the reviewer to decide."""
+        round_no = tr.rounds + 1
+        threads = store.open_threads(tr.task.id, tr.attempts)
+        if not threads:
+            return threads
+        for r in run_developer_reply(ctx, tr.task, threads, diff, gate, tr.model, round_no):
+            store.add_reply(r.thread_id, "developer", round_no, r.reply, r.status)
+        return store.open_threads(tr.task.id, tr.attempts)
+
+    def _decide_threads(self, store: ThreadStore, tr: _TaskRun, round_no: int,
+                        review: Review) -> Review:
+        """Apply the reviewer's decisions, open threads for the new items (the code-enforced
+        test-modification items among them), and set the verdict from the open musts."""
+        store.apply_decisions(tr.task.id, tr.attempts, round_no, review.thread_decisions)
+        store.add_items(tr.task.id, tr.attempts, round_no, review.items)
+        return review.model_copy(update={
+            "verdict": verdict(store.open_threads(tr.task.id, tr.attempts))})
+
+    def _review_items(self, store: ThreadStore | None, tr: _TaskRun, review: Review) -> list[str]:
+        """What the next brief asks the developer to address (kept in task_<id>_state.json)."""
+        if store is None:
+            return [i.text for i in review.items]
+        return [brief_line(t) for t in store.open_threads(tr.task.id, tr.attempts)]
 
     def _refresh_repo_map(self, ctx: RunContext, st: _RunState) -> None:
         """Later briefs and replans see the merged (review mode: stacked) code (a greenfield run

@@ -5,6 +5,7 @@ You are the developer for one task of a larger plan. Rules:
 2. Add at least one NEW test (the factory checks that the number of tests grows) and cover each acceptance criterion below. Change an existing test only when a criterion below requires it, and say which AC in a comment.
 3. Run the test command{% if b.test_cmd %} `{{ b.test_cmd }}`{% endif %} and make it pass before you finish.
 4. NEVER touch git: no commit, checkout, reset, push, branch or stash. The factory commits for you.
+5. Work ONLY inside this repository (your current directory). Do not read, list or run anything in the parent folder (`../`), the factory's own code, other runs or earlier attempts' logs: they are not part of your task. If a failure below looks wrong to you, still change the code toward the contract and the acceptance criteria, run the tests, and finish; do not investigate the factory.
 
 ## Goal
 {{ b.goal }}

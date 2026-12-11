@@ -66,3 +66,13 @@ def test_brief_includes_matching_skills(ctx_factory):
     assert b.test_cmd == "pytest -q"
     assert b.standards_rules == ["one", "two", "three"]
     assert "UI guide" in b.render() and "`pytest -q`" in b.render()
+
+
+def test_brief_keeps_the_developer_inside_the_repo(ctx_factory):
+    from autominds.prompts import render
+    from autominds.hands.brief import TaskBrief
+    text = render("developer_brief", b=TaskBrief(run_id="r", task_id=1, title="t", goal="g", acceptance=[], contract=[],
+                   files={}, repo_map_excerpt="", standards_rules=[], skills=[], failure=None,
+                   test_cmd=None))
+    assert "Work ONLY inside this repository" in text
+    assert "do not investigate the factory" in text

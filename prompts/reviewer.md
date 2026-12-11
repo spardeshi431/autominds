@@ -16,8 +16,7 @@ You are the code reviewer. You did not write this change. Review the diff agains
 These tasks come after this one. Do not ask for their work here.
 {% for t in later %}- {{ t }}
 {% endfor %}
-{% endif %}
-{% if checklist %}## Review checklist
+{% endif %}{% if checklist %}## Review checklist
 {{ checklist }}
 
 {% endif %}

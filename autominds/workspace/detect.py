@@ -163,7 +163,7 @@ def detect_commands(repo: Path) -> Commands:
         )
     if (repo / "go.mod").exists():
         return Commands(
-            stack="go", test="go test ./... -json", build="go build ./...",
+            stack="go", test="go test ./... -json", build="go build -o /dev/null ./...",
             port=_detect_port(repo, 8080),
         )
     return Commands(stack="unknown")

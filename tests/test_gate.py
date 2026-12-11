@@ -109,6 +109,54 @@ def test_gate_fails_on_added_skip(gate_env):
                                                           "@pytest.mark.skip\ndef test_add_negative"))
     r = gate_env.gate()
     assert not r.passed and any("skip" in x for x in r.reasons)
+    reason = next(x for x in r.reasons if x.startswith("tests skipped"))
+    # the developer is told what to do, and that the skip really happened
+    assert "1 test was skipped when the tests ran" in reason
+    assert "Remove the skip calls you added" in reason
+
+
+def test_gate_accepts_a_conditional_skip_that_did_not_fire(gate_env):
+    """A skip guarded by a condition that is false here: every test ran, so the gate trusts the run."""
+    _add_mul(gate_env, with_test=False)
+    (gate_env.repo / "tests" / "test_mul.py").write_text(
+        "import shutil\nimport pytest\nfrom calc.ops import mul\n\n\n"
+        "def test_mul():\n"
+        "    if shutil.which('sh') is None:\n"
+        "        pytest.skip('no shell')\n"
+        "    assert mul(2, 3) == 6\n")
+    r = gate_env.gate()
+    assert r.passed, r.reasons
+    assert r.test_changes.skipped_added == ["tests/test_mul.py: pytest.skip(", "tests/test_mul.py: .skip("]
+    assert r.tests.skipped == 0
+
+
+def test_gate_falls_back_to_the_text_when_skips_cannot_be_counted(gate_env):
+    """No parser understands this output, so the gate cannot tell whether the added skip ran."""
+    _add_mul(gate_env, with_test=False)
+    (gate_env.repo / "tests" / "test_mul.py").write_text(
+        "import pytest\nfrom calc.ops import mul\n\n\n"
+        "def test_mul():\n    if False:\n        pytest.skip('never')\n    assert mul(2, 3) == 6\n")
+    gate_env.commands = _commands(test=f"{TEST_CMD} >/dev/null; echo done", test_report=None)
+    r = gate_env.gate()
+    assert r.tests.parsed_from == "exit_code"
+    reason = next(x for x in r.reasons if x.startswith("tests skipped"))
+    assert "tests/test_mul.py: pytest.skip(" in reason
+    assert "Remove the skip calls you added" in reason
+
+
+def test_failure_text_leaves_out_the_passing_test_log(gate_env):
+    """When every test passed, the test log is noise that reads as 'all good' to the developer."""
+    _add_mul(gate_env)
+    r = gate_env.gate(_task(contract_items=["C-1"]))
+    assert not r.passed and r.tests.failed == 0
+    assert "Test output" not in r.failure_text
+    assert r.failure_text.startswith("contract items missing: C-1")
+
+
+def test_failure_text_keeps_the_test_log_when_tests_fail(gate_env):
+    (gate_env.repo / "calc" / "ops.py").write_text("def add(a, b):\n    return a - b - 1\n")
+    r = gate_env.gate()
+    assert "Test output (tail):" in r.failure_text
 
 
 def test_gate_fails_on_missing_contract(gate_env):

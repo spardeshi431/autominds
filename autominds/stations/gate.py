@@ -121,6 +121,23 @@ def run_gate(ctx: RunContext, task: PlanTask, spec: Spec, commands: Commands, ba
         ctx.agent(AGENT, "idle", "", task.id)
 
 
+def _skips_that_ran(tests: TestResult | None, before: TestResult | None) -> int | None:
+    """Tests skipped in this run beyond those skipped before the task; None when the runner can't say."""
+    if tests is None or tests.parsed_from == "exit_code":
+        return None
+    return max(tests.skipped - (before.skipped if before else 0), 0)
+
+
+def _skip_reason(added: list[str], ran: int | None) -> str:
+    if ran is None:
+        happened = "the test output does not show whether they ran"
+    else:
+        happened = f"{ran} test{' was' if ran == 1 else 's were'} skipped when the tests ran"
+    return (f"tests skipped: {happened}; skip calls added: {', '.join(added)}. "
+            "Remove the skip calls you added: the factory does not accept skipped tests. "
+            "If something a test needs is missing, let the test fail instead.")
+
+
 def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
     limits = ctx.cfg.factory.limits
     git = Git(ctx.shell, ctx.run_id, ctx.workdir, agent=AGENT)
@@ -192,7 +209,9 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
     if changes.removed_defs:
         reasons.append("tests removed: " + ", ".join(f"{p} (-{n})" for p, n in changes.removed_defs.items()))
     if changes.skipped_added:
-        reasons.append("tests skipped: " + ", ".join(changes.skipped_added))
+        ran = _skips_that_ran(tests, before)
+        if ran != 0:  # a guarded skip that did not fire here let every test run: trust the run
+            reasons.append(_skip_reason(changes.skipped_added, ran))
 
     wanted = set(task.contract_items)
     earlier = _merged_contract_items(ctx, task) - wanted
@@ -225,7 +244,10 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
     failure_text = "\n".join(reasons)
     if tests is not None and tests.failing:
         failure_text += "\n\nFailing tests:\n" + "\n".join(tests.failing[:FAILING_SHOWN])
-    if output:
+    tests_ok = (tests is not None and tests.exit_code == 0 and not tests.failing
+                and tests.failed + tests.errors == 0)
+    # a log of passing tests reads as "all good" and buries the real reason, so only show a failing one
+    if output and not tests_ok:
         failure_text += "\n\nTest output (tail):\n" + output[-OUTPUT_TAIL:]
 
     result = GateResult(

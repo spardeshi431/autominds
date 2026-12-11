@@ -1,4 +1,9 @@
 import json
+import os
+import shutil
+import subprocess
+
+import pytest
 
 from autominds.workspace.detect import detect_commands, is_greenfield
 
@@ -82,7 +87,19 @@ def test_detect_gradle_and_go(tmp_path):
     g.mkdir()
     (g / "go.mod").write_text("module x")
     c = detect_commands(g)
-    assert c.stack == "go" and c.test == "go test ./... -json" and c.build == "go build ./..."
+    assert c.stack == "go" and c.test == "go test ./... -json" and c.build == "go build -o /dev/null ./..."
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs the go toolchain")
+def test_go_build_check_leaves_no_binary_in_the_repo(tmp_path):
+    """The gate's build check must not drop the compiled program where the merge step commits it."""
+    (tmp_path / "go.mod").write_text("module example.com/hc\n\ngo 1.21\n")
+    (tmp_path / "main.go").write_text("package main\n\nfunc main() {}\n")
+    build = detect_commands(tmp_path).build
+    r = subprocess.run(build, shell=True, cwd=tmp_path, capture_output=True, text=True,
+                       env={**os.environ, "GOFLAGS": "-mod=mod", "GOTOOLCHAIN": "local"})
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["go.mod", "main.go"]
 
 
 def test_port_detection(tmp_path):

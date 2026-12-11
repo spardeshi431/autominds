@@ -74,6 +74,7 @@ class RunDetail(BaseModel):
     tasks: list[Task]
     artifacts: list[Artifact]
     options: RunOptions
+    github_repo: str | None = None
 
 
 class Event(BaseModel):

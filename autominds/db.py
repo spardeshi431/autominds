@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions(
 ADDED_COLUMNS = [("change_requests", "spec_version", "INT"), ("probe_results", "run_id", "TEXT"),
                  ("runs", "options_json", "TEXT"), ("tasks", "base_sha", "TEXT"),
                  ("tasks", "head_sha", "TEXT"), ("tasks", "reviewed_at", "TEXT"), ("llm_calls", "prompt_name", "TEXT"),
-                 ("human_questions", "answered_by", "TEXT")]
+                 ("human_questions", "answered_by", "TEXT"), ("runs", "github_repo", "TEXT")]
 
 
 class DB:

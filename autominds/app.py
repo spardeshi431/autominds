@@ -20,6 +20,7 @@ from autominds.db import DB
 from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
 from autominds.gateway.routes import router as gateway_router
+from autominds.github.connection import DeviceFlows
 from autominds.hands import make_hands
 from autominds.modelset import load_overlay, load_secrets
 from autominds.orchestrator import Orchestrator
@@ -119,7 +120,8 @@ def apply_portal_models(cfg: AppConfig, bus: EventBus | None = None) -> bool:
 
 def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
                use_portal_models: bool = True, auth_cfg: AuthConfig | None = None,
-               potato_transport: httpx.BaseTransport | None = None) -> FastAPI:
+               potato_transport: httpx.BaseTransport | None = None,
+               github_transport: httpx.BaseTransport | None = None) -> FastAPI:
     if cfg is None:
         load_dotenv()
         cfg = load_config(config_dir())
@@ -158,6 +160,9 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
     app.state.model_source = "portal" if portal else "config"
     auth = build_auth(auth_cfg, db, potato_transport) if auth_cfg.enabled else None
     app.state.auth = auth
+    app.state.github_transport = github_transport
+    app.state.github_flows = DeviceFlows(os.environ.get("GITHUB_CLIENT_ID"), cfg.factory.data_dir,
+                                         github_transport)
     app.include_router(me_router)
     if auth:
         app.add_exception_handler(LoginRequired, login_required_handler)
@@ -169,7 +174,9 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
         if e.name != "autominds.api":
             raise
     else:
+        from autominds.api.github_routes import github_router
         app.include_router(api_router, dependencies=[Depends(require_user)] if auth else [])
+        app.include_router(github_router, dependencies=[Depends(require_user)] if auth else [])
 
     index = STATIC / "index.html"
     if index.is_file():

@@ -24,6 +24,7 @@ class RunOptions(BaseModel):
     push: bool | None = None
     deploy: bool = True
     final_qa: bool = True
+    github_review: bool = False
 
     @classmethod
     def from_json(cls, text: str | None) -> RunOptions:

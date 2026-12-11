@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -30,18 +31,24 @@ class ChangedFile:
 
 
 class Git:
-    def __init__(self, shell: Shell, run_id: str, repo: Path, agent: str = "git"):
+    def __init__(self, shell: Shell, run_id: str, repo: Path, agent: str = "git",
+                 remote_env: Callable[[str], dict[str, str]] | None = None):
+        self.remote_env = remote_env
         self.shell = shell
         self.run_id = run_id
         self.repo = Path(repo)
         self.agent = agent
 
-    def _run(self, args: str, cwd: Path | None = None, timeout_s: int | None = None) -> CmdResult:
+    def _run(self, args: str, cwd: Path | None = None, timeout_s: int | None = None,
+             env: dict[str, str] | None = None) -> CmdResult:
         return self.shell.run(self.run_id, self.agent, f"{GIT} {args}", cwd or self.repo,
-                              timeout_s=timeout_s, trusted=True)
+                              timeout_s=timeout_s, env=env or None, trusted=True)
 
-    def _must(self, args: str, cwd: Path | None = None) -> str:
-        r = self._run(args, cwd)
+    def _auth_env(self, url: str) -> dict[str, str] | None:
+        return self.remote_env(url) if self.remote_env else None
+
+    def _must(self, args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+        r = self._run(args, cwd, env=env)
         if r.exit_code != 0:
             raise GitError(f"git {args}", r.output)
         return r.output
@@ -49,7 +56,8 @@ class Git:
     def clone(self, url: str | None) -> None:
         if url:
             self.repo.parent.mkdir(parents=True, exist_ok=True)
-            self._must(f"clone -- {shlex.quote(url)} {shlex.quote(str(self.repo))}", self.repo.parent)
+            self._must(f"clone -- {shlex.quote(url)} {shlex.quote(str(self.repo))}", self.repo.parent,
+                       env=self._auth_env(url))
             return
         self.repo.mkdir(parents=True, exist_ok=True)
         self._must("init -b main")
@@ -118,6 +126,10 @@ class Git:
         r = self._run("remote")
         return r.output.split() if r.exit_code == 0 else []
 
+    def _remote_url(self, remote: str) -> str:
+        r = self._run(f"remote get-url {shlex.quote(remote)}")
+        return r.output.strip() if r.exit_code == 0 else ""
+
     def _push_failed(self, branch: str, tail: str) -> bool:
         self.shell.db.update("runs", {"id": self.run_id}, push_failing=1)
         self.shell.bus.emit(self.run_id, EventType.GIT_PUSH_FAILED, self.agent,
@@ -131,7 +143,7 @@ class Git:
                 return self._push_failed(branch, "no remote configured")
             remote = "origin" if "origin" in remotes else remotes[0]
             r = self._run(f"push {shlex.quote(remote)} {shlex.quote(branch)}",
-                          timeout_s=PUSH_TIMEOUT_S)
+                          timeout_s=PUSH_TIMEOUT_S, env=self._auth_env(self._remote_url(remote)))
         except Exception as e:  # push must never crash a run (includes CommandDenied)
             return self._push_failed(branch, f"{type(e).__name__}: {e}")
         if r.exit_code != 0:
@@ -140,6 +152,21 @@ class Git:
         self.shell.bus.emit(self.run_id, EventType.GIT_PUSH, self.agent,
                             f"pushed {branch} to {remote}", branch=branch, remote=remote)
         return True
+
+    def push_ref(self, local_branch: str, remote_branch: str) -> tuple[bool, str]:
+        """Fast-forward push of `local:refs/heads/remote` (never forced). Leaves `runs.push_failing`
+        alone; returns success and the output tail."""
+        try:
+            remotes = self._remotes()
+            if not remotes:
+                return False, "no remote configured"
+            remote = "origin" if "origin" in remotes else remotes[0]
+            refspec = f"{local_branch}:refs/heads/{remote_branch}"
+            r = self._run(f"push {shlex.quote(remote)} {shlex.quote(refspec)}",
+                          timeout_s=PUSH_TIMEOUT_S, env=self._auth_env(self._remote_url(remote)))
+        except Exception as e:  # noqa: BLE001 - a PR push must never crash a run
+            return False, f"{type(e).__name__}: {e}"
+        return r.exit_code == 0, r.output[-2000:]
 
     def stage_all(self) -> None:
         self._must("add -A")

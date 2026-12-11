@@ -30,6 +30,7 @@ from autominds.config import AppConfig, ClockCfg
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
+from autominds.github.git_auth import remote_env_factory
 from autominds.hands.base import Hands
 from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
@@ -180,7 +181,7 @@ class Orchestrator:
     def create_run(self, problem: str, repo_url: str | None, target_branch: str = "main",
                    standards_docs: list[Path] | None = None, freeze_at: str | None = None,
                    checkpoint_at: str | None = None, options: RunOptions | None = None,
-                   created_by: str | None = None) -> str:
+                   created_by: str | None = None, github_repo: str | None = None) -> str:
         ClockCfg(freeze_at=freeze_at, checkpoint_at=checkpoint_at)  # a bad HH:MM raises ValueError
         self.check_ladders()
         options = options or RunOptions()
@@ -200,7 +201,7 @@ class Orchestrator:
                        repo_url=repo_url, target_branch=target_branch, problem=problem,
                        workdir=str(self._run_dir(run_id) / "repo"), freeze_at=freeze_at,
                        checkpoint_at=checkpoint_at, human_inputs=0, external_inputs=0,
-                       push_failing=0, options_json=options.model_dump_json())
+                       push_failing=0, options_json=options.model_dump_json(), github_repo=github_repo)
         self.bus.emit(run_id, EventType.RUN_CREATED, ACTOR, f"run created: {problem[:120]}",
                       repo_url=repo_url, target_branch=target_branch, standards_docs=copied,
                       options=options.model_dump(), **({"by": created_by} if created_by else {}))
@@ -382,7 +383,8 @@ class Orchestrator:
         anchor = datetime.fromisoformat(row["created_at"]) if overrides else None
         clock = FreezeClock(factory.clock.model_copy(update=overrides), now=self.now, anchor=anchor)
         return RunContext(run_id=run_id, cfg=self.cfg, db=self.db, bus=self.bus, shell=shell,
-                          git=Git(shell, run_id, workdir), llm=llm, workdir=workdir,
+                          git=Git(shell, run_id, workdir, remote_env=remote_env_factory(self.cfg.factory.data_dir)),
+                          llm=llm, workdir=workdir,
                           art_dir=run_dir / "artifacts", human=self.human, clock=clock)
 
     # ---------------------------------------------------------------- run sequence

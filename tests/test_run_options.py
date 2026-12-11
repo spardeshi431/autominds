@@ -372,11 +372,11 @@ def test_post_runs_accepts_options_and_detail_returns_them(api):
     assert r.status_code == 200, r.text
     detail = api.get(f"/api/runs/{r.json()['run_id']}").json()
     assert detail["options"] == {"stop_after": "review", "push": False, "deploy": False,
-                                 "final_qa": False}
+                                 "final_qa": False, "github_review": False}
     r = api.post("/api/runs", data=base)
     assert r.status_code == 200, r.text
     assert api.get(f"/api/runs/{r.json()['run_id']}").json()["options"] == {
-        "stop_after": "full", "push": None, "deploy": True, "final_qa": True}
+        "stop_after": "full", "push": None, "deploy": True, "final_qa": True, "github_review": False}
     assert api.post("/api/runs", data={**base, "stop_after": "deploy"}).status_code == 422
 
 
@@ -387,7 +387,7 @@ def test_run_detail_of_an_old_run_without_options_has_the_defaults(api):
     r = api.get("/api/runs/r-old")
     assert r.status_code == 200, r.text
     assert r.json()["options"] == {"stop_after": "full", "push": None, "deploy": True,
-                                   "final_qa": True}
+                                   "final_qa": True, "github_review": False}
 
 
 @pytest.fixture

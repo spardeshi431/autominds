@@ -33,10 +33,12 @@ from pydantic import ValidationError
 
 from autominds.api import schemas as S
 from autominds.api.auth_routes import current_email
+from autominds.api.github_routes import valid_full_name
 from autominds.app import config_dir
 from autominds.config import ModelsConfig, load_config
 from autominds.db import DB
 from autominds.events import EventType
+from autominds.github.connection import load_connection
 from autominds.human import record_human_intervention
 from autominds.intake import submit_change_request
 from autominds.ladders import (
@@ -176,14 +178,35 @@ async def create_run(
     push: Annotated[bool | None, Form()] = None,
     deploy: Annotated[bool, Form()] = True,
     final_qa: Annotated[bool, Form()] = True,
+    github_repo: Annotated[str | None, Form()] = None,
+    github_review: Annotated[bool, Form()] = False,
     standards: Annotated[list[UploadFile] | None, File()] = None,
 ):
     repo_url = (repo_url or "").strip() or None
+    github_repo = (github_repo or "").strip() or None
+    if github_repo:
+        if not valid_full_name(github_repo):
+            raise HTTPException(422, "invalid repository name")
+        canonical = f"https://github.com/{github_repo}.git"
+        if repo_url and repo_url.rstrip("/").removesuffix(".git").lower() != canonical.removesuffix(".git").lower():
+            raise HTTPException(422, "repo_url and github_repo disagree")
+        repo_url = canonical
+    if github_review:
+        cfg = request.app.state.cfg
+        if load_connection(cfg.factory.data_dir) is None:
+            raise HTTPException(422, "Connect GitHub first to review on pull requests")
+        if not github_repo:
+            raise HTTPException(422, "Review on GitHub needs a repo picked from GitHub")
+        if not (cfg.factory.push if push is None else push):
+            raise HTTPException(422, "Review on GitHub needs push on")
+        if stop_after in ("spec", "plan"):
+            raise HTTPException(422, "Review on GitHub needs the run to reach review")
     if not problem.strip():
         raise HTTPException(422, "problem must not be empty")
     if bool(repo_url) == empty:
         raise HTTPException(422, "give exactly one of repo_url or empty=true")
-    options = RunOptions(stop_after=stop_after, push=push, deploy=deploy, final_qa=final_qa)
+    options = RunOptions(stop_after=stop_after, push=push, deploy=deploy, final_qa=final_qa,
+                          github_review=github_review)
     orch = request.app.state.orchestrator
     email = current_email(request)
     uploads = [(_safe_name(f.filename), await f.read()) for f in standards or [] if f.filename]
@@ -198,7 +221,7 @@ async def create_run(
                 docs.append(folder / name)
             run_id = orch.create_run(problem, repo_url, target_branch, docs,
                                      (freeze_at or None), (checkpoint_at or None), options=options,
-                                     created_by=email)
+                                     created_by=email, github_repo=github_repo)
         orch.start(run_id)
         return run_id
 
@@ -220,7 +243,7 @@ def run_detail(run_id: str, request: Request):
         tasks=db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY id", (run_id,)),
         artifacts=db.query("SELECT name, kind, updated_at FROM artifacts WHERE run_id=? ORDER BY name",
                            (run_id,)),
-        options=RunOptions.from_json(run.get("options_json")))
+        options=RunOptions.from_json(run.get("options_json")), github_repo=run.get("github_repo"))
 
 
 @api_router.get("/runs/{run_id}/events", response_model=list[S.Event])

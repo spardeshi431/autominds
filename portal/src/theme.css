@@ -776,3 +776,45 @@ select:not([data-slot]):focus { outline: none; border-color: var(--blue); box-sh
 .compare-pickers select { width: 100%; text-overflow: ellipsis; }
 .compare-pickers::after { content: "→"; position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--gradient); color: #fff; font-weight: 700; box-shadow: 0 6px 14px -6px rgba(31, 111, 235, 0.8); }
 @media (max-width: 800px) { .compare-pickers::after { display: none; } }
+
+/* ======================= Task branches (git-graph pipeline on the Floor) ======================= */
+.br-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); }
+.br-graph { position: relative; padding-left: 34px; margin-top: var(--space-2); }
+.br-graph::before { content: ""; position: absolute; left: 12px; top: 18px; bottom: 18px; width: 3px; border-radius: 3px; background: linear-gradient(var(--blue), var(--violet)); }
+.br-trunk { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 6px 0; }
+.br-trunk::before { content: ""; position: absolute; left: -28px; top: 50%; width: 15px; height: 15px; margin-top: -7.5px; border-radius: 50%; background: var(--gradient); box-shadow: 0 0 0 3px #fff, 0 4px 10px -3px rgba(31, 111, 235, 0.7); }
+.br-trunk-label { font: 700 0.6875rem/1 var(--mono); padding: 5px 8px; border-radius: 6px; background: var(--blue-soft); color: var(--blue-deep); margin-right: -8px; }
+.br-lanes { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.br-lane { --lane-soft: color-mix(in srgb, var(--lane) 7%, #fff); --lane-line: color-mix(in srgb, var(--lane) 55%, #fff); position: relative; display: grid; grid-template-columns: minmax(180px, 250px) minmax(0, 1fr); align-items: center; gap: 12px 16px; margin-left: 18px; padding: 10px 14px; border-radius: 14px; background: var(--lane-soft); border: 1px solid color-mix(in srgb, var(--lane) 22%, #fff); transition: box-shadow 0.2s var(--ease), border-color 0.2s; }
+/* the branch: a curve off the main rail into the lane */
+.br-lane::before { content: ""; position: absolute; left: -40px; top: -12px; width: 39px; height: calc(50% + 12px); border-left: 3px solid var(--lane-line); border-bottom: 3px solid var(--lane-line); border-bottom-left-radius: 16px; }
+.br-label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.br-label strong { display: flex; align-items: center; gap: 8px; font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.br-label strong::before { content: ""; flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--lane); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lane) 22%, #fff); }
+.br-label code { font-size: 0.6875rem; color: var(--coditas-grey-1); padding-left: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.br-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+
+.br-step { position: relative; font: 600 0.75rem/1 var(--coditas-font-body); padding: 6px 11px; border-radius: 999px; border: 1px solid var(--coditas-grey-2); background: #fff; color: #4a4458; white-space: nowrap; }
+.br-steps > * + .br-step::before, .br-steps > * + .br-round::before, .br-steps > * + .br-end::before, .br-trunk > .br-step + .br-step::before { content: ""; position: absolute; right: calc(100% + 1px); top: 50%; width: 18px; height: 2px; margin-top: -1px; border-radius: 2px; background: var(--lane-line, #b9c6dc); }
+.br-step.st-done { padding-left: 24px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2316a34a' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E") no-repeat 9px center; border-color: color-mix(in srgb, var(--lane, var(--blue)) 30%, #fff); color: var(--coditas-text); }
+.br-step.st-running { background-color: var(--blue-strong); border-color: var(--blue-strong); color: #fff; }
+.br-step.st-failed, .br-step.st-error { background: var(--tone-error-bg); border-color: #fbcdc7; color: #b42318; }
+.br-step.st-skipped, .br-step.st-queued, .br-step.st-pending { background: transparent; border-style: dashed; color: var(--coditas-grey-1); font-weight: 500; }
+.br-step.st-superseded { color: var(--coditas-grey-1); text-decoration: line-through; }
+.br-round { position: relative; font: 700 0.625rem/1 var(--coditas-font-body); letter-spacing: 0.06em; text-transform: uppercase; padding: 5px 8px; border-radius: 6px; color: #8a4b05; background: var(--tone-warn-bg); border: 1px dashed #f4c46b; }
+.br-round::after { content: " ↻"; }
+.br-end { position: relative; font: 700 0.6875rem/1 var(--coditas-font-body); letter-spacing: 0.04em; text-transform: uppercase; padding: 6px 10px; border-radius: 999px; }
+.br-merged { background: var(--tone-ok-bg); color: #166534; border: 1px solid #bbf0cf; }
+.br-merged::after { content: " ↩ main"; text-transform: none; font-family: var(--mono); font-weight: 600; }
+.br-blocked { background: var(--tone-error-bg); color: #b42318; border: 1px solid #fbcdc7; }
+.br-lane.is-live { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(74, 147, 255, 0.16), var(--shadow-card); }
+.br-lane.is-blocked { border-color: #fbcdc7; }
+.br-lane.is-queued { background: transparent; border-style: dashed; }
+.br-lane.is-queued::before { border-style: dashed; }
+.br-lane.is-queued .br-label strong { color: var(--coditas-grey-1); }
+@media (prefers-reduced-motion: no-preference) {
+  .br-step.st-running { background-image: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.35) 50%, transparent 70%); background-size: 200% 100%; animation: glow 1.8s ease-in-out infinite, sheen 2.4s linear infinite; }
+  .br-lane.is-live::before { border-color: var(--blue); }
+  .br-lane { animation: line-in 0.4s var(--ease) both; }
+}
+@media (max-width: 760px) { .br-lane { grid-template-columns: 1fr; } }

@@ -15,6 +15,7 @@ import { ArtifactViewer } from "../components/ArtifactViewer";
 import { Controls } from "../components/Controls";
 import { Loading } from "../components/Loading";
 import { RunPulse } from "../components/RunPulse";
+import { TaskBranches } from "../components/TaskBranches";
 import { optionSkipped, optionsSummary } from "../runOptions";
 import type { Event } from "../types";
 
@@ -100,6 +101,7 @@ export default function FactoryFloor() {
       {run.isLoading ? <Loading text="Loading the factory floor…" hints={["Connecting to the run…", "Fetching stations, tasks and metrics…"]} /> : null}
 
       <StationStrip current={station} stations={STATIONS} allDone={status === "done"} skipped={skipped} running={status === "running"} />
+      <TaskBranches stations={detail?.stations ?? []} tasks={detail?.tasks ?? []} />
       {status === "running" ? (
         <RunPulse station={station} awaiting={awaiting} percent={m?.percent_complete ?? 0}
           task={m && m.tasks_total > 0 ? `Task ${m.current_task_index} of ${m.tasks_total}${m.current_task_title ? ` — ${m.current_task_title}` : ""}` : null}

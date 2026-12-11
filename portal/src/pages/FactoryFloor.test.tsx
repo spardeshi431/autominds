@@ -36,7 +36,7 @@ const detail: RunDetail = {
   metrics,
   stations: [],
   tasks: [{ id: 1, title: "parse csv", kind: "feature", goal: null, status: "merged", attempts: 2,
-    review_rounds: 1, model_key: null, branch: null, blocked_reason: null, merged_sha: null }],
+    review_rounds: 1, model_key: null, branch: null, blocked_reason: null, merged_sha: null, pr_number: null, pr_url: null }],
   artifacts: [{ name: "spec.md", kind: "spec", updated_at: null }],
   options: { stop_after: "full", push: null, deploy: true, final_qa: true },
 };

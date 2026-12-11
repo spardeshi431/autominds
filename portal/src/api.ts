@@ -1,6 +1,6 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
-  LlmCallSummary, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
+  LlmCallSummary, ReviewThread, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
   AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
   GithubStatus, DeviceStart, DevicePoll, GithubRepo, ForkResult,
 } from "./types";
@@ -109,6 +109,8 @@ export const getRepoFile = (id: string, ref: string, path: string) =>
 export const getRepoCompare = (id: string, base: string, head: string, path?: string) =>
   http<RepoCompare>(`/api/runs/${enc(id)}/repo/compare${qs({ base, head, path })}`);
 export const getStages = (id: string) => http<RunStages>(`/api/runs/${enc(id)}/stages`);
+export const getReviewThreads = (id: string, task?: number) =>
+  http<ReviewThread[]>(`/api/runs/${enc(id)}/review-threads${qs({ task })}`);
 export const getStatusPosts = (id: string) => http<StatusPost[]>(`/api/runs/${enc(id)}/status-posts`);
 export const getQuestions = (id: string) => http<Question[]>(`/api/runs/${enc(id)}/questions`);
 export const answerQuestion = (qid: number, answer: string) =>

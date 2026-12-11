@@ -3,11 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { vi } from "vitest";
-import type { RepoCompare, RepoRef, RunStages } from "../types";
+import type { RepoCompare, RepoRef, ReviewThread, RunStages } from "../types";
 
 vi.mock("../api", async (orig) => ({
   ...(await orig<typeof import("../api")>()),
-  getRepoRefs: vi.fn(), getStages: vi.fn(), getRepoCompare: vi.fn(), getArtifact: vi.fn(),
+  getRepoRefs: vi.fn(), getReviewThreads: vi.fn(), getStages: vi.fn(), getRepoCompare: vi.fn(), getArtifact: vi.fn(),
 }));
 vi.mock("../useRunStream", () => ({ useRunStream: vi.fn() }));
 
@@ -70,6 +70,7 @@ beforeEach(() => {
   vi.mocked(api.getRepoCompare).mockImplementation(async (_i, _b, _h, path) =>
     (path ? { ...compare, path, diff: DIFF } : compare));
   vi.mocked(api.getArtifact).mockResolvedValue('{"a":1}');
+  vi.mocked(api.getReviewThreads).mockResolvedValue([]);
 });
 
 test("stations show name, task, status text (skipped muted) and artifacts", async () => {
@@ -211,4 +212,48 @@ test("DiffView: signs, classes, hidden labels, gutters from hunk header, header 
   expect(rows[2].querySelector(".sr-only")).toHaveTextContent("added");
   expect(cells(rows[3])).toEqual(["3", "3", " ", "tail"]);
   expect(screen.getByText("Diff truncated at 300 KB.")).toBeInTheDocument();
+});
+
+const THREADS: ReviewThread[] = [
+  { id: 1, task_id: 1, attempt: 1, opened_round: 1, severity: "must", file: "src/app.py", line: 12, text: "Handle None", status: "resolved",
+    gh_comment_id: 5, gh_thread_id: "T", gh_url: "https://github.com/o/r/pull/3#discussion_r5",
+    replies: [
+      { id: 1, author: "developer", round: 1, text: "Added a guard", status: "fixed", gh_url: null, ts: null },
+      { id: 2, author: "reviewer", round: 2, text: "Looks good", status: null, gh_url: null, ts: null },
+    ] },
+  { id: 2, task_id: 1, attempt: 1, opened_round: 1, severity: "should", file: null, line: null, text: "Rename it", status: "wont_fix",
+    gh_comment_id: null, gh_thread_id: null, gh_url: null,
+    replies: [{ id: 3, author: "developer", round: 1, text: "Out of scope", status: "wont_fix", gh_url: null, ts: null }] },
+  { id: 3, task_id: 1, attempt: 1, opened_round: 2, severity: "must", file: null, line: null, text: "Still broken", status: "open",
+    gh_comment_id: null, gh_thread_id: null, gh_url: null,
+    replies: [{ id: 4, author: "developer", round: 2, text: "Tried", status: "not_addressed", gh_url: null, ts: null }] },
+];
+
+test("review list shows status, severity, file:line, replies in order, GitHub link only when mirrored", async () => {
+  vi.mocked(api.getReviewThreads).mockImplementation(async (_i, task) => (task === 1 ? THREADS : []));
+  renderPage();
+  const card = (await screen.findByText(/#1 Add health/)).closest("article")!;
+  const list = await within(card).findByRole("list", { name: "Review" });
+  const items = within(list).getAllByRole("listitem", { name: "" }).filter((li) => li.className.includes("review-thread"));
+  expect(items).toHaveLength(3);
+  expect(items[0]).toHaveTextContent("resolved");
+  expect(items[0]).toHaveTextContent("must");
+  expect(items[0]).toHaveTextContent("src/app.py:12");
+  expect(items[0]).toHaveTextContent("Handle None");
+  const t = items[0].textContent!;
+  expect(t.indexOf("Developer · round 1: Added a guard")).toBeGreaterThan(-1);
+  expect(t.indexOf("Reviewer · round 2: Looks good")).toBeGreaterThan(t.indexOf("Developer · round 1"));
+  expect(items[0]).toHaveTextContent("fixed");
+  expect(within(items[0]).getByRole("link", { name: "View on GitHub" })).toHaveAttribute("href", "https://github.com/o/r/pull/3#discussion_r5");
+  expect(items[1]).toHaveTextContent("won't fix");
+  expect(within(items[1]).queryByRole("link")).toBeNull();
+  expect(items[2]).toHaveTextContent("open");
+  expect(items[2]).toHaveTextContent("not yet");
+  expect(api.getReviewThreads).toHaveBeenCalledWith("r1", 1);
+});
+
+test("review list empty state", async () => {
+  renderPage();
+  const card = (await screen.findByText(/#1 Add health/)).closest("article")!;
+  expect(await within(card).findByText("No review comments yet.")).toBeInTheDocument();
 });

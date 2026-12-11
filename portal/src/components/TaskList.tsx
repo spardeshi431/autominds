@@ -23,6 +23,9 @@ export function TaskList({ tasks }: { tasks: Task[] }) {
           <span className="task-meta">
             {plural(t.attempts, "attempt")} · {plural(t.review_rounds, "review round")}
           </span>
+          {t.pr_number != null && t.pr_url ? (
+            <a className="task-pr" href={t.pr_url} target="_blank" rel="noreferrer">{`PR #${t.pr_number}`}</a>
+          ) : null}
           {t.blocked_reason ? <span className="task-blocked">{t.blocked_reason}</span> : null}
         </li>
       ))}

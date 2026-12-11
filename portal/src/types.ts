@@ -74,6 +74,34 @@ export interface Task {
   branch: string | null;
   blocked_reason: string | null;
   merged_sha: string | null;
+  pr_number: number | null;
+  pr_url: string | null;
+}
+
+export interface ReviewReply {
+  id: number;
+  author: string;
+  round: number;
+  text: string;
+  status: string | null;
+  gh_url: string | null;
+  ts: string | null;
+}
+
+export interface ReviewThread {
+  id: number;
+  task_id: number;
+  attempt: number;
+  opened_round: number;
+  severity: string;
+  file: string | null;
+  line: number | null;
+  text: string;
+  status: string;
+  gh_comment_id: number | null;
+  gh_thread_id: string | null;
+  gh_url: string | null;
+  replies: ReviewReply[];
 }
 
 export interface Artifact {

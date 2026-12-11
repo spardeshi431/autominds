@@ -1,9 +1,9 @@
-export function StationStrip({ current, stations, allDone = false, skipped = [] }: {
-  current: string; stations: string[]; allDone?: boolean; skipped?: string[];
+export function StationStrip({ current, stations, allDone = false, skipped = [], running = false }: {
+  current: string; stations: string[]; allDone?: boolean; skipped?: string[]; running?: boolean;
 }) {
   const at = allDone ? stations.length : stations.indexOf(current);
   return (
-    <ol className="strip" aria-label="Stations">
+    <ol className={`strip pipeline${running ? " running" : ""}${allDone ? " all-done" : ""}`} aria-label="Stations">
       {stations.map((s, i) => {
         const skip = skipped.includes(s);
         return (

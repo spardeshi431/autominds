@@ -6,6 +6,7 @@ import type { GithubRepo, StopAfter } from "../types";
 import GitHubConnect from "../components/GitHubConnect";
 import RepoPicker from "../components/RepoPicker";
 import { STOP_AFTER_LABEL, STOP_ORDER, excludedByStop } from "../runOptions";
+import { Spinner } from "@coditas-ai/sunset-ui";
 
 type Source = "github" | "url" | "empty";
 const SOURCES: [Source, string][] = [["github", "GitHub"], ["url", "Paste URL"], ["empty", "Empty repo"]];
@@ -216,7 +217,7 @@ export default function NewRun() {
 
       <div className="row">
         <button type="submit" className="btn btn-primary" disabled={start.isPending}>
-          {start.isPending ? "Starting…" : "Start run"}
+          {start.isPending ? <><span className="btn-spin" aria-hidden="true"><Spinner size="sm" /></span>Starting…</> : "Start run"}
         </button>
       </div>
     </form>

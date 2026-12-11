@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getTranscriptCall } from "../api";
 import { clock, compact, dash, prettyJson } from "../format";
 import type { TranscriptItem as Item } from "../types";
+import { Loading } from "./Loading";
 
 const ROLES: Record<string, string> = { system: "System", user: "User", assistant: "Assistant", tool: "Tool" };
 const roleLabel = (r: string) => ROLES[r] ?? r;
@@ -35,7 +36,7 @@ function toolCall(tc: unknown, i: number) {
 function Prompt({ messages, loading, error }: { messages: Item["messages"]; loading: boolean; error: Error | null }) {
   return (
     <>
-      {loading ? <p className="muted">Loading prompt…</p> : null}
+      {loading ? <Loading text="Loading prompt…" hints={[]} /> : null}
       {error ? <p role="alert" className="form-error">{error.message}</p> : null}
       {(messages ?? []).map((m, i) => (
         <details key={i} className="tx-msg" open={m.role !== "system" && m.content.length <= COLLAPSE_OVER}>

@@ -33,7 +33,7 @@ export default function Observability() {
       <div className="floor-head">
         <h1>Observability</h1>
         <code>{id}</code>
-        <span className="conn">{stream.connected ? "live" : "reconnecting…"}</span>
+        <span className={`conn${stream.connected ? " is-live" : ""}`}>{stream.connected ? "live" : "reconnecting…"}</span>
       </div>
       <section className="card" aria-labelledby="obs-agents">
         <h2 id="obs-agents">Agents</h2>

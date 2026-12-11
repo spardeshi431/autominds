@@ -9,6 +9,7 @@ import { DiffView, noHunkNote } from "../components/DiffView";
 import { safeHref } from "../format";
 import { errorText } from "./Repo";
 import type { ChangedFile, Event, ReviewThread } from "../types";
+import { Loading } from "../components/Loading";
 
 const REVIEW_EVENTS = /^(review\.verdict|task\.status|decision)$/;
 const THREAD_STATUS: Record<string, string> = { open: "open", resolved: "resolved", wont_fix: "won't fix" };
@@ -112,7 +113,7 @@ export default function Changes() {
       <div className="floor-head">
         <h1>Changes</h1>
         <code>{id}</code>
-        <span className="conn">{stream.connected ? "live" : "reconnecting…"}</span>
+        <span className={`conn${stream.connected ? " is-live" : ""}`}>{stream.connected ? "live" : "reconnecting…"}</span>
       </div>
       {error ? <p role="alert" className="form-error">{errorText(error)}</p> : null}
 
@@ -134,7 +135,7 @@ export default function Changes() {
         {artifact !== null ? (
           <div className="artifact-panel">
             <div className="fv-head"><code>{artifact}</code><button type="button" className="btn btn-sm btn-secondary" onClick={() => setArtifact(null)}>Close</button></div>
-            {art.isLoading ? <p className="muted">Loading…</p> : null}
+            {art.isLoading ? <Loading /> : null}
             {art.data !== undefined ? <pre data-testid="artifact-text" className="artifact-text">{pretty(art.data)}</pre> : null}
           </div>
         ) : null}
@@ -175,7 +176,7 @@ export default function Changes() {
               <RefSelect label="To" refs={refs} value={head} onChange={(r) => select({ base, head: r, path: null })} />
             </div>
             {!ready && base !== "" && head !== "" ? <p className="muted">Pick two different points to compare.</p> : null}
-            {files.isLoading ? <p className="muted">Comparing…</p> : null}
+            {files.isLoading ? <Loading text="Comparing…" hints={["Walking both commits…", "Lining up the changed files…"]} /> : null}
             {files.data ? (
               <>
                 {files.data.files.length === 0 ? <p className="muted">No changed files.</p> : null}
@@ -195,7 +196,7 @@ export default function Changes() {
               </>
             ) : null}
             {binary ? <p className="muted">Binary file — no text diff.</p> : null}
-            {path && !binary && diff.isLoading ? <p className="muted">Loading diff…</p> : null}
+            {path && !binary && diff.isLoading ? <Loading text="Loading diff…" hints={["Computing the diff…"]} /> : null}
             {!binary && diff.data?.diff != null ? (
               /^@@ /m.test(diff.data.diff)
                 ? <DiffView diff={diff.data.diff} truncated={diff.data.diff_truncated} />

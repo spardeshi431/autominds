@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as Reac
 import { createPortal } from "react-dom";
 import { ApiError, githubConnectToken, githubDevicePoll, githubDeviceStart } from "../api";
 import type { DeviceStart } from "../types";
+import { Loading } from "./Loading";
 
 const TOKEN_HINT = "Fine-grained: Contents and Pull requests read/write, Metadata read · Classic: repo";
 
@@ -130,7 +131,7 @@ export default function GitHubConnect({ clientIdSet, onClose, onConnected }: {
               </>
             ) : null}
             {phase === "starting" ? <p className="muted">Starting…</p> : null}
-            {phase === "waiting" ? <p className="muted">Waiting for approval…</p> : null}
+            {phase === "waiting" ? <Loading text="Waiting for approval…" hints={["Enter the code on GitHub, then approve", "We pick it up the moment you approve"]} /> : null}
             {phase === "expired" ? <p role="alert" className="form-error">Code expired — try again</p> : null}
             {phase === "denied" ? <p role="alert" className="form-error">Access denied</p> : null}
             {phase === "unreachable" ? <p role="alert" className="form-error">Couldn't reach the server</p> : null}

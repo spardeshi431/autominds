@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getArtifact } from "../api";
 import type { Artifact } from "../types";
+import { Loading } from "./Loading";
 
 const FIXED = ["spec.md", "plan.md", "context.md", "REPORT.md"];
 const rank = (name: string) => FIXED.findIndex((f) => f.toLowerCase() === name.toLowerCase());
@@ -34,7 +35,7 @@ export function ArtifactViewer({ runId, artifacts }: { runId: string; artifacts:
             ))}
           </div>
           {selected === null ? <p className="muted">Pick an artifact to read it.</p>
-            : body.isPending ? <p className="muted">Loading…</p>
+            : body.isPending ? <Loading />
             : body.isError ? <p role="alert" className="form-error">{(body.error as Error).message}</p>
             : <pre className="artifact-body">{pretty(selected, body.data)}</pre>}
         </>

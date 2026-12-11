@@ -6,6 +6,7 @@ import { useRunStream } from "../useRunStream";
 import { useStreamInvalidation } from "../useStreamInvalidation";
 import { TranscriptStream } from "../components/TranscriptItem";
 import type { TranscriptAgent, TranscriptItem } from "../types";
+import { Loading } from "../components/Loading";
 
 const PAGE = 200;
 const LIVE_DEBOUNCE_MS = 750;
@@ -119,7 +120,7 @@ export default function Transcripts() {
       <div className="floor-head">
         <h1>Transcripts</h1>
         <code>{id}</code>
-        <span className="conn">{stream.connected ? "live" : "reconnecting…"}</span>
+        <span className={`conn${stream.connected ? " is-live" : ""}`}>{stream.connected ? "live" : "reconnecting…"}</span>
       </div>
       {agents.isError ? <p role="alert" className="form-error">{(agents.error as Error).message}</p> : null}
       {!agents.isLoading && !agents.isError && list.length === 0 ? <p className="muted">No agent activity yet.</p> : null}
@@ -141,7 +142,7 @@ export default function Transcripts() {
                 {(run.data?.tasks ?? []).map((t) => <option key={t.id} value={t.id}>{`#${t.id} ${t.title ?? ""}`.trim()}</option>)}
               </select>
             </label>
-            {items.isLoading ? <p className="muted">Loading transcript…</p> : null}
+            {items.isLoading ? <Loading text="Loading transcript…" hints={["Replaying the agent's conversation…", "Long runs have long transcripts…"]} /> : null}
             {items.isError ? <p role="alert" className="form-error">{(items.error as Error).message}</p> : null}
             {!items.isLoading && !items.isError && all.length === 0 ? <p className="muted">No transcript yet for this agent.</p> : null}
             <TranscriptStream items={all} runId={id} />

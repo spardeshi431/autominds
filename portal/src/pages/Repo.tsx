@@ -6,6 +6,7 @@ import { useStreamInvalidation } from "../useStreamInvalidation";
 import { RefSelect } from "../components/RefSelect";
 import { FileTree } from "../components/FileTree";
 import { FileViewer } from "../components/FileViewer";
+import { Loading } from "../components/Loading";
 
 const REPO_EVENTS = /^(task\.status|git\.merge|station\.enter|station\.exit|artifact\.written)$/;
 
@@ -49,7 +50,7 @@ export default function Repo() {
       <div className="floor-head">
         <h1>Repo</h1>
         <code>{id}</code>
-        <span className="conn">{stream.connected ? "live" : "reconnecting…"}</span>
+        <span className={`conn${stream.connected ? " is-live" : ""}`}>{stream.connected ? "live" : "reconnecting…"}</span>
       </div>
       {error ? <p role="alert" className="form-error">{errorText(error)}</p> : null}
       {!refsQ.isLoading && !refsQ.isError && refs.length === 0 ? <p className="muted">This run has no repository to show yet.</p> : null}
@@ -58,11 +59,11 @@ export default function Repo() {
           <RefSelect label="Branch or commit" refs={refs} value={ref} onChange={(r) => select({ ref: r, path: null })} />
           <div className="repo-layout">
             <nav className="card repo-tree" aria-label="Files">
-              {tree.isLoading ? <p className="muted">Loading files…</p> : null}
+              {tree.isLoading ? <Loading text="Loading files…" hints={["Reading the repository tree…", "Big repos take a moment…"]} /> : null}
               {tree.data ? <FileTree entries={tree.data.entries} truncated={tree.data.truncated} selected={path || null} onSelect={(p) => select({ path: p })} /> : null}
             </nav>
             <section className="card repo-file" aria-label="File">
-              {file.isLoading ? <p className="muted">Loading file…</p> : <FileViewer file={path ? file.data : null} />}
+              {file.isLoading ? <Loading text="Loading file…" hints={[]} /> : <FileViewer file={path ? file.data : null} />}
             </section>
           </div>
         </>

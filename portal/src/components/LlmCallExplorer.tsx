@@ -5,6 +5,7 @@ import { getLlmCall, getLlmCalls } from "../api";
 import { clock, dash, money, num, prettyJson } from "../format";
 import { Badge } from "./Badge";
 import type { LlmCallQuery, LlmCallSummary } from "../types";
+import { Loading } from "./Loading";
 
 const uniq = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort();
 const isOk = (s: string | null) => s === "ok" || s === "success";
@@ -91,7 +92,7 @@ function CallDrawer({ callId, onClose }: { callId: number; onClose: () => void }
           <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
         </div>
         {q.isError ? <p role="alert" className="form-error">{(q.error as Error).message}</p> : null}
-        {q.isLoading ? <p className="muted">Loading…</p> : null}
+        {q.isLoading ? <Loading text="Loading…" hints={["Gathering every model call…", "Adding up the tokens…"]} /> : null}
         {d ? (
           <div className="drawer-body">
             <p className="muted">{d.agent ?? dash} · {d.model_key ?? dash} · {d.status ?? dash}{d.error ? ` · ${d.error}` : ""}</p>

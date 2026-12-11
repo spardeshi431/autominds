@@ -13,6 +13,8 @@ import { QuestionBanner } from "../components/QuestionBanner";
 import { ChangeRequestBox } from "../components/ChangeRequestBox";
 import { ArtifactViewer } from "../components/ArtifactViewer";
 import { Controls } from "../components/Controls";
+import { Loading } from "../components/Loading";
+import { RunPulse } from "../components/RunPulse";
 import { optionSkipped, optionsSummary } from "../runOptions";
 import type { Event } from "../types";
 
@@ -82,6 +84,7 @@ export default function FactoryFloor() {
     ...(detail?.stations ?? []).filter((r) => r.status === "skipped").map((r) => STATION_LABEL[r.name]).filter(Boolean),
   ])];
   const summary = detail ? optionsSummary(detail.options) : "";
+  const station = m ? (STATION_LABEL[m.station] ?? "") : "";
   const taskTile = m ? `${m.current_task_index} of ${m.tasks_total}${m.current_task_title ? ` · ${m.current_task_title}` : ""}` : dash;
 
   return (
@@ -90,12 +93,18 @@ export default function FactoryFloor() {
         <h1>Factory Floor</h1>
         <code>{id}</code>
         {status ? <Badge tone={status === "running" ? "info" : status === "done" ? "ok" : status === "paused" ? "warn" : status === "created" ? "neutral" : "error"}>{awaiting ? "awaiting change requests" : status}</Badge> : null}
-        <span className="conn">{stream.connected ? "live" : "reconnecting…"}</span>
+        <span className={`conn${stream.connected ? " is-live" : ""}`}>{stream.connected ? "live" : "reconnecting…"}</span>
       </div>
       {summary ? <p className="muted">{summary}</p> : null}
       {run.isError ? <p role="alert" className="form-error">{(run.error as Error).message}</p> : null}
+      {run.isLoading ? <Loading text="Loading the factory floor…" hints={["Connecting to the run…", "Fetching stations, tasks and metrics…"]} /> : null}
 
-      <StationStrip current={m ? (STATION_LABEL[m.station] ?? "") : ""} stations={STATIONS} allDone={status === "done"} skipped={skipped} />
+      <StationStrip current={station} stations={STATIONS} allDone={status === "done"} skipped={skipped} running={status === "running"} />
+      {status === "running" ? (
+        <RunPulse station={station} awaiting={awaiting} percent={m?.percent_complete ?? 0}
+          task={m && m.tasks_total > 0 ? `Task ${m.current_task_index} of ${m.tasks_total}${m.current_task_title ? ` — ${m.current_task_title}` : ""}` : null}
+          latest={stream.events.at(-1)} />
+      ) : null}
       {m?.stuck_on && m.stuck_on !== "nothing" ? <p role="status" className="form-warn">Stuck on: {m.stuck_on}</p> : null}
       {awaiting ? <p role="status" className="muted">Awaiting change requests until the wind-down. A change request sent now is still applied.</p> : null}
 

@@ -188,8 +188,10 @@ def test_git_auth_env_exact(tmp_path, monkeypatch):
     monkeypatch.delenv(TOKEN_ENV, raising=False)
     basic = base64.b64encode(b"x-access-token:t0k").decode()
     assert git_auth_env("t0k") == {
-        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-        "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}", "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+        "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
+        "GIT_CONFIG_KEY_1": "core.hooksPath", "GIT_CONFIG_VALUE_1": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
         "GIT_TRACE": "0", "GIT_TRACE_CURL": "0", "GIT_TRACE_PACKET": "0", "GIT_CURL_VERBOSE": "0"}
     assert is_github_url("https://GitHub.com/a/b.git")
     assert not is_github_url("https://gitlab.com/a/b")
@@ -197,7 +199,7 @@ def test_git_auth_env_exact(tmp_path, monkeypatch):
     assert env_for("https://github.com/a/b") == {}
     save_connection(tmp_path, "t0k", {"login": "o"}, "token", None)
     assert env_for("https://gitlab.com/a/b") == {}
-    assert env_for("https://github.com/a/b")["GIT_CONFIG_COUNT"] == "1"
+    assert env_for("https://github.com/a/b")["GIT_CONFIG_COUNT"] == "2"
     delete_connection(tmp_path)
     assert env_for("https://github.com/a/b") == {}
 

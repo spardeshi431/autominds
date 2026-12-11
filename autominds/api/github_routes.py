@@ -9,10 +9,21 @@ from contextlib import contextmanager
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from autominds.github.client import (GitHubClient, GitHubError, GitHubNotFound, GitHubRateLimited,
-                                     GitHubUnauthorized, GitHubUnavailable, repo_summary)
-from autominds.github.connection import (delete_connection, load_connection, load_token,
-                                         save_connection)
+from autominds.github.client import (
+    GitHubClient,
+    GitHubError,
+    GitHubNotFound,
+    GitHubRateLimited,
+    GitHubUnauthorized,
+    GitHubUnavailable,
+    repo_summary,
+)
+from autominds.github.connection import (
+    delete_connection,
+    load_connection,
+    load_token,
+    save_connection,
+)
 
 github_router = APIRouter(prefix="/api/github")
 
@@ -95,7 +106,7 @@ class TokenBody(BaseModel):
 @github_router.post("/token")
 def connect_token(body: TokenBody, request: Request):
     token = body.token.strip()
-    if not token:
+    if not token or any(ord(c) <= 32 or ord(c) >= 127 for c in token):
         raise HTTPException(422, "GitHub rejected this token")
     try:
         user = GitHubClient(token, getattr(request.app.state, "github_transport", None)).user()
@@ -145,23 +156,38 @@ def fork_repo(owner: str, repo: str, request: Request):
     name = _full_name(owner, repo)
     client = _client(request)
     sleep = getattr(request.app.state, "github_sleep", time.sleep)
+    unexpected = HTTPException(503, "GitHub returned an unexpected fork response")
     with _github_errors("repo not found or not visible to this account"):
         forked = client.fork(name)
-        conn = load_connection(_data_dir(request))
-        login = conn.login if conn else None
-        if not login or login == "unknown":
-            login = client.user()["login"]
-        fork_name = f"{login}/{repo}"
+        if not isinstance(forked, dict):
+            raise unexpected
+        fork_name = forked.get("full_name")
+        if fork_name is None:
+            conn = load_connection(_data_dir(request))
+            login = conn.login if conn else None
+            if not login or login == "unknown":
+                user = client.user()
+                login = user.get("login") if isinstance(user, dict) else None
+            fork_name = f"{login}/{repo}"
+        if not isinstance(fork_name, str) or not valid_full_name(fork_name):
+            raise unexpected
+        default_branch = forked.get("default_branch")
         waited = 0
         while True:
             try:
                 info = client.repo(fork_name)
-                return {"full_name": info["full_name"], "default_branch": info.get("default_branch"),
-                        "ready": True}
             except GitHubNotFound:
-                pass
+                info = None
+            if info is not None:
+                if not isinstance(info, dict) or not isinstance(info.get("full_name"), str):
+                    raise unexpected
+                parent = info.get("parent")
+                parent_name = parent.get("full_name") if isinstance(parent, dict) else None
+                if (info.get("fork") is True and isinstance(parent_name, str)
+                        and parent_name.lower() == name.lower()):
+                    return {"full_name": info["full_name"],
+                            "default_branch": info.get("default_branch"), "ready": True}
             if waited >= FORK_WAIT_S:
-                return {"full_name": fork_name,
-                        "default_branch": (forked or {}).get("default_branch"), "ready": False}
+                return {"full_name": fork_name, "default_branch": default_branch, "ready": False}
             sleep(FORK_POLL_S)
             waited += FORK_POLL_S

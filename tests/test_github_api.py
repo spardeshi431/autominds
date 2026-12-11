@@ -16,6 +16,11 @@ from tests.conftest import REPO_ROOT
 TOKEN = "t0k"
 
 
+@pytest.fixture(autouse=True)
+def _no_github_token_env(monkeypatch):
+    monkeypatch.delenv("AUTOMINDS_GITHUB_TOKEN", raising=False)
+
+
 class FakeGitHub:
     def __init__(self):
         self.repos = [
@@ -24,6 +29,8 @@ class FakeGitHub:
         ]
         self.calls = []
         self.fork_visible = True
+        self.fork_name = "me/lib"      # what the fork call says GitHub named the fork
+        self.existing = {}             # path -> repo doc that already exists (unrelated repos)
         self.valid = {TOKEN, "dev0"}
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -50,11 +57,12 @@ class FakeGitHub:
         if path == "/repos/me/alpha":
             return httpx.Response(200, json=self.repos[0])
         if path == "/repos/other/lib/forks":
-            return httpx.Response(202, json={"full_name": "me/lib", "default_branch": "main"})
-        if path == "/repos/me/lib":
-            if self.fork_visible:
-                return httpx.Response(200, json={"full_name": "me/lib", "default_branch": "main",
-                                                 "permissions": {"push": True}})
+            return httpx.Response(202, json={"full_name": self.fork_name, "default_branch": "main"})
+        if path in self.existing:
+            return httpx.Response(200, json=self.existing[path])
+        if path == f"/repos/{self.fork_name}" and self.fork_visible:
+            return httpx.Response(200, json={"full_name": self.fork_name, "default_branch": "main",
+                                             "fork": True, "parent": {"full_name": "Other/Lib"}})
         return httpx.Response(404, json={"message": "Not Found"})
 
 
@@ -136,6 +144,20 @@ def test_device_endpoints(make_client):
     assert st["connected"] and st["source"] == "oauth" and st["client_id_set"] is True
 
 
+def test_token_with_odd_characters_is_422(client):
+    for bad in ("tök", "a\x00b", "a\nb", "a b"):
+        r = client.post("/api/github/token", json={"token": bad})
+        assert r.status_code == 422 and r.json()["detail"] == "GitHub rejected this token", repr(bad)
+
+
+def test_token_never_in_process_env(client, tmp_cfg, gh, monkeypatch):
+    import os
+    client.post("/api/github/token", json={"token": TOKEN})
+    assert "AUTOMINDS_GITHUB_TOKEN" not in os.environ
+    app = create_app(tmp_cfg, recover=False, github_transport=httpx.MockTransport(gh))
+    assert "AUTOMINDS_GITHUB_TOKEN" not in os.environ and app
+
+
 def test_token_connect_and_reject(client, tmp_cfg):
     r = client.post("/api/github/token", json={"token": "nope"})
     assert r.status_code == 422 and r.json()["detail"] == "GitHub rejected this token"
@@ -167,19 +189,42 @@ def test_repo_lookup_and_fork_edges(connected, gh):
     assert r.status_code == 404 and r.json()["detail"] == "repo not found or not visible to this account"
     gh.repos = []
     assert connected.get("/api/github/repos").json() == []
-    for bad in ("..", "."):
-        assert connected.get(f"/api/github/repos/me/{bad}/branches").status_code in (404, 422)
+    for bad in ("%2E%2E", "%2E"):
+        r = connected.get(f"/api/github/repos/me/{bad}")
+        assert r.status_code == 422 and r.json()["detail"] == "invalid repository name", bad
+        r = connected.post(f"/api/github/repos/{bad}/lib/fork")
+        assert r.status_code == 422, bad
     assert connected.get("/api/github/repos/me/a%20b").json()["detail"] == "invalid repository name"
-    # fork visible at once
+    # fork visible at once (inject the sleep first: no real sleeping anywhere)
+    slept = []
+    connected.app_.state.github_sleep = slept.append
     assert connected.post("/api/github/repos/other/lib/fork").json() == {
         "full_name": "me/lib", "default_branch": "main", "ready": True}
     # fork that never appears: ready false after 60 s of injected sleeping
     gh.fork_visible = False
-    slept = []
-    connected.app_.state.github_sleep = slept.append
+    slept.clear()
     r = connected.post("/api/github/repos/other/lib/fork").json()
     assert r["ready"] is False and r["full_name"] == "me/lib"
     assert sum(slept) == 60
+
+
+def test_fork_name_clash_and_other_names(connected, gh):
+    connected.app_.state.github_sleep = lambda s: None
+    # me/lib exists and is unrelated; GitHub named the fork me/lib-1
+    gh.existing["/repos/me/lib"] = {"full_name": "me/lib", "default_branch": "x", "fork": False}
+    gh.fork_name = "me/lib-1"
+    assert connected.post("/api/github/repos/other/lib/fork").json() == {
+        "full_name": "me/lib-1", "default_branch": "main", "ready": True}
+    gh.fork_name = "me/renamed"
+    assert connected.post("/api/github/repos/other/lib/fork").json()["full_name"] == "me/renamed"
+    # a fork of something else is never reported ready
+    gh.existing["/repos/me/renamed"] = {"full_name": "me/renamed", "fork": True,
+                                        "parent": {"full_name": "x/y"}}
+    r = connected.post("/api/github/repos/other/lib/fork").json()
+    assert r["ready"] is False
+    gh.fork_name = "../evil"
+    r = connected.post("/api/github/repos/other/lib/fork")
+    assert r.status_code == 503 and r.json()["detail"] == "GitHub returned an unexpected fork response"
 
 
 def test_endpoints_need_connection(client):
@@ -280,6 +325,11 @@ def test_git_uses_remote_env_without_token_in_cmd(db, bus, tmp_path):
     rows = db.query("SELECT cmd, output_tail FROM tool_commands")
     assert rows and all(TOKEN not in r["cmd"] and TOKEN not in (r["output_tail"] or "") for r in rows)
     assert TOKEN not in (g.repo / ".git" / "config").read_text()
+    import base64
+    b64 = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    blob = json.dumps(db.query("SELECT * FROM tool_commands") + db.query("SELECT * FROM events"),
+                      default=str) + (g.repo / ".git" / "config").read_text()
+    assert b64 not in blob and "extraheader" not in blob
     # non-remote commands get no env
     assert all(e is None for c, e in seen if "rev-parse" in c or "commit" in c)
 
@@ -322,7 +372,7 @@ def test_push_ref_fast_forward_only(db, bus, tmp_path):
     g, bare = _bare_and_clone(db, bus, tmp_path)
     ok, tail = g.push_ref("main", "autominds/r1/task-1")
     assert ok is True
-    heads = subprocess.run(["git", "-C", str(bare), "branch", "--list"], capture_output=True, text=True).stdout
+    heads = subprocess.run(["git", "-C", str(bare), "branch", "--list"], check=False, capture_output=True, text=True).stdout
     assert "autominds/r1/task-1" in heads
     # diverge: reset the local branch and commit something else
     g._must("reset --hard HEAD~1")
@@ -332,3 +382,94 @@ def test_push_ref_fast_forward_only(db, bus, tmp_path):
     assert ok is False and tail
     assert db.one("SELECT push_failing FROM runs WHERE id='r1'")["push_failing"] == 0
     assert not db.query("SELECT * FROM events WHERE type='git.push_failed'")
+
+
+def test_off_mode_push_runs_exactly_todays_commands(db, bus, tmp_path):
+    db.insert("runs", id="r1", push_failing=0)
+    g, _bare = _bare_and_clone(db, bus, tmp_path)
+    before = len(db.query("SELECT id FROM tool_commands"))
+    assert g.push("main") is True
+    cmds = [r["cmd"].replace(GIT_PREFIX, "") for r in
+            db.query("SELECT cmd FROM tool_commands ORDER BY id")[before:]]
+    assert cmds == ["remote", "push origin main"]
+
+
+GIT_PREFIX = 'git -c user.name="AutoMinds Factory" -c user.email=autominds@local '
+
+
+def test_real_factory_non_github_remote_gets_no_env(db, bus, tmp_path):
+    from autominds.github.git_auth import remote_env_factory
+    save_connection(tmp_path / "data", TOKEN, {"login": "me"}, "token", None)
+    shell = Shell(db, bus, [])
+    seen = []
+    real = shell.run
+
+    def spy(*a, **kw):
+        seen.append(kw.get("env"))
+        return real(*a, **kw)
+    shell.run = spy
+    bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+    g = Git(shell, "r1", tmp_path / "repo", remote_env=remote_env_factory(tmp_path / "data"))
+    g.clone(str(bare))
+    g.ensure_branch("main")
+    (g.repo / "a.txt").write_text("x\n")
+    g.commit_all("feat: a")
+    assert g.push("main") is True
+    assert all(e is None for e in seen)
+
+
+def _github_remote_clone(db, bus, tmp_path):
+    """A clone whose origin URL is github.com but whose pushes are redirected to a local bare repo."""
+    db.insert("runs", id="r1", push_failing=0)
+    g, bare = _bare_and_clone(db, bus, tmp_path)
+    g._must("remote set-url origin https://github.com/me/x.git")
+    g._must(f"config --local url.{bare}.pushInsteadOf https://github.com/me/x.git")
+    g.remote_env = lambda url: git_auth_env(TOKEN) if "github.com" in url else {}
+    return g, bare
+
+
+def test_auth_push_blocked_by_local_network_config(db, bus, tmp_path):
+    g, bare = _github_remote_clone(db, bus, tmp_path)
+    g._must("config --local --unset-all url." + str(bare) + ".pushInsteadOf")
+    g._must(f"remote set-url --push origin {bare}")
+    g.remote_env = lambda url: git_auth_env(TOKEN)
+    seen = []
+    real = g.shell.run
+
+    def spy(*a, **kw):
+        seen.append((a[2], kw.get("env")))
+        return real(*a, **kw)
+    g.shell.run = spy
+    assert g.push("main") is True  # clean config: authenticated
+    assert [e is not None for c, e in seen if " push " in c] == [True]
+    assert not db.query("SELECT 1 FROM events WHERE type='decision'")
+    g._must("config --local http.proxy http://127.0.0.1:9")
+    seen.clear()
+    assert g.push("main") is True
+    assert [e for c, e in seen if " push " in c] == [None]
+    ev = db.query("SELECT summary FROM events WHERE type='decision'")
+    assert [e["summary"] for e in ev] == [
+        "local git config overrides network settings; pushing without GitHub credentials"]
+
+
+def test_auth_push_never_runs_planted_hook(db, bus, tmp_path, monkeypatch):
+    g, bare = _github_remote_clone(db, bus, tmp_path)
+    g._must("config --local --unset-all url." + str(bare) + ".pushInsteadOf")
+    g._must(f"remote set-url --push origin {bare}")  # push target is local; env still github-auth
+    g.remote_env = lambda url: git_auth_env(TOKEN)
+    hook = g.repo / ".git" / "hooks" / "pre-push"
+    out = tmp_path / "hook-env.txt"
+    hook.write_text(f"#!/bin/sh\nenv > {out}\n")
+    hook.chmod(0o755)
+    assert g.push("main") is True
+    assert not out.exists()
+
+
+def test_push_ref_rejects_bad_names_without_git(db, bus, tmp_path):
+    g, _bare = _bare_and_clone(db, bus, tmp_path)
+    before = len(db.query("SELECT id FROM tool_commands"))
+    for loc, rem in [("main", "+x"), ("main", "-x"), ("+main", "x"), ("main", "a..b"),
+                     ("main", "a b"), ("main", ""), ("main", "a\nb")]:
+        assert g.push_ref(loc, rem) == (False, "invalid branch name"), (loc, rem)
+    assert len(db.query("SELECT id FROM tool_commands")) == before

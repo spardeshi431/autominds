@@ -1,6 +1,7 @@
 """Git operations, every command audited through Shell.run."""
 from __future__ import annotations
 
+import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +13,8 @@ from autominds.workspace.shell import CmdResult, Shell
 
 GIT = 'git -c user.name="AutoMinds Factory" -c user.email=autominds@local'
 PUSH_TIMEOUT_S = 120
+UNSAFE_LOCAL_CONFIG = r'^(http|url|credential)\.|^core\.(gitproxy|sshcommand)$'
+_SAFE_BRANCH = re.compile(r"\S+")
 SCRATCH_EXCLUDES = [".autominds/", ".venv/", "node_modules/", "__pycache__/", "*.pyc",
                     ".pytest_cache/", ".coverage"]
 
@@ -126,9 +129,22 @@ class Git:
         r = self._run("remote")
         return r.output.split() if r.exit_code == 0 else []
 
-    def _remote_url(self, remote: str) -> str:
-        r = self._run(f"remote get-url {shlex.quote(remote)}")
-        return r.output.strip() if r.exit_code == 0 else ""
+    def _push_env(self, remote: str) -> dict[str, str] | None:
+        """The auth env for a push to `remote`, or None (no factory, not GitHub, or the repo's own
+        config overrides network settings, which the agent could have planted)."""
+        if self.remote_env is None:
+            return None
+        r = self._run(f"remote get-url --push {shlex.quote(remote)}")
+        env = self.remote_env(r.output.strip()) if r.exit_code == 0 else None
+        if not env:
+            return None
+        if self._run(f"config --local --name-only --get-regexp {shlex.quote(UNSAFE_LOCAL_CONFIG)}"
+                     ).exit_code == 0:
+            self.shell.bus.emit(self.run_id, EventType.DECISION, self.agent,
+                                "local git config overrides network settings; "
+                                "pushing without GitHub credentials")
+            return None
+        return env
 
     def _push_failed(self, branch: str, tail: str) -> bool:
         self.shell.db.update("runs", {"id": self.run_id}, push_failing=1)
@@ -143,7 +159,7 @@ class Git:
                 return self._push_failed(branch, "no remote configured")
             remote = "origin" if "origin" in remotes else remotes[0]
             r = self._run(f"push {shlex.quote(remote)} {shlex.quote(branch)}",
-                          timeout_s=PUSH_TIMEOUT_S, env=self._auth_env(self._remote_url(remote)))
+                          timeout_s=PUSH_TIMEOUT_S, env=self._push_env(remote))
         except Exception as e:  # push must never crash a run (includes CommandDenied)
             return self._push_failed(branch, f"{type(e).__name__}: {e}")
         if r.exit_code != 0:
@@ -156,6 +172,9 @@ class Git:
     def push_ref(self, local_branch: str, remote_branch: str) -> tuple[bool, str]:
         """Fast-forward push of `local:refs/heads/remote` (never forced). Leaves `runs.push_failing`
         alone; returns success and the output tail."""
+        if any(not _SAFE_BRANCH.fullmatch(b) or b[0] in "+-" or ".." in b
+               for b in (local_branch, remote_branch)):
+            return False, "invalid branch name"
         try:
             remotes = self._remotes()
             if not remotes:
@@ -163,7 +182,7 @@ class Git:
             remote = "origin" if "origin" in remotes else remotes[0]
             refspec = f"{local_branch}:refs/heads/{remote_branch}"
             r = self._run(f"push {shlex.quote(remote)} {shlex.quote(refspec)}",
-                          timeout_s=PUSH_TIMEOUT_S, env=self._auth_env(self._remote_url(remote)))
+                          timeout_s=PUSH_TIMEOUT_S, env=self._push_env(remote))
         except Exception as e:  # noqa: BLE001 - a PR push must never crash a run
             return False, f"{type(e).__name__}: {e}"
         return r.exit_code == 0, r.output[-2000:]

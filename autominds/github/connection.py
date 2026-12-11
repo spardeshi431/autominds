@@ -56,6 +56,7 @@ def save_connection(data_dir: Path, token: str, user: dict, source: str,
     conn = Connection(login=user["login"], avatar_url=user.get("avatar_url"), source=source,  # type: ignore[arg-type]
                       scopes=scopes, connected_at=datetime.now(timezone.utc).isoformat())
     save_secret(data_dir, TOKEN_ENV, token)
+    os.environ.pop(TOKEN_ENV, None)  # the file is the only home; git commands inherit os.environ
     path = _meta_path(data_dir)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(asdict(conn)))

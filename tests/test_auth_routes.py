@@ -18,6 +18,11 @@ LOCAL = ("127.0.0.1", 5000)
 GATEWAY_403 = {"detail": "the model gateway only accepts local callers while login is on"}
 
 
+def tc(app, client=LOCAL, base_url="http://localhost:8100"):
+    # the default redirect URI is http://localhost:8100/auth/callback, so sign-in starts there
+    return TestClient(app, base_url=base_url, client=client)
+
+
 @pytest.fixture
 def tmp_cfg(tmp_path):
     cfg = load_config(REPO_ROOT / "config")
@@ -35,7 +40,7 @@ def make(tmp_cfg, potato=None, client=LOCAL, auth_cfg=None):
     potato = potato or FakePotato()
     app = create_app(tmp_cfg, recover=False, auth_cfg=auth_cfg or on(),
                      potato_transport=httpx.MockTransport(potato))
-    return TestClient(app, client=client), potato, app
+    return tc(app, client=client), potato, app
 
 
 def login(c, nxt="/runs/x"):
@@ -47,7 +52,7 @@ def login(c, nxt="/runs/x"):
 def test_off_by_default_me_and_no_auth_routes(tmp_cfg):
     app = create_app(tmp_cfg, recover=False, auth_cfg=AuthConfig.from_env(8100, {}))
     assert app.state.auth is None
-    with TestClient(app, client=("10.0.0.5", 1)) as c:
+    with tc(app, client=("10.0.0.5", 1)) as c:
         assert c.get("/api/auth/me").json() == {"enabled": False, "user": None}
         r = c.get("/auth/login", follow_redirects=False)
         assert r.status_code in (200, 404) and "location" not in r.headers
@@ -64,7 +69,7 @@ def test_startup_makes_no_potato_calls(tmp_cfg):
     def boom(req):
         raise httpx.ConnectError("down")
     app = create_app(tmp_cfg, recover=False, auth_cfg=on(), potato_transport=httpx.MockTransport(boom))
-    with TestClient(app, client=LOCAL) as c:
+    with tc(app, client=LOCAL) as c:
         assert c.get("/api/auth/me").json() == {"enabled": True, "user": None}
         r = c.get("/auth/login", follow_redirects=False)
         assert r.status_code == 302 and r.headers["location"].startswith("https://potato.coditas.org/auth?")
@@ -117,7 +122,7 @@ def test_callback_potato_rejects(tmp_cfg):
     def reject(req):
         return httpx.Response(400, json={"error_description": "bad code"})
     app = create_app(tmp_cfg, recover=False, auth_cfg=on(), potato_transport=httpx.MockTransport(reject))
-    c = TestClient(app, client=LOCAL)
+    c = tc(app, client=LOCAL)
     _, r = login(c)
     assert r.status_code == 502 and "bad code" in r.text
 
@@ -177,7 +182,7 @@ def test_gateway_loopback_only_when_on(tmp_cfg):
     assert r.status_code == 403 and r.json() == GATEWAY_403
     local, _, _ = make(tmp_cfg)
     assert local.get("/g/r/-/-/v1/models").status_code != 403
-    off = TestClient(create_app(tmp_cfg, recover=False, auth_cfg=AuthConfig.from_env(8100, {})),
+    off = tc(create_app(tmp_cfg, recover=False, auth_cfg=AuthConfig.from_env(8100, {})),
                      client=("10.0.0.5", 1))
     assert off.get("/g/r/-/-/v1/models").status_code != 403
 
@@ -230,11 +235,11 @@ def test_malformed_potato_answers_are_502_or_ok(tmp_cfg):
         return h
     app = create_app(tmp_cfg, recover=False, auth_cfg=on(),
                      potato_transport=httpx.MockTransport(handler(123, 3600)))
-    _, r = login(TestClient(app, client=LOCAL))
+    _, r = login(tc(app, client=LOCAL))
     assert r.status_code == 502
     app = create_app(tmp_cfg, recover=False, auth_cfg=on(),
                      potato_transport=httpx.MockTransport(handler("ann@coditas.com", "soon")))
-    _, r = login(TestClient(app, client=LOCAL))
+    _, r = login(tc(app, client=LOCAL))
     assert r.status_code == 302 and "autominds_session=" in r.headers["set-cookie"]
 
 
@@ -250,7 +255,7 @@ def test_no_secrets_in_any_callback_body_or_log(tmp_cfg, caplog):
     bodies.append(c.get("/auth/callback", params={"code": "c1", "state": state}).text)  # 400
     c2, _, _ = make(tmp_cfg, auth_cfg=on(POTATO_ALLOWED_EMAILS="bob@coditas.com"))
     bodies.append(login(c2)[1].text)  # 403
-    c3 = TestClient(create_app(tmp_cfg, recover=False, auth_cfg=on(),
+    c3 = tc(create_app(tmp_cfg, recover=False, auth_cfg=on(),
                                potato_transport=httpx.MockTransport(reject)), client=LOCAL)
     bodies.append(login(c3)[1].text)  # 502
     assert cookies[0] and all(bodies[1:])  # the 302 body is empty; the three error pages are not
@@ -261,7 +266,7 @@ def test_no_secrets_in_any_callback_body_or_log(tmp_cfg, caplog):
 
 def test_secure_cookies_when_redirect_is_https(tmp_cfg):
     c, _, _ = make(tmp_cfg, auth_cfg=on(POTATO_REDIRECT_URI="https://am.example/auth/callback"))
-    c.base_url = "https://testserver"  # Secure cookies are only sent over https
+    c.base_url = "https://am.example"  # Secure cookies are only sent over https
     state, r = _state(c)
     assert "Secure" in r.headers["set-cookie"]
     r = c.get("/auth/callback", params={"code": "c", "state": state}, follow_redirects=False)
@@ -290,3 +295,85 @@ def test_serve_exits_3_on_auth_config_error(tmp_cfg, monkeypatch):
     monkeypatch.setattr(cli.uvicorn, "run", lambda *a, **k: pytest.fail("server started"))
     res = CliRunner().invoke(cli.app, ["serve"])
     assert res.exit_code == 3 and "POTATO_CLIENT_ID and POTATO_CLIENT_SECRET" in res.output
+
+
+def test_login_on_other_host_hops_to_redirect_origin(tmp_cfg):
+    c, _, app = make(tmp_cfg)
+    c = tc(app, base_url="http://127.0.0.1:8100")
+    r = c.get("/auth/login", params={"next": "/runs/x"}, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "http://localhost:8100/auth/login?next=%2Fruns%2Fx"
+    assert "set-cookie" not in r.headers and app.state.auth.pending._items == {}
+
+
+def test_login_on_matching_origin_goes_to_potato(tmp_cfg):
+    c, _, app = make(tmp_cfg)
+    r = c.get("/auth/login", follow_redirects=False)
+    assert r.headers["location"].startswith("https://potato.coditas.org/auth?")
+    assert "autominds_login=" in r.headers["set-cookie"] and len(app.state.auth.pending._items) == 1
+
+
+def test_round_trip_started_on_127_succeeds(tmp_cfg):
+    c, _, app = make(tmp_cfg)
+    c = tc(app, base_url="http://127.0.0.1:8100")
+    hop = c.get("/auth/login", params={"next": "/runs/x"}, follow_redirects=False).headers["location"]
+    c = tc(app)  # the browser follows the hop to the redirect origin
+    path = hop.removeprefix("http://localhost:8100")
+    r = c.get(path, follow_redirects=False)
+    state = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+    r = c.get("/auth/callback", params={"code": "c1", "state": state}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/runs/x"
+
+
+@pytest.mark.parametrize("header", ["X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Host",
+                                    "X-Forwarded-Proto"])
+def test_gateway_refuses_proxied_loopback(tmp_cfg, header):
+    c, _, _ = make(tmp_cfg)
+    r = c.get("/g/r/-/-/v1/models", headers={header: "1.2.3.4"})
+    assert r.status_code == 403 and r.json() == GATEWAY_403
+    assert c.get("/g/r/-/-/v1/models").status_code != 403
+
+
+def test_gateway_accepts_ipv6_loopback(tmp_cfg):
+    c, _, app = make(tmp_cfg)
+    assert tc(app, client=("::1", 5000)).get("/g/r/-/-/v1/models").status_code != 403
+
+
+def test_off_route_table_is_unchanged_plus_me(tmp_cfg):
+    def walk(routes, prefix=""):
+        for r in routes:
+            if hasattr(r, "original_router"):  # an included router
+                yield from walk(r.original_router.routes, prefix + r.include_context.prefix)
+            else:
+                yield (prefix + r.path, tuple(sorted(getattr(r, "methods", None) or ())))
+
+    def table(app):
+        return set(walk(app.routes))
+    off = create_app(tmp_cfg, recover=False, auth_cfg=AuthConfig.from_env(8100, {}))
+    assert not any(path.startswith("/auth/") for path, _ in table(off))
+    assert ("/api/auth/me", ("GET",)) in table(off)
+    on_app = create_app(tmp_cfg, recover=False, auth_cfg=on(),
+                        potato_transport=httpx.MockTransport(FakePotato()))
+    assert table(off) <= table(on_app)
+    assert {p for p, _ in table(on_app) - table(off)} >= {"/auth/login", "/auth/callback"}
+
+
+def test_disallowed_email_revokes_potato_tokens(tmp_cfg):
+    c, potato, _ = make(tmp_cfg, auth_cfg=on(POTATO_ALLOWED_EMAILS="x@coditas.com"))
+    _, r = login(c)
+    assert r.status_code == 403
+    logout = [x for x in potato.calls if x[1] == "/auth/logout"]
+    assert len(logout) == 1 and logout[0][3] == {"refresh_token": "ref1"}
+    assert logout[0][2]["authorization"] == "Bearer acc1"
+
+
+def test_run_exits_3_on_auth_config_error(tmp_cfg, monkeypatch):
+    from typer.testing import CliRunner
+    prob = tmp_cfg.factory.data_dir.parent / "problem.md"
+    prob.write_text("build a thing")
+    monkeypatch.setenv("POTATO_AUTH", "true")
+    monkeypatch.setattr(cli, "_load", lambda port=None: tmp_cfg)
+    monkeypatch.setattr(cli, "_lock_or_exit", lambda cfg: None)
+    res = CliRunner().invoke(cli.app, ["run", "--empty", "--problem", str(prob)])
+    assert res.exit_code == 3 and "POTATO_CLIENT_ID and POTATO_CLIENT_SECRET" in res.output
+    assert isinstance(res.exception, SystemExit)  # a clean exit, not a traceback

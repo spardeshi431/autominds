@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import secrets
 from html import escape
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -12,6 +13,7 @@ from autominds.auth import SESSION_COOKIE, SESSION_MAX_AGE_S, PotatoError, User,
 
 LOGIN_COOKIE = "autominds_login"
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host", "x-forwarded-proto")
 GATEWAY_REFUSAL = "the model gateway only accepts local callers while login is on"
 
 login_router = APIRouter()
@@ -45,7 +47,8 @@ def current_email(request: Request) -> str | None:
 
 async def loopback_only(request: Request) -> None:
     host = request.client.host if request.client else ""
-    if host not in LOOPBACK:
+    # a same-machine proxy makes every caller look local; the coding agent never sends these
+    if host not in LOOPBACK or any(h in request.headers for h in PROXY_HEADERS):
         raise HTTPException(403, GATEWAY_REFUSAL)
 
 
@@ -73,9 +76,16 @@ def me(request: Request):
 @login_router.get("/auth/login")
 def login(request: Request, next: str | None = None):
     auth = request.app.state.auth
+    target = safe_next(next)
+    redirect = urlsplit(auth.cfg.redirect_uri)
+    here = request.url
+    if (here.scheme, here.netloc) != (redirect.scheme, redirect.netloc):
+        # the login cookie must be set on the host the callback returns to
+        hop = f"{redirect.scheme}://{redirect.netloc}/auth/login?{urlencode({'next': target})}"
+        return RedirectResponse(hop, status_code=302)
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
-    auth.pending.put(state, verifier, safe_next(next))
+    auth.pending.put(state, verifier, target)
     resp = RedirectResponse(auth.client.authorize_url(state, challenge), status_code=302)
     # binds the login to this browser, so a callback URL handed to someone else is refused
     resp.set_cookie(LOGIN_COOKIE, state, max_age=600, path="/auth", httponly=True, samesite="lax",
@@ -108,6 +118,10 @@ def _finish_login(request: Request, auth, code: str | None, state: str | None, e
         tokens = auth.client.exchange_code(code, verifier)
         profile = auth.client.userinfo(tokens["access_token"])
         if not auth.cfg.allows(profile["email"]):
+            try:  # don't leave Potato's fresh tokens alive for a refused account
+                auth.client.logout(tokens["access_token"], tokens.get("refresh_token") or "")
+            except PotatoError:
+                pass
             return _page("This account isn't allowed to use this AutoMinds",
                          f'<p>{escape(profile["email"])}</p>', 403)
         cookie = auth.sessions.create(tokens, profile)

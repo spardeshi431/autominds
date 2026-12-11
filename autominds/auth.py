@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -32,6 +32,9 @@ MAX_PENDING = 1000
 DEFAULT_EXPIRES_IN_S = 604_800
 DEFAULT_BASE_URL = "https://potato.coditas.org"
 _TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"", "0", "false", "no", "off"}
+MAX_EXPIRES_IN_S = 31_536_000
+CALLBACK_PATH = "/auth/callback"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -53,8 +56,12 @@ class AuthConfig:
         env = os.environ if env is None else env
         emails = frozenset(e.strip().lower() for e in env.get("POTATO_ALLOWED_EMAILS", "").split(",")
                            if e.strip())
+        flag = env.get("POTATO_AUTH", "").strip().lower()
+        if flag not in _TRUE and flag not in _FALSE:
+            log.warning("POTATO_AUTH=%s is not recognised; login stays off (use true or false)",
+                        env.get("POTATO_AUTH", "").strip())
         return cls(
-            enabled=env.get("POTATO_AUTH", "").strip().lower() in _TRUE,
+            enabled=flag in _TRUE,
             client_id=env.get("POTATO_CLIENT_ID", ""),
             client_secret=env.get("POTATO_CLIENT_SECRET", ""),
             base_url=(env.get("POTATO_BASE_URL") or DEFAULT_BASE_URL).rstrip("/"),
@@ -63,9 +70,20 @@ class AuthConfig:
         )
 
     def check(self) -> None:
-        if self.enabled and not (self.client_id and self.client_secret):
+        if not self.enabled:
+            return
+        if not (self.client_id and self.client_secret):
             raise AuthConfigError(
                 "POTATO_AUTH is on but POTATO_CLIENT_ID and POTATO_CLIENT_SECRET must both be set")
+        try:
+            u = urlsplit(self.redirect_uri)
+            ok = (u.scheme in ("http", "https") and bool(u.hostname) and u.path == CALLBACK_PATH
+                  and not u.query and not u.fragment)
+        except ValueError:
+            ok = False
+        if not ok:
+            raise AuthConfigError(
+                f"POTATO_REDIRECT_URI must end with /auth/callback (got {self.redirect_uri})")
 
     @property
     def secure_cookie(self) -> bool:
@@ -227,17 +245,24 @@ class SessionStore:
 
     def _expires(self, tokens: dict) -> str:
         try:
-            seconds = float(tokens.get("expires_in") or 0)
-        except (TypeError, ValueError):
-            seconds = DEFAULT_EXPIRES_IN_S
-        return self._iso(self._clock() + seconds)
+            seconds = min(max(float(tokens.get("expires_in") or 0), 1.0), float(MAX_EXPIRES_IN_S))
+            if seconds != seconds:  # NaN
+                raise ValueError
+            return self._iso(self._clock() + seconds)
+        except (TypeError, ValueError, OverflowError):
+            return self._iso(self._clock() + DEFAULT_EXPIRES_IN_S)
+
+    @staticmethod
+    def _text(profile: dict, key: str) -> str | None:
+        v = profile.get(key)
+        return v if isinstance(v, str) else None
 
     def create(self, tokens: dict, profile: dict) -> str:
         cookie = secrets.token_urlsafe(32)
         now = self._iso()
-        self.db.insert("auth_sessions", id=_hash(cookie), sub=profile.get("sub"),
-                       email=profile.get("email"), name=profile.get("name"),
-                       picture=profile.get("picture"), access_token=tokens["access_token"],
+        self.db.insert("auth_sessions", id=_hash(cookie), sub=self._text(profile, "sub"),
+                       email=profile.get("email"), name=self._text(profile, "name"),
+                       picture=self._text(profile, "picture"), access_token=tokens["access_token"],
                        refresh_token=tokens.get("refresh_token"), expires_at=self._expires(tokens),
                        checked_at=now, created_at=now, last_seen=now)
         return cookie
@@ -250,7 +275,8 @@ class SessionStore:
         return self._clock() - checked >= CHECK_EVERY_S
 
     def _store_profile(self, sid: str, profile: dict) -> None:
-        cols = {k: profile[k] for k in ("sub", "email", "name", "picture") if profile.get(k)}
+        cols = {k: v for k in ("sub", "email", "name", "picture")
+                if (v := self._text(profile, k))}
         self.db.update("auth_sessions", {"id": sid}, checked_at=self._iso(), **cols)
 
     def _back_off(self, sid: str, email: str, why: str) -> dict | None:

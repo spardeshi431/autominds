@@ -64,8 +64,16 @@ def _lock_or_exit(cfg: AppConfig):
     return lock
 
 
+def _build_app(cfg: AppConfig, **kw):
+    try:
+        return create_app(cfg, **kw)
+    except AuthConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(EXIT_LOCKED) from None  # 3: the watchdog does not restart a config error
+
+
 def _start_server(cfg: AppConfig, lock, use_portal_models: bool = True):
-    fastapi_app = create_app(cfg, recover=False, lock=lock, use_portal_models=use_portal_models)
+    fastapi_app = _build_app(cfg, recover=False, lock=lock, use_portal_models=use_portal_models)
     server = uvicorn.Server(uvicorn.Config(fastapi_app, host="127.0.0.1", port=cfg.factory.port,
                                            log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
@@ -115,11 +123,7 @@ def serve(port: int = typer.Option(None, "--port", help="Bind port (default from
     """Run the AutoMinds server (gateway, API, portal)."""
     cfg = _load(port)
     lock = _lock_or_exit(cfg)
-    try:
-        web = create_app(cfg, lock=lock)
-    except AuthConfigError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(EXIT_LOCKED) from None  # 3: the watchdog does not restart a config error
+    web = _build_app(cfg, lock=lock)
     warning = network_warning(host, web.state.auth is not None)
     if warning:
         typer.echo(f"warning: {warning}", err=True)

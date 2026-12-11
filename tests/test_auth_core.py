@@ -415,3 +415,60 @@ def test_outage_backs_off_60s(db, potato, clock):
     clock.t += 31
     store.user(cookie)
     assert potato.count("/auth/userinfo") == 2
+
+
+def test_from_env_strips_and_warns_on_unknown(caplog):
+    assert AuthConfig.from_env(8100, {"POTATO_AUTH": " true "}).enabled is True
+    for v in (" off ", "No", " "):
+        assert AuthConfig.from_env(8100, {"POTATO_AUTH": v}).enabled is False
+    assert not caplog.records
+    with caplog.at_level("WARNING", logger="autominds.auth"):
+        assert AuthConfig.from_env(8100, {"POTATO_AUTH": "enabled"}).enabled is False
+    assert "POTATO_AUTH=enabled is not recognised; login stays off (use true or false)" in caplog.text
+
+
+@pytest.mark.parametrize("uri", ["http://localhost:8100/callback", "http://localhost:8100/auth/callback?x=1",
+                                 "http://localhost:8100/auth/callback#f", "http://localhost:8100"])
+def test_check_rejects_bad_redirect_path(uri):
+    with pytest.raises(AuthConfigError, match="POTATO_REDIRECT_URI must end with /auth/callback"):
+        cfg(POTATO_REDIRECT_URI=uri).check()
+    cfg(POTATO_REDIRECT_URI="https://h.example:9/auth/callback").check()
+
+
+def test_odd_profile_fields_and_huge_expiry(db, potato, clock):
+    store, _ = make_store(db, potato, clock)
+    odd = {"sub": [], "name": 5, "picture": {}, "email": "ann@coditas.com"}
+    cookie = store.create({**TOKENS, "expires_in": 1e20}, odd)
+    u = store.user(cookie)
+    assert u.email == "ann@coditas.com" and (u.name, u.picture, u.sub) == (None, None, None)
+    row = db.query("SELECT expires_at FROM auth_sessions")[0]
+    assert row["expires_at"]
+    for bad in (float("inf"), float("nan"), "x", -5, 0):
+        store.create({**TOKENS, "expires_in": bad}, odd)
+
+
+def test_odd_profile_on_recheck_keeps_stored_values(db, potato, clock):
+    store, _ = make_store(db, potato, clock)
+    cookie = store.create(TOKENS, potato.profile)
+    potato.profile = {**potato.profile, "name": 5, "picture": {}, "sub": []}
+    clock.t += CHECK_EVERY_S + 1
+    u = store.user(cookie)
+    assert (u.name, u.picture, u.sub) == ("Ann", "http://p/x.png", "s1")
+
+
+def test_refresh_with_huge_expiry_still_stores_rotated_tokens(db, potato, clock):
+    store, _ = make_store(db, potato, clock)
+    cookie = store.create(TOKENS, potato.profile)
+    potato.userinfo_status["acc1"] = 401
+    orig = potato.__call__.__func__
+    def h(req):
+        r = orig(potato, req)
+        if req.url.path == "/auth/token":
+            return httpx.Response(200, json={"access_token": "acc2", "refresh_token": "ref2",
+                                             "expires_in": 1e20})
+        return r
+    store.client._http = httpx.Client(transport=httpx.MockTransport(h))
+    clock.t += CHECK_EVERY_S + 1
+    assert store.user(cookie) is not None
+    row = db.query("SELECT access_token, refresh_token FROM auth_sessions")[0]
+    assert (row["access_token"], row["refresh_token"]) == ("acc2", "ref2")

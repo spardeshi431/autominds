@@ -20,6 +20,8 @@ cd portal && npm ci && npm run build && cd ..   # required: the build output aut
 cp .env.example .env                            # then fill in the keys
 ```
 
+The portal uses Coditas's Sunset UI (`@coditas-ai/sunset-ui`) from a private registry, so `npm ci` needs your personal token first: sign in at https://npm.therixai.com with your Coditas account, copy the token from its Setup guide, and run `npm config set //npm.therixai.com/:_authToken "<token>"` (it goes in `~/.npmrc`, never in the repo). Tokens last 30 days; an `E401` from `npm ci` means sign in again.
+
 Run all commands from the repo root: `.env` is read from the current directory.
 
 Without the portal build, `/` returns `{"name": "AutoMinds", "portal": "not built"}`.

@@ -1372,7 +1372,7 @@ class Orchestrator:
             partial(run_reviewer, ctx, task, st.spec, diff, gate, st.standards.checklist,
                     tr.model, tr.rounds + 1, open_threads=open_threads,
                     on_review=None if store is None else partial(
-                        self._decide_threads, store, tr, tr.rounds + 1)),
+                        self._decide_threads, store, tr, tr.rounds + 1), plan=st.plan),
             task.id, skip_done=False)
         self._mirror_review(ctx, tr, review)
         open_items: list[str] = []

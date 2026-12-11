@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from autominds.artifacts import PlanTask, Review, ReviewItem, Spec
+from autominds.artifacts import Plan, PlanTask, Review, ReviewItem, Spec
 from autominds.config import ModelsConfig
 from autominds.events import EventType
 from autominds.llm import LLMOutputError
@@ -62,11 +62,29 @@ def _apply_rules(review: Review, spec: Spec, modified: list[str]) -> Review:
         "items": items, "verdict": "changes_requested" if has_must else "approve"})
 
 
+def _scope(task: PlanTask, plan: Plan | None) -> tuple[dict[str, list[int]], list[str]]:
+    """(AC id -> other task ids that list it, "id: title" of the later tasks) from the plan."""
+    others = [t for t in plan.tasks if t.id != task.id] if plan is not None else []
+    shared = {ac: sorted(t.id for t in others if ac in t.acceptance) for ac in task.acceptance}
+    later = [f"{t.id}: {t.title}" for t in sorted(others, key=lambda t: t.id) if t.id > task.id]
+    return shared, later
+
+
+def _ac_line(ac_id: str, text: str, shared: list[int]) -> str:
+    line = f"{ac_id}: {text}"
+    if shared:
+        line += f" (shared with task {', '.join(map(str, shared))}: judge only this task's part)"
+    return line
+
+
 def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: GateResult,
                  checklist: str, developer_model_key: str, round_no: int,
                  open_threads: list[Thread] | None = None,
-                 on_review: Callable[[Review], Review] | None = None) -> Review:
+                 on_review: Callable[[Review], Review] | None = None,
+                 plan: Plan | None = None) -> Review:
     threads = open_threads is not None
+    # a follow-up round re-reviews a change it has seen: with threads, there are open ones
+    followup = bool(open_threads) if threads else round_no > 1
     model_key = pick_reviewer_model(ctx.cfg.models, developer_model_key)
     ctx.agent(AGENT, "working", f"reviewing round {round_no}", task.id, model_key)
     try:
@@ -75,9 +93,12 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
         if len(diff) > DIFF_LIMIT:
             diff = diff[:DIFF_LIMIT] + "\n…[diff truncated]"
         modified = list(gate.test_changes.modified_existing)
+        shared, later = _scope(task, plan)
         prompt = render(
             "reviewer", task=task, checklist=checklist, diff=diff, modified_existing=modified,
-            acs=[f"{i}: {acs_by_id[i].text}" for i in task.acceptance if i in acs_by_id],
+            acs=[_ac_line(i, acs_by_id[i].text, shared.get(i, [])) for i in task.acceptance
+                 if i in acs_by_id],
+            later=later, followup=followup,
             contract=[f"{i} [{contract_by_id[i].kind}] {contract_by_id[i].value}"
                       for i in task.contract_items if i in contract_by_id],
             lint="not run" if gate.lint_ok is None else

@@ -131,6 +131,16 @@ def test_blocked_task_retry_on_fresh_branch_unblocks_dependent(orch_env):
     assert retry_decision
 
 
+def test_reviewer_sees_the_later_tasks_of_the_plan(orch_env):
+    env = orch_env
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "done"
+    prompts = [c["messages"][0]["content"] for c in env.llm.calls if c["agent"] == "reviewer"]
+    assert len(prompts) == 2
+    assert "Later tasks" in prompts[0] and "- 2: task 2" in prompts[0]
+    assert "Later tasks" not in prompts[1]
+
+
 def test_review_loop_then_merge_with_open_items(orch_env):
     env = orch_env
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL, (1, 2): MUL},

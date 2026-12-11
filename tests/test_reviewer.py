@@ -1,6 +1,8 @@
 import pytest
 
-from autominds.artifacts import AcceptanceCriterion, ContractItem, PlanTask, Review, ReviewItem, Spec, TestModApproval
+from autominds.artifacts import (AcceptanceCriterion, ContractItem, Plan, PlanTask, Review, ReviewItem, Spec,
+                                 TestModApproval)
+from autominds.review_threads import Thread
 from autominds.llm import LLMOutputError
 from autominds.stations.gate import GateResult
 from autominds.stations.reviewer import pick_reviewer_model, run_reviewer
@@ -137,3 +139,42 @@ def test_pick_reviewer_model_tolerates_a_ladder_key_missing_from_the_models(ctx_
     stale = ["ghost", "glm-4.7"]  # the ladder as a reader saw it just before the swap
     object.__setattr__(models, "ladder", lambda role: stale)
     assert pick_reviewer_model(models, "qwen3-coder") == "glm-4.7"
+
+
+def _plan():
+    return Plan(tasks=[_task(), PlanTask(id=2, title="Task routes", kind="feature", goal="g",
+                                         acceptance=["AC-1"], contract_items=[], files=[],
+                                         tests_to_add=[])])
+
+
+def _prompt(ctx, round_no=1, **kw):
+    ctx.llm.script["reviewer"] = [Review(verdict="approve", summary="")]
+    run_reviewer(ctx, _task(), _spec(), "+x", _gate(), "", "qwen3-coder", round_no, **kw)
+    return ctx.llm.calls[-1]["messages"][0]["content"]
+
+
+def test_reviewer_prompt_names_later_tasks_and_shared_acs(ctx_factory):
+    p = _prompt(ctx_factory(), plan=_plan())
+    assert "AC-1: adds (shared with task 2: judge only this task's part)" in p
+    assert "Later tasks" in p and "- 2: Task routes" in p
+    assert "When unsure, use `should`" in p
+    assert "already reviewed this change" not in p
+
+
+def test_reviewer_prompt_without_plan_or_later_tasks_has_no_later_section(ctx_factory):
+    ctx = ctx_factory()
+    for plan in (None, Plan(tasks=[_task()])):
+        p = _prompt(ctx, plan=plan)
+        assert "Later tasks" not in p and "shared with task" not in p
+        assert "- AC-1: adds\n" in p and "When unsure, use `should`" in p
+
+
+def test_reviewer_followup_rule_only_on_followup_rounds(ctx_factory):
+    thread = Thread(id=1, task_id=1, attempt=0, opened_round=1, severity="must", file=None,
+                    line=None, text="bug", status="open", gh_comment_id=None, gh_thread_id=None,
+                    gh_url=None, replies=[])
+    ctx = ctx_factory()
+    assert "already reviewed this change" not in _prompt(ctx, 1, open_threads=[])
+    assert "already reviewed this change" in _prompt(ctx, 2, open_threads=[thread])
+    assert "already reviewed this change" in _prompt(ctx, 2)
+    assert "already reviewed this change" not in _prompt(ctx, 1)

@@ -322,3 +322,13 @@ span.form-error { display: inline-block; }
 .file-link[aria-current="true"] { font-weight: 700; }
 .compare-pickers { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
 @media (max-width: 800px) { .repo-layout, .compare-pickers { grid-template-columns: 1fr; } }
+
+/* GitHub connect dialog and repo picker */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(23, 23, 23, 0.4); z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--space-4); }
+.modal { background: var(--coditas-white); border-radius: var(--radius-lg); width: min(480px, 100%); padding: var(--space-5); max-height: 100%; overflow-y: auto; }
+.device-code { font: 700 2rem/1.2 var(--coditas-font-heading); letter-spacing: 0.15em; text-align: center; margin: var(--space-3) 0; padding: var(--space-3); background: var(--coditas-grey-3); border-radius: var(--radius-md); }
+.combo { position: relative; }
+.combo-list { position: absolute; z-index: 10; left: 0; right: 0; margin: var(--space-1) 0 0; padding: 0; list-style: none; max-height: 240px; overflow-y: auto; background: var(--coditas-white); border: 1px solid var(--coditas-grey-2); border-radius: var(--radius-md); box-shadow: var(--shadow-card); }
+.combo-option { padding: var(--space-2) var(--space-3); cursor: pointer; }
+.combo-option[aria-selected="true"], .combo-option:hover { background: var(--coditas-violet); color: var(--coditas-white); }
+.combo-empty { padding: var(--space-2) var(--space-3); color: var(--coditas-grey-1); }

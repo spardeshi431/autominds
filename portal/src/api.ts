@@ -2,6 +2,7 @@ import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
   LlmCallSummary, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
   AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+  GithubStatus, DeviceStart, DevicePoll, GithubRepo, ForkResult,
 } from "./types";
 
 export class ApiError extends Error {
@@ -130,3 +131,15 @@ export const autoAssign = (draft: ModelSetDraft) =>
   http<AutoLadders>("/api/model-set/auto-assign", json("POST", draft));
 export const saveModelSet = (draft: ModelSetDraft) => http<ModelSetView>("/api/model-set", json("PUT", draft));
 export const revertModelSet = () => http<ModelSetView>("/api/model-set", { method: "DELETE" });
+
+export const getGithubStatus = () => http<GithubStatus>("/api/github/status");
+export const githubDeviceStart = () => http<DeviceStart>("/api/github/device/start", { method: "POST" });
+export const githubDevicePoll = () => http<DevicePoll>("/api/github/device/poll", { method: "POST" });
+export const githubConnectToken = (token: string) =>
+  http<GithubStatus>("/api/github/token", json("POST", { token }));
+export const githubDisconnect = () => http<void>("/api/github/connection", { method: "DELETE" });
+export const getGithubRepos = () => http<GithubRepo[]>("/api/github/repos");
+export const lookupGithubRepo = (fullName: string) => http<GithubRepo>(`/api/github/repos/${fullName}`);
+export const getGithubBranches = (fullName: string) => http<string[]>(`/api/github/repos/${fullName}/branches`);
+export const forkGithubRepo = (fullName: string) =>
+  http<ForkResult>(`/api/github/repos/${fullName}/fork`, { method: "POST" });

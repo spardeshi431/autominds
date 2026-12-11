@@ -1,10 +1,15 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { vi } from "vitest";
 
-vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()), createRun: vi.fn() }));
+vi.mock("../api", async (orig) => ({
+  ...(await orig<typeof import("../api")>()),
+  createRun: vi.fn(), getGithubStatus: vi.fn(), githubDisconnect: vi.fn(), getGithubRepos: vi.fn(),
+  lookupGithubRepo: vi.fn(), getGithubBranches: vi.fn(), forkGithubRepo: vi.fn(),
+  githubDeviceStart: vi.fn(), githubDevicePoll: vi.fn(), githubConnectToken: vi.fn(),
+}));
 import * as api from "../api";
 import NewRun from "./NewRun";
 
@@ -20,16 +25,25 @@ function renderPage() {
     </QueryClientProvider>,
   );
 }
-beforeEach(() => vi.resetAllMocks());
+const OFF = { connected: false, login: null, avatar_url: null, source: null, client_id_set: false };
+const ON = { connected: true, login: "octo", avatar_url: null, source: "token", client_id_set: false };
+const MINE = { full_name: "octo/app", default_branch: "main", private: false, can_push: true };
+const THEIRS = { full_name: "acme/lib", default_branch: "dev", private: true, can_push: false };
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(api.getGithubStatus).mockResolvedValue(OFF);
+  vi.mocked(api.getGithubRepos).mockResolvedValue([MINE, THEIRS]);
+  vi.mocked(api.getGithubBranches).mockResolvedValue(["main", "dev", "x"]);
+});
 
-test("empty repo toggle disables the URL field; times start empty", () => {
+test("Empty repo hides the URL field; times start empty", async () => {
   renderPage();
   expect(screen.getByLabelText("Freeze time")).toHaveValue("");
   expect(screen.getByLabelText("Checkpoint time")).toHaveValue("");
   expect(screen.getByLabelText("Target branch")).toHaveValue("main");
-  const url = screen.getByLabelText("Repository URL");
-  expect(url).toBeEnabled();
-  return userEvent.click(screen.getByLabelText("Empty repo")).then(() => expect(url).toBeDisabled());
+  expect(screen.getByLabelText("Repository URL")).toBeEnabled();
+  await userEvent.click(screen.getByLabelText("Empty repo"));
+  expect(screen.queryByLabelText("Repository URL")).not.toBeInTheDocument();
 });
 
 test("validates problem, repo choice and time format", async () => {
@@ -38,7 +52,7 @@ test("validates problem, repo choice and time format", async () => {
   expect(await screen.findByText("Problem statement is required")).toBeInTheDocument();
   await userEvent.type(screen.getByLabelText("Problem statement"), "Build X");
   await userEvent.click(screen.getByRole("button", { name: "Start run" }));
-  expect(await screen.findByText("Give a repository URL or tick Empty repo")).toBeInTheDocument();
+  expect(await screen.findByText("Give a repository URL")).toBeInTheDocument();
   await userEvent.type(screen.getByLabelText("Repository URL"), "https://git.example/x.git");
   await userEvent.type(screen.getByLabelText("Freeze time"), "3pm");
   await userEvent.click(screen.getByRole("button", { name: "Start run" }));
@@ -145,4 +159,146 @@ test("Run until disables the options it excludes", async () => {
   expect(screen.getByLabelText("Deploy")).toBeDisabled();
   await userEvent.selectOptions(sel, "full");
   expect(screen.getByLabelText("Deploy")).toBeEnabled();
+});
+
+// ---- GitHub source
+
+async function connectedPage() {
+  vi.mocked(api.getGithubStatus).mockResolvedValue(ON);
+  renderPage();
+  await screen.findByText("Connected as @octo");
+}
+async function pickRepo(name: string) {
+  const box = screen.getByRole("combobox", { name: "Repository" });
+  await userEvent.click(box);
+  await userEvent.click(await screen.findByRole("option", { name: new RegExp(name) }));
+}
+
+test("source radios: Paste URL by default when not connected, GitHub when connected", async () => {
+  renderPage();
+  expect(await screen.findByLabelText("Paste URL")).toBeChecked();
+  expect(screen.getByLabelText("GitHub")).not.toBeChecked();
+  expect(screen.getByLabelText("Empty repo")).not.toBeChecked();
+  await userEvent.click(screen.getByLabelText("GitHub"));
+  expect(screen.getByRole("button", { name: "Connect with GitHub" })).toBeInTheDocument();
+});
+
+test("connected: GitHub is the default and Disconnect works", async () => {
+  await connectedPage();
+  expect(screen.getByLabelText("GitHub")).toBeChecked();
+  vi.mocked(api.githubDisconnect).mockResolvedValue(undefined);
+  vi.mocked(api.getGithubStatus).mockResolvedValue(OFF);
+  await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  expect(await screen.findByRole("button", { name: "Connect with GitHub" })).toBeInTheDocument();
+});
+
+test("repo filter, branch defaults to default_branch", async () => {
+  await connectedPage();
+  const box = screen.getByRole("combobox", { name: "Repository" });
+  await userEvent.type(box, "acme");
+  await screen.findByRole("option", { name: /acme\/lib/ });
+  expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(1);
+  await userEvent.click(screen.getByRole("option", { name: /acme\/lib/ }));
+  await waitFor(() => expect(screen.getByLabelText("Branch")).toHaveValue("dev"));
+  expect(screen.getByText("You can't push to acme/lib.")).toBeInTheDocument();
+});
+
+test("Enter looks up owner/repo and a URL", async () => {
+  await connectedPage();
+  vi.mocked(api.lookupGithubRepo).mockResolvedValue({ ...MINE, full_name: "zed/tool" });
+  const box = screen.getByRole("combobox", { name: "Repository" });
+  await userEvent.type(box, "https://github.com/zed/tool.git{Enter}");
+  await waitFor(() => expect(api.lookupGithubRepo).toHaveBeenCalledWith("zed/tool"));
+  expect(box).toHaveValue("zed/tool");
+});
+
+test("picker: empty account and lookup 404 (test_picker_empty_and_errors)", async () => {
+  vi.mocked(api.getGithubRepos).mockResolvedValue([]);
+  await connectedPage();
+  const box = screen.getByRole("combobox", { name: "Repository" });
+  await userEvent.click(box);
+  expect(await screen.findByText("No repositories found")).toBeInTheDocument();
+  vi.mocked(api.lookupGithubRepo).mockRejectedValue(new api.ApiError(404, "repo not found or not visible to this account"));
+  await userEvent.type(box, "no/such{Enter}");
+  expect(await screen.findByRole("alert")).toHaveTextContent("repo not found or not visible to this account");
+});
+
+test("fork: Forking…, then the fork is selected", async () => {
+  await connectedPage();
+  await pickRepo("acme/lib");
+  let done!: (v: { full_name: string; default_branch: string; ready: boolean }) => void;
+  vi.mocked(api.forkGithubRepo).mockReturnValue(new Promise((r) => { done = r; }));
+  await userEvent.click(screen.getByRole("button", { name: "Fork to my account" }));
+  expect(await screen.findByRole("button", { name: "Forking…" })).toBeDisabled();
+  done({ full_name: "octo/lib", default_branch: "dev", ready: true });
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Repository" })).toHaveValue("octo/lib"));
+  expect(screen.queryByText(/You can't push/)).not.toBeInTheDocument();
+});
+
+test("fork not ready shows the wait message and keeps the repo", async () => {
+  await connectedPage();
+  await pickRepo("acme/lib");
+  vi.mocked(api.forkGithubRepo).mockResolvedValue({ full_name: "octo/lib", default_branch: "dev", ready: false });
+  await userEvent.click(screen.getByRole("button", { name: "Fork to my account" }));
+  expect(await screen.findByText("GitHub is still creating the fork — try again in a minute.")).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Repository" })).toHaveValue("acme/lib");
+});
+
+const REVIEW = "Review on GitHub (pull requests)";
+
+test("review checkbox: disabled with a reason until a repo is picked, then checked", async () => {
+  await connectedPage();
+  expect(screen.getByLabelText(REVIEW)).toBeDisabled();
+  expect(screen.getByText("Pick a repository from GitHub to review on pull requests")).toBeInTheDocument();
+  await pickRepo("octo/app");
+  expect(screen.getByLabelText(REVIEW)).toBeEnabled();
+  expect(screen.getByLabelText(REVIEW)).toBeChecked();
+  await userEvent.click(screen.getByLabelText("Push to remote"));
+  expect(screen.getByLabelText(REVIEW)).toBeDisabled();
+  expect(screen.getByText("Turn on Push to remote to review on GitHub")).toBeInTheDocument();
+  await userEvent.click(screen.getByLabelText("Push to remote"));
+  await userEvent.selectOptions(screen.getByLabelText("Run until"), "plan");
+  expect(screen.getByLabelText(REVIEW)).toBeDisabled();
+  expect(screen.getByText("Not available when the run stops before development")).toBeInTheDocument();
+});
+
+test("review mode defaults the checkbox off with a hint", async () => {
+  await connectedPage();
+  await pickRepo("octo/app");
+  await userEvent.selectOptions(screen.getByLabelText("Run until"), "review");
+  expect(screen.getByLabelText(REVIEW)).toBeEnabled();
+  expect(screen.getByLabelText(REVIEW)).not.toBeChecked();
+  expect(screen.getByText("pushes each task's branch and opens stacked PRs; the target branch is never touched")).toBeInTheDocument();
+  await userEvent.click(screen.getByLabelText(REVIEW));
+  expect(screen.getByLabelText(REVIEW)).toBeChecked();
+});
+
+test("GitHub submit sends github_repo, target_branch and github_review", async () => {
+  vi.mocked(api.createRun).mockResolvedValue({ run_id: "abc" });
+  await connectedPage();
+  await userEvent.type(screen.getByLabelText("Problem statement"), "Build X");
+  await pickRepo("octo/app");
+  await waitFor(() => expect(screen.getByLabelText("Branch")).toHaveValue("main"));
+  await userEvent.selectOptions(screen.getByLabelText("Branch"), "x");
+  await userEvent.click(screen.getByRole("button", { name: "Start run" }));
+  await waitFor(() => expect(api.createRun).toHaveBeenCalled());
+  const form = vi.mocked(api.createRun).mock.calls[0][0];
+  expect(form.get("github_repo")).toBe("octo/app");
+  expect(form.get("target_branch")).toBe("x");
+  expect(form.get("github_review")).toBe("true");
+  expect(form.has("repo_url")).toBe(false);
+  expect(form.has("empty")).toBe(false);
+});
+
+test("GitHub submit without review omits github_review; no repo is rejected", async () => {
+  vi.mocked(api.createRun).mockResolvedValue({ run_id: "abc" });
+  await connectedPage();
+  await userEvent.type(screen.getByLabelText("Problem statement"), "Build X");
+  await userEvent.click(screen.getByRole("button", { name: "Start run" }));
+  expect(await screen.findByText("Pick a repository from GitHub")).toBeInTheDocument();
+  await pickRepo("octo/app");
+  await userEvent.click(screen.getByLabelText(REVIEW));
+  await userEvent.click(screen.getByRole("button", { name: "Start run" }));
+  await waitFor(() => expect(api.createRun).toHaveBeenCalled());
+  expect(vi.mocked(api.createRun).mock.calls[0][0].has("github_review")).toBe(false);
 });

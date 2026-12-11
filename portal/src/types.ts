@@ -463,3 +463,39 @@ export interface AuthMe {
   enabled: boolean;
   user: { email: string; name: string | null; picture: string | null } | null;
 }
+
+export interface GithubStatus {
+  connected: boolean;
+  login: string | null;
+  avatar_url: string | null;
+  source: string | null;
+  client_id_set: boolean;
+}
+
+export interface DeviceStart {
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export type DevicePollStatus = "pending" | "slow_down" | "expired" | "denied" | "connected";
+export interface DevicePoll {
+  status: DevicePollStatus;
+  interval?: number;
+  login?: string;
+  avatar_url?: string | null;
+}
+
+export interface GithubRepo {
+  full_name: string;
+  default_branch: string | null;
+  private: boolean;
+  can_push: boolean;
+}
+
+export interface ForkResult {
+  full_name: string;
+  default_branch: string | null;
+  ready: boolean;
+}

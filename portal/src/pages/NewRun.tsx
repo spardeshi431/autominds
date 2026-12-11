@@ -1,16 +1,30 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { useMutation } from "@tanstack/react-query";
-import { createRun } from "../api";
-import type { StopAfter } from "../types";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createRun, getGithubStatus, githubDisconnect } from "../api";
+import type { GithubRepo, StopAfter } from "../types";
+import GitHubConnect from "../components/GitHubConnect";
+import RepoPicker from "../components/RepoPicker";
 import { STOP_AFTER_LABEL, STOP_ORDER, excludedByStop } from "../runOptions";
+
+type Source = "github" | "url" | "empty";
+const SOURCES: [Source, string][] = [["github", "GitHub"], ["url", "Paste URL"], ["empty", "Empty repo"]];
+const REVIEW_MODE_HINT = "pushes each task's branch and opens stacked PRs; the target branch is never touched";
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export default function NewRun() {
   const navigate = useNavigate();
   const [repoUrl, setRepoUrl] = useState("");
-  const [empty, setEmpty] = useState(false);
+  const qc = useQueryClient();
+  const status = useQuery({ queryKey: ["github", "status"], queryFn: getGithubStatus });
+  const connected = Boolean(status.data?.connected);
+  const [picked, setPicked] = useState<Source | null>(null);
+  const source: Source = picked ?? (connected ? "github" : "url");
+  const [ghRepo, setGhRepo] = useState<GithubRepo | null>(null);
+  const [ghBranch, setGhBranch] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [reviewChoice, setReviewChoice] = useState<boolean | null>(null);
   const [branch, setBranch] = useState("main");
   const [problem, setProblem] = useState("");
   const [standards, setStandards] = useState<File[]>([]);
@@ -27,6 +41,23 @@ export default function NewRun() {
     onSuccess: (r) => navigate(`/runs/${r.run_id}`),
   });
 
+  const disconnect = useMutation({
+    mutationFn: githubDisconnect,
+    onSuccess: () => {
+      setGhRepo(null);
+      setPicked("github");
+      void qc.invalidateQueries({ queryKey: ["github"] });
+    },
+  });
+
+  const reviewReason =
+    source !== "github" || !ghRepo ? "Pick a repository from GitHub to review on pull requests"
+    : !push ? "Turn on Push to remote to review on GitHub"
+    : stopAfter === "spec" || stopAfter === "plan" ? "Not available when the run stops before development"
+    : "";
+  const reviewEnabled = !reviewReason;
+  const reviewChecked = reviewEnabled && (reviewChoice ?? stopAfter !== "review");
+
   async function loadProblem(file: File | undefined) {
     if (file) setProblem(await file.text());
   }
@@ -35,7 +66,8 @@ export default function NewRun() {
     e.preventDefault();
     const found: string[] = [];
     if (!problem.trim()) found.push("Problem statement is required");
-    if (empty === Boolean(repoUrl.trim())) found.push("Give a repository URL or tick Empty repo");
+    if (source === "url" && !repoUrl.trim()) found.push("Give a repository URL");
+    if (source === "github" && !ghRepo) found.push("Pick a repository from GitHub");
     if (freeze && !HHMM.test(freeze)) found.push("Freeze time must be HH:MM");
     if (checkpoint && !HHMM.test(checkpoint)) found.push("Checkpoint time must be HH:MM");
     setErrors(found);
@@ -43,9 +75,11 @@ export default function NewRun() {
 
     const form = new FormData();
     form.set("problem", problem);
-    if (empty) form.set("empty", "true");
-    else form.set("repo_url", repoUrl.trim());
-    form.set("target_branch", branch.trim() || "main");
+    if (source === "empty") form.set("empty", "true");
+    else if (source === "url") form.set("repo_url", repoUrl.trim());
+    else form.set("github_repo", ghRepo!.full_name);
+    form.set("target_branch", (source === "github" ? ghBranch : branch).trim() || "main");
+    if (reviewChecked) form.set("github_review", "true");
     if (freeze) form.set("freeze_at", freeze);
     if (checkpoint) form.set("checkpoint_at", checkpoint);
     if (stopAfter !== "full") form.set("stop_after", stopAfter);
@@ -60,19 +94,59 @@ export default function NewRun() {
     <form className="card form" onSubmit={submit} noValidate>
       <h1>New Run</h1>
 
-      <label className="field">
-        <span>Repository URL</span>
-        <input className="input" value={repoUrl} disabled={empty} onChange={(e) => setRepoUrl(e.target.value)}
-          placeholder="https://github.com/org/repo.git" />
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={empty} onChange={(e) => setEmpty(e.target.checked)} />
-        <span>Empty repo</span>
-      </label>
-      <label className="field">
-        <span>Target branch</span>
-        <input className="input" value={branch} onChange={(e) => setBranch(e.target.value)} />
-      </label>
+      <fieldset className="field">
+        <legend>Repository source</legend>
+        <div className="row">
+          {SOURCES.map(([k, label]) => (
+            <label key={k} className="check">
+              <input type="radio" name="repo-source" checked={source === k} onChange={() => setPicked(k)} />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {source === "github" ? (
+        connected ? (
+          <div>
+            <p className="row">
+              <span>Connected as @{status.data?.login}</span>
+              <span aria-hidden="true">&middot;</span>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={disconnect.isPending}
+                onClick={() => disconnect.mutate()}>Disconnect</button>
+            </p>
+            {disconnect.isError ? <p role="alert" className="form-error">{(disconnect.error as Error & { detail?: string }).detail ?? disconnect.error.message}</p> : null}
+            <RepoPicker repo={ghRepo} branch={ghBranch} onRepo={setGhRepo} onBranch={setGhBranch} />
+          </div>
+        ) : (
+          <div className="row">
+            <button type="button" className="btn btn-secondary" disabled={status.isLoading} onClick={() => setConnecting(true)}>
+              Connect with GitHub
+            </button>
+          </div>
+        )
+      ) : null}
+      {source === "url" ? (
+        <>
+          <label className="field">
+            <span>Repository URL</span>
+            <input className="input" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)}
+              placeholder="https://github.com/org/repo.git" />
+          </label>
+        </>
+      ) : null}
+      {source !== "github" ? (
+        <label className="field">
+          <span>Target branch</span>
+          <input className="input" value={branch} onChange={(e) => setBranch(e.target.value)} />
+        </label>
+      ) : null}
+      {connecting ? (
+        <GitHubConnect clientIdSet={Boolean(status.data?.client_id_set)} onClose={() => setConnecting(false)}
+          onConnected={() => {
+            setConnecting(false);
+            void qc.invalidateQueries({ queryKey: ["github"] });
+          }} />
+      ) : null}
 
       <label className="field">
         <span>Problem statement</span>
@@ -103,7 +177,7 @@ export default function NewRun() {
         <legend>Pipeline</legend>
         <label className="field">
           <span>Run until</span>
-          <select className="input" value={stopAfter} onChange={(e) => setStopAfter(e.target.value as StopAfter)}>
+          <select className="input" value={stopAfter} onChange={(e) => { setStopAfter(e.target.value as StopAfter); setReviewChoice(null); }}>
             {STOP_ORDER.map((k) => <option key={k} value={k}>{STOP_AFTER_LABEL[k]}</option>)}
           </select>
         </label>
@@ -120,6 +194,13 @@ export default function NewRun() {
             </label>
           );
         })}
+        <label className={`check${reviewEnabled ? "" : " muted"}`}>
+          <input type="checkbox" checked={reviewChecked} disabled={!reviewEnabled}
+            onChange={(e) => setReviewChoice(e.target.checked)} />
+          <span>Review on GitHub (pull requests)</span>
+        </label>
+        {!reviewEnabled ? <p className="muted">{reviewReason}</p> : null}
+        {reviewEnabled && stopAfter === "review" ? <p className="muted">{REVIEW_MODE_HINT}</p> : null}
         {stopAfter !== "full" ? (
           <p className="muted">
             {stopAfter === "merge" ? "This run stops before final QA and deploy." : "This run stops before merging."}

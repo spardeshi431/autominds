@@ -96,6 +96,7 @@ def test_opencode_permissions_deny_git_commit(tmp_path, bus, cfg, monkeypatch):
     _run(tmp_path, bus, cfg, monkeypatch)
     perm = json.loads((tmp_path / "runs/run-1/hands/opencode.json").read_text())["permission"]
     assert perm["bash"]["*"] == "allow" and perm["edit"] == "allow"
+    assert perm["external_directory"] == "deny"  # the coding agent stays inside its repo
     for pat in ("git push*", "git commit*", "git checkout*", "git reset*", "sudo *"):
         assert perm["bash"][pat] == "deny"
 

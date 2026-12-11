@@ -107,7 +107,9 @@ def _merged_contract_items(ctx: RunContext, task: PlanTask) -> set[str]:
 
 
 def _describe(item: ContractItem) -> str:
-    return f"{item.id} [{item.kind}] {item.value}"
+    text = f"{item.id} [{item.kind}] {item.value}"
+    # a file item is checked by path: say so, or "README" looks satisfied by an existing README.md
+    return text + " (no file at exactly this path)" if item.kind == "file" else text
 
 
 def run_gate(ctx: RunContext, task: PlanTask, spec: Spec, commands: Commands, base_ref: str,

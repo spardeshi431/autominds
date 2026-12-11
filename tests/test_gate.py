@@ -266,3 +266,11 @@ def test_exit_code_only_parse_fails(gate_env):
     _add_mul(gate_env)
     r = gate_env.gate(commands=_commands(test="echo nothing parseable; exit 1", test_report=None))
     assert "tests failed but the failing list is unknown" in r.reasons
+
+
+def test_missing_file_item_says_it_needs_that_exact_path():
+    from autominds.artifacts import ContractItem
+    from autominds.stations.gate import _describe
+    assert _describe(ContractItem(id="C-6", kind="file", value="Makefile")) == \
+        "C-6 [file] Makefile (no file at exactly this path)"
+    assert _describe(ContractItem(id="C-1", kind="symbol", value="divide")) == "C-1 [symbol] divide"

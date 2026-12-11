@@ -150,6 +150,10 @@ def _grep_args(item: ContractItem) -> str | None:
     return f"-F -e {shlex.quote(value)}"
 
 
+# extensions a doc file may carry when a contract names it bare ("README", "LICENSE")
+DOC_FILE_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc")
+
+
 def _file_found(repo: Path, value: str) -> bool:
     rel = value.strip().strip("`")
     while rel.startswith("./"):
@@ -157,7 +161,15 @@ def _file_found(repo: Path, value: str) -> bool:
     rel = rel.lstrip("/")
     if any(ch in rel for ch in "*?["):
         return any(True for _ in repo.glob(rel))
-    return (repo / rel).exists()
+    path = repo / rel
+    if path.exists():
+        return True
+    # a contract may name a doc file without its extension ("README" for README.md)
+    if PurePosixPath(rel).suffix or not path.parent.is_dir():
+        return False
+    stem = path.name.lower()
+    return any(p.is_file() and p.stem.lower() == stem and p.suffix.lower() in DOC_FILE_SUFFIXES
+               for p in path.parent.iterdir())
 
 
 def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = None,

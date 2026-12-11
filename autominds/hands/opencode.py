@@ -48,6 +48,8 @@ class OpenCodeHands:
             "permission": {
                 "bash": {"*": "allow", **{p: "deny" for p in DENIED_BASH}},
                 "edit": "allow",
+                # the coding agent works inside its repo: no reading the factory, other runs or data/
+                "external_directory": "deny",
             },
             "autoupdate": False,
             "share": "disabled",

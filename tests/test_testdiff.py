@@ -203,3 +203,22 @@ def test_check_contract_found_with_bench_phrasing(contract_repo, kind, value):
 ])
 def test_check_contract_missing_with_bench_phrasing(contract_repo, kind, value):
     assert check_contract(contract_repo, [ContractItem(id="C-1", kind=kind, value=value)]) == ["C-1"]
+
+
+@pytest.mark.parametrize("value, present", [
+    ("README", "README.md"), ("readme", "README.md"), ("LICENSE", "LICENSE.txt"),
+    ("docs/README", "docs/README.rst"),
+])
+def test_file_contract_without_extension_accepts_a_doc_variant(tmp_path, value, present):
+    (tmp_path / present).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / present).write_text("x")
+    assert check_contract(tmp_path, [ContractItem(id="C-1", kind="file", value=value)]) == []
+
+
+@pytest.mark.parametrize("value, present", [
+    ("Dockerfile", "Dockerfile.dev"), ("README", "README.py"), ("go.mod", "go.mod.md"),
+    ("Makefile", "makefile.txt.bak"),
+])
+def test_file_contract_does_not_stretch_beyond_doc_suffixes(tmp_path, value, present):
+    (tmp_path / present).write_text("x")
+    assert check_contract(tmp_path, [ContractItem(id="C-1", kind="file", value=value)]) == ["C-1"]

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,10 +28,22 @@ def git_auth_env(token: str) -> dict[str, str]:
     }
 
 
-def remote_env_factory(data_dir: Path) -> Callable[[str], dict[str, str]]:
-    def env_for(url: str) -> dict[str, str]:
+class RemoteEnv:
+    """git's auth env for a remote URL: empty unless the URL is github.com and a token is stored.
+    `has_token` lets a push skip every GitHub check when nothing is connected."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = Path(data_dir)
+
+    def has_token(self) -> bool:
+        return load_token(self.data_dir) is not None
+
+    def __call__(self, url: str) -> dict[str, str]:
         if not is_github_url(url):
             return {}
-        token = load_token(data_dir)
+        token = load_token(self.data_dir)
         return git_auth_env(token) if token else {}
-    return env_for
+
+
+def remote_env_factory(data_dir: Path) -> RemoteEnv:
+    return RemoteEnv(data_dir)

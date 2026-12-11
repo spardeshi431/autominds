@@ -415,7 +415,9 @@ class Orchestrator:
         anchor = datetime.fromisoformat(row["created_at"]) if overrides else None
         clock = FreezeClock(factory.clock.model_copy(update=overrides), now=self.now, anchor=anchor)
         return RunContext(run_id=run_id, cfg=self.cfg, db=self.db, bus=self.bus, shell=shell,
-                          git=Git(shell, run_id, workdir, remote_env=remote_env_factory(self.cfg.factory.data_dir)),
+                          git=Git(shell, run_id, workdir,
+                                  remote_env=remote_env_factory(self.cfg.factory.data_dir),
+                                  expected_remote=row.get("repo_url")),
                           llm=llm, workdir=workdir,
                           art_dir=run_dir / "artifacts", human=self.human, clock=clock)
 
@@ -1360,10 +1362,9 @@ class Orchestrator:
         self._freeze_check(ctx)
         self._status(ctx, tr, "reviewing")
         tr.pr = self._publish(ctx, st, tr)  # review on GitHub: commit, push, PR (else None)
-        diff = ctx.git.diff(tr.base_ref, None)
         open_threads = None
         if store is not None:
-            tr.developer_replies = self._developer_replies(ctx, tr, store, diff, gate)
+            tr.developer_replies = self._developer_replies(ctx, tr, store, gate)
             self._mirror_replies(ctx, tr)
             tr.review_sync = None  # set by _decide_threads inside the reviewer station
             open_threads = store.open_threads(task.id, tr.thread_attempt)
@@ -1419,7 +1420,7 @@ class Orchestrator:
     # ---------------------------------------------------------------- review threads
     # (factory.review_threads; off, none of these run and the review flow is the old one)
 
-    def _developer_replies(self, ctx: RunContext, tr: _TaskRun, store: ThreadStore, diff: str,
+    def _developer_replies(self, ctx: RunContext, tr: _TaskRun, store: ThreadStore,
                            gate: GateResult) -> list[ThreadReply]:
         """The developer answers the branch's open threads; returns the replies stored, each
         with its thread. Not in the wind-down or later: a reply can no longer change the outcome
@@ -1428,6 +1429,7 @@ class Orchestrator:
         threads = store.open_threads(tr.task.id, tr.thread_attempt)
         if not threads or self._phase(ctx) != "normal":
             return []
+        diff = ctx.git.diff(tr.base_ref, None)  # only when someone answers: it feeds the replies
         by_id = {t.id: t for t in threads}
         return [ThreadReply(thread=by_id[r.thread_id],
                             reply=store.add_reply(r.thread_id, "developer", round_no, r.reply,

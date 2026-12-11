@@ -865,3 +865,17 @@ def test_mid_run_model_swap_logs_no_false_escalation(orch_env):
     assert status == "done"
     assert [c["model_key"] for c in env.hands.calls] == [env.ladder[0]] + [env.ladder[-1]] * 2
     assert not [e for e in _events(env, rid, "escalation") if e["actor"] == "orchestrator"]
+
+
+def test_threads_off_review_runs_no_unused_diff(orch_env):
+    """With review threads off the review's only diff is the reviewer's own (wide context): the
+    plain diff that feeds developer replies is not computed when nothing uses it."""
+    env = orch_env
+    for threads, change in ((False, MUL), (True, SUB)):  # on, no open thread to answer: same
+        env.cfg.factory.review_threads = threads
+        rid, status = env.run(_plan(_task(1)), {(1, 0): change})
+        assert status == "done" and _tasks(env, rid)[1]["status"] == "merged"
+        diffs = [r["cmd"].split(" diff", 1)[1] for r in env.db.query(
+            "SELECT cmd FROM tool_commands WHERE run_id=? AND agent='git' AND cmd LIKE '% diff %' "
+            "ORDER BY id", (rid,))]
+        assert diffs and all(d.startswith(" -U") for d in diffs), (threads, diffs)

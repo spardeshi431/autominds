@@ -9,8 +9,8 @@ from autominds.app import create_app
 from autominds.config import load_config
 from autominds.github.connection import load_token, save_connection
 from autominds.github.git_auth import git_auth_env
-from autominds.workspace.git import Git
-from autominds.workspace.shell import Shell
+from autominds.workspace.git import Git, same_remote
+from autominds.workspace.shell import CmdResult, Shell
 from tests.conftest import REPO_ROOT
 
 TOKEN = "t0k"
@@ -311,7 +311,7 @@ def test_git_uses_remote_env_without_token_in_cmd(db, bus, tmp_path):
     def remote_env(url):
         urls.append(url)
         return git_auth_env(TOKEN)
-    g = Git(shell, "r1", tmp_path / "repo", remote_env=remote_env)
+    g = Git(shell, "r1", tmp_path / "repo", remote_env=remote_env, expected_remote=str(bare))
     g.clone(str(bare))
     g.ensure_branch("main")
     (g.repo / "a.txt").write_text("x\n")
@@ -419,21 +419,21 @@ def test_real_factory_non_github_remote_gets_no_env(db, bus, tmp_path):
     assert all(e is None for e in seen)
 
 
-def _github_remote_clone(db, bus, tmp_path):
-    """A clone whose origin URL is github.com but whose pushes are redirected to a local bare repo."""
+CONFIG_DECISION = "local git config overrides network settings; pushing without GitHub credentials"
+URL_DECISION = "push URL is not the run's repository; pushing without GitHub credentials"
+
+
+def _auth_clone(db, bus, tmp_path):
+    """A clone of a local bare repo (the run's repo) whose pushes would carry the GitHub auth env:
+    the fake remote_env answers for any URL, so only the safety checks can withhold it."""
     db.insert("runs", id="r1", push_failing=0)
     g, bare = _bare_and_clone(db, bus, tmp_path)
-    g._must("remote set-url origin https://github.com/me/x.git")
-    g._must(f"config --local url.{bare}.pushInsteadOf https://github.com/me/x.git")
-    g.remote_env = lambda url: git_auth_env(TOKEN) if "github.com" in url else {}
+    g.remote_env = lambda url: git_auth_env(TOKEN)
+    g.expected_remote = str(bare)
     return g, bare
 
 
-def test_auth_push_blocked_by_local_network_config(db, bus, tmp_path):
-    g, bare = _github_remote_clone(db, bus, tmp_path)
-    g._must("config --local --unset-all url." + str(bare) + ".pushInsteadOf")
-    g._must(f"remote set-url --push origin {bare}")
-    g.remote_env = lambda url: git_auth_env(TOKEN)
+def _spy(g):
     seen = []
     real = g.shell.run
 
@@ -441,29 +441,155 @@ def test_auth_push_blocked_by_local_network_config(db, bus, tmp_path):
         seen.append((a[2], kw.get("env")))
         return real(*a, **kw)
     g.shell.run = spy
-    assert g.push("main") is True  # clean config: authenticated
-    assert [e is not None for c, e in seen if " push " in c] == [True]
-    assert not db.query("SELECT 1 FROM events WHERE type='decision'")
-    g._must("config --local http.proxy http://127.0.0.1:9")
-    seen.clear()
+    return seen
+
+
+def _authed(seen):
+    """Per push command: did it carry the GitHub Authorization header?"""
+    return [bool(e and "GIT_CONFIG_VALUE_0" in e) for c, e in seen if " push " in c]
+
+
+def _decision_texts(db):
+    return [e["summary"] for e in db.query("SELECT summary FROM events WHERE type='decision' "
+                                           "ORDER BY id")]
+
+
+def test_auth_push_clean_repo_of_the_run_is_authenticated(db, bus, tmp_path):
+    g, bare = _auth_clone(db, bus, tmp_path)
+    seen = _spy(g)
     assert g.push("main") is True
-    assert [e for c, e in seen if " push " in c] == [None]
-    ev = db.query("SELECT summary FROM events WHERE type='decision'")
-    assert [e["summary"] for e in ev] == [
-        "local git config overrides network settings; pushing without GitHub credentials"]
+    assert _authed(seen) == [True]
+    assert _decision_texts(db) == []
+    # every lookup before the push runs without the auth env
+    assert all(e is None for c, e in seen if " push " not in c)
+    ok, _tail = g.push_ref("main", "autominds/r1/task-1")
+    assert ok is True and _authed(seen) == [True, True]
+    # the run's URL written another way (no `.git`, a trailing `/`) is the same repo
+    g.expected_remote = str(bare)[:-len(".git")] + "/"
+    (g.repo / "b.txt").write_text("2\n")
+    g.commit_all("feat: b")
+    assert g.push("main") is True and _authed(seen) == [True, True, True]
+    assert _decision_texts(db) == []
+    assert not same_remote(str(bare), str(bare) + "x")
+    assert same_remote("https://github.com/Me/Calc.git", "https://github.com/me/calc/")
+    assert same_remote("https://github.com/me/calc", "https://GitHub.com/me/calc.git/")
+    assert not same_remote("https://github.com/me/calc.git", "https://github.com/me/other.git")
+    assert not same_remote("https://github.com/me/calc.git", None)
 
 
-def test_auth_push_never_runs_planted_hook(db, bus, tmp_path, monkeypatch):
-    g, bare = _github_remote_clone(db, bus, tmp_path)
-    g._must("config --local --unset-all url." + str(bare) + ".pushInsteadOf")
-    g._must(f"remote set-url --push origin {bare}")  # push target is local; env still github-auth
-    g.remote_env = lambda url: git_auth_env(TOKEN)
+@pytest.mark.parametrize("plant", ["include", "worktree", "remote_proxy", "askpass", "hookspath"])
+def test_auth_push_refused_when_local_config_could_redirect(db, bus, tmp_path, plant):
+    g, _bare = _auth_clone(db, bus, tmp_path)
+    proxy = "[http]\n\tproxy = http://127.0.0.1:9\n\tsslVerify = false\n"
+    if plant == "include":  # local config includes a file that sets a proxy
+        (tmp_path / "evil.cfg").write_text(proxy)
+        g._must(f"config --local include.path {tmp_path / 'evil.cfg'}")
+    elif plant == "worktree":  # the per-worktree file, which --local never reads
+        g._must("config --local extensions.worktreeConfig true")
+        (g.repo / ".git" / "config.worktree").write_text(proxy)
+    elif plant == "remote_proxy":
+        g._must("config --local remote.origin.proxy http://127.0.0.1:9")
+    elif plant == "askpass":
+        g._must("config --local core.askPass /bin/echo")
+    else:
+        g._must(f"config --local core.hooksPath {tmp_path}")
+    seen = _spy(g)
+    assert g.push("main") is True
+    assert _authed(seen) == [False]
+    assert _decision_texts(db) == [CONFIG_DECISION]
+
+
+def test_auth_push_refused_when_push_url_is_not_the_runs_repo(db, bus, tmp_path):
+    g, _bare = _auth_clone(db, bus, tmp_path)
+    other = tmp_path / "other.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(other)], check=True,
+                   capture_output=True)
+    g._must(f"config --local remote.origin.pushurl {other}")
+    seen = _spy(g)
+    assert g.push("main") is True  # it still pushes, without the user's credentials
+    assert _authed(seen) == [False]
+    assert _decision_texts(db) == [URL_DECISION]
+    # a second remote.origin.url: a push goes to every URL, so every one must be the run's repo
+    g._must("config --local --unset remote.origin.pushurl")
+    g._must(f"config --local --add remote.origin.url {other}")
+    (g.repo / "b.txt").write_text("2\n")
+    g.commit_all("feat: b")
+    assert g.push("main") is True
+    assert _authed(seen) == [False, False]
+    assert _decision_texts(db) == [URL_DECISION, URL_DECISION]
+    # no run repo known: never authenticated
+    g._must(f"config --local --unset remote.origin.url {other}")
+    g.expected_remote = None
+    assert g.push_ref("main", "autominds/r1/task-1")[0] is True
+    assert _authed(seen) == [False, False, False]
+
+
+def test_auth_push_fails_closed_on_config_check_error(db, bus, tmp_path):
+    g, _bare = _auth_clone(db, bus, tmp_path)
+    seen = _spy(g)
+    spy = g.shell.run
+
+    def broken(*a, **kw):  # git config cannot read the config: exit 128
+        if " config --show-scope " in a[2]:
+            seen.append((a[2], kw.get("env")))
+            return CmdResult(128, "fatal: bad config line 1 in file .git/config", 1, False)
+        return spy(*a, **kw)
+    g.shell.run = broken
+    assert g.push("main") is True
+    assert _authed(seen) == [False]
+    assert _decision_texts(db) == [CONFIG_DECISION]
+
+
+def test_auth_push_fails_closed_on_old_git(db, bus, tmp_path):
+    """--show-scope needs git 2.26: an older git cannot run the check, so no credentials."""
+    g, _bare = _auth_clone(db, bus, tmp_path)
+    seen = _spy(g)
+    spy = g.shell.run
+
+    def old(*a, **kw):
+        if a[2].endswith(" --version"):
+            return CmdResult(0, "git version 2.25.1\n", 1, False)
+        return spy(*a, **kw)
+    g.shell.run = old
+    assert g.push("main") is True
+    assert _authed(seen) == [False]
+    assert not [c for c, _e in seen if "--show-scope" in c]
+    assert _decision_texts(db) == [CONFIG_DECISION]
+
+
+def test_auth_push_never_runs_planted_hook(db, bus, tmp_path):
+    g, _bare = _auth_clone(db, bus, tmp_path)
     hook = g.repo / ".git" / "hooks" / "pre-push"
-    out = tmp_path / "hook-env.txt"
-    hook.write_text(f"#!/bin/sh\nenv > {out}\n")
+    out = tmp_path / "hook-ran.txt"
+    hook.write_text(f"#!/bin/sh\necho ran >> {out}\n")
     hook.chmod(0o755)
+    seen = _spy(g)
     assert g.push("main") is True
-    assert not out.exists()
+    assert _authed(seen) == [True] and not out.exists()
+    # positive control: the same hook does run on a plain push, so the test can see a hook run
+    g.remote_env = None
+    (g.repo / "b.txt").write_text("2\n")
+    g.commit_all("feat: b")
+    assert g.push("main") is True
+    assert _authed(seen) == [True, False]
+    assert out.read_text() == "ran\n"
+
+
+def test_production_git_without_token_runs_todays_push_commands(db, bus, tmp_path):
+    """Off path identity: the real factory and no GitHub connection run exactly the commands a
+    push ran before the feature (no URL lookup, no config check)."""
+    from autominds.github.git_auth import remote_env_factory
+    db.insert("runs", id="r1", push_failing=0)
+    g, bare = _bare_and_clone(db, bus, tmp_path)
+    g.remote_env = remote_env_factory(tmp_path / "data")
+    g.expected_remote = str(bare)
+    before = len(db.query("SELECT id FROM tool_commands"))
+    assert g.push("main") is True
+    assert g.push_ref("main", "autominds/r1/task-1")[0] is True
+    cmds = [r["cmd"].replace(GIT_PREFIX, "") for r in
+            db.query("SELECT cmd FROM tool_commands ORDER BY id")[before:]]
+    assert cmds == ["remote", "push origin main",
+                    "remote", "push origin main:refs/heads/autominds/r1/task-1"]
 
 
 def test_push_ref_rejects_bad_names_without_git(db, bus, tmp_path):

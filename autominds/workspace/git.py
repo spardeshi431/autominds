@@ -13,7 +13,14 @@ from autominds.workspace.shell import CmdResult, Shell
 
 GIT = 'git -c user.name="AutoMinds Factory" -c user.email=autominds@local'
 PUSH_TIMEOUT_S = 120
-UNSAFE_LOCAL_CONFIG = r'^(http|url|credential)\.|^core\.(gitproxy|sshcommand)$'
+# git config keys (as git prints them: section and key lowercased) that could redirect or capture
+# an authenticated push; set in the repo's own (local or worktree) config they cost the credentials
+UNSAFE_CONFIG = (r'^(http|url|credential|include|includeif)\.|^remote\..*\.(proxy|vcs|pushurl)$'
+                 r'|^extensions\.worktreeconfig$|^core\.(gitproxy|sshcommand|askpass|fsmonitor|hookspath)$')
+SAFE_SCOPES = ("global", "system")  # the user's own proxy and CA settings
+SHOW_SCOPE_GIT = (2, 26)  # `git config --show-scope`
+CONFIG_UNSAFE = "local git config overrides network settings; pushing without GitHub credentials"
+URL_NOT_RUN_REPO = "push URL is not the run's repository; pushing without GitHub credentials"
 _SAFE_BRANCH = re.compile(r"\S+")
 SCRATCH_EXCLUDES = [".autominds/", ".venv/", "node_modules/", "__pycache__/", "*.pyc",
                     ".pytest_cache/", ".coverage"]
@@ -33,10 +40,33 @@ class ChangedFile:
     old_path: str | None = None  # set for renames
 
 
+def _canonical_remote(url: str) -> str:
+    u = url.strip().rstrip("/")
+    if u.lower().endswith(".git"):
+        u = u[:-len(".git")].rstrip("/")
+    return u.lower()  # GitHub host, owner and name are case-insensitive
+
+
+def same_remote(url: str, expected: str | None) -> bool:
+    """`url` is the repository `expected` names: case-insensitive, an optional `.git` and an
+    optional trailing `/`. No expected repository matches nothing."""
+    return (bool(expected) and bool(url.strip())
+            and _canonical_remote(url) == _canonical_remote(expected or ""))
+
+
+def _git_version(output: str) -> tuple[int, int] | None:
+    m = re.search(r"git version (\d+)\.(\d+)", output)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 class Git:
     def __init__(self, shell: Shell, run_id: str, repo: Path, agent: str = "git",
-                 remote_env: Callable[[str], dict[str, str]] | None = None):
+                 remote_env: Callable[[str], dict[str, str]] | None = None,
+                 expected_remote: str | None = None):
         self.remote_env = remote_env
+        # the run's own repository: the only push URL that gets the GitHub credentials
+        self.expected_remote = expected_remote
+        self._show_scope: bool | None = None  # this git can run the config check (cached)
         self.shell = shell
         self.run_id = run_id
         self.repo = Path(repo)
@@ -130,21 +160,48 @@ class Git:
         return r.output.split() if r.exit_code == 0 else []
 
     def _push_env(self, remote: str) -> dict[str, str] | None:
-        """The auth env for a push to `remote`, or None (no factory, not GitHub, or the repo's own
-        config overrides network settings, which the agent could have planted)."""
+        """The auth env for a push to `remote`, or None: no factory or no GitHub connection (then
+        exactly the pre-feature commands), not GitHub, a push URL other than the run's own
+        repository, or local git settings that could redirect or capture the connection (which
+        the agent could have planted). Fails closed."""
         if self.remote_env is None:
             return None
-        r = self._run(f"remote get-url --push {shlex.quote(remote)}")
-        env = self.remote_env(r.output.strip()) if r.exit_code == 0 else None
+        has_token = getattr(self.remote_env, "has_token", None)
+        if has_token is not None and not has_token():
+            return None
+        r = self._run(f"remote get-url --push --all {shlex.quote(remote)}")
+        urls = [u.strip() for u in r.output.splitlines() if u.strip()] if r.exit_code == 0 else []
+        env = self.remote_env(urls[0]) if urls else None
         if not env:
             return None
-        if self._run(f"config --local --name-only --get-regexp {shlex.quote(UNSAFE_LOCAL_CONFIG)}"
-                     ).exit_code == 0:
-            self.shell.bus.emit(self.run_id, EventType.DECISION, self.agent,
-                                "local git config overrides network settings; "
-                                "pushing without GitHub credentials")
+        if not all(same_remote(u, self.expected_remote) for u in urls):  # a push goes to every URL
+            self._decide(URL_NOT_RUN_REPO)
+            return None
+        if not self._config_safe():
+            self._decide(CONFIG_UNSAFE)
             return None
         return env
+
+    def _config_safe(self) -> bool:
+        """No local or worktree config key (includes followed) that could redirect or capture the
+        connection. One command, without the auth env; an error or an old git counts as unsafe."""
+        if self._show_scope is None:
+            v = self._run("--version")
+            version = _git_version(v.output) if v.exit_code == 0 else None
+            self._show_scope = version is not None and version >= SHOW_SCOPE_GIT
+        if not self._show_scope:
+            return False
+        r = self._run("config --show-scope --includes --name-only --get-regexp "
+                      + shlex.quote(UNSAFE_CONFIG))
+        if r.exit_code == 1:  # no key matched
+            return True
+        if r.exit_code != 0:
+            return False
+        scopes = [line.split("\t", 1)[0].strip() for line in r.output.splitlines() if line.strip()]
+        return all(scope in SAFE_SCOPES for scope in scopes)
+
+    def _decide(self, summary: str) -> None:
+        self.shell.bus.emit(self.run_id, EventType.DECISION, self.agent, summary)
 
     def _push_failed(self, branch: str, tail: str) -> bool:
         self.shell.db.update("runs", {"id": self.run_id}, push_failing=1)

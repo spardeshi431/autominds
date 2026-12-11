@@ -683,6 +683,29 @@ def test_never_force_push(gh_env):
         assert "--force" not in cmd and " -f" not in cmd and "+" not in cmd.split(" push ")[1], cmd
 
 
+def test_run_git_pins_the_run_repo(gh_env, monkeypatch):
+    """Every Git of a run (the orchestrator's and the merge station's) knows the run's repo URL:
+    the only push URL that may get the GitHub credentials."""
+    import autominds.orchestrator as orch_mod
+    import autominds.stations.merge as merge_mod
+    env = gh_env
+    made = []
+
+    def recording(base):
+        class Recording(base):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                made.append((self.agent, self.expected_remote))
+        return Recording
+
+    monkeypatch.setattr(orch_mod, "Git", recording(orch_mod.Git))
+    monkeypatch.setattr(merge_mod, "Git", recording(merge_mod.Git))
+    rid, status = env.gh_run(_plan(_task(1)), {(1, 0): MUL}, reviews=[APPROVE])
+    assert status == "done" and _tasks(env, rid)[1]["status"] == "merged"
+    assert {agent for agent, _ in made} >= {"git", "merge"}
+    assert {url for _, url in made} == {str(env.remote)}
+
+
 def test_github_review_off_paths(gh_env):
     """No token or no review threads: one decision, and the run is the local one."""
     env = gh_env

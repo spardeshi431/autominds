@@ -5,7 +5,9 @@ hands: opencode
 push: true
 # after the report, a run with an active clock (event day or per-run times) waits for late
 # change requests until the wind-down, then finishes; false: finish right after the report
-await_change_requests: true
+# !!! REHEARSAL ONLY (2026-12-12 night): set back to `true` and restart before the event run,
+# !!! or the mid-run change request is never applied once the report is written.
+await_change_requests: false
 # false restores the old review behaviour: no review threads and no developer replies
 review_threads: true
 

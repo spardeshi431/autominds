@@ -70,7 +70,7 @@ By default a run goes all the way: each task is merged into the target branch an
 | Merge — no QA or deploy | `--stop-after merge` | + merge after each task | merged; pushed unless push is off |
 | Everything (default) | `--stop-after full` | all stations | merged; pushed unless push is off |
 
-- `--no-push` (portal: untick **Push to remote**) never pushes the target: no merge, checkpoint or final push. Left unset, `push` in `config/factory.yaml` applies. Spec, plan and review runs never push anyway.
+- `--no-push` (portal: untick **Push to remote**) never pushes the target: no merge, checkpoint or final push. Left unset, `push` in `config/factory.yaml` applies. Spec, plan and review runs never push the target anyway (a review run pushes only its task branches, and only with Review on GitHub ticked).
 - `--no-qa` and `--no-deploy` (portal: **Final QA**, **Deploy**) skip those stations; `--no-qa` also skips the coverage task.
 - Stations left out are recorded as `skipped` (a `stations` row with detail `run option` and a `decision` event `skipped <station> (run option)`). The Floor strip, the Observability timeline and the Changes page show them as skipped, and `REPORT.md` lists the options and the skipped stations. The report always runs; a finished early-stop run is `done` at 100%.
 - API: `POST /api/runs` takes the form fields `stop_after` (`spec`, `plan`, `review`, `merge`, `full`), `push`, `final_qa` and `deploy`; `GET /api/runs/{id}` returns them as `options` (stored in `runs.options_json`).

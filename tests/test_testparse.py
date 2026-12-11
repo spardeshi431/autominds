@@ -142,3 +142,9 @@ def test_unittest_old_style_ids():
            "\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n")
     r = parse_test_output(out, 1)
     assert r.failing == ["test_calc.CalcTest.test_div"] and (r.passed, r.failed) == (1, 1)
+
+
+def test_unittest_no_tests_ran_with_failing_exit_falls_back():
+    out = "\n" + "-" * 70 + "\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n"
+    r = parse_test_output(out, 5)
+    assert (r.parsed_from, r.failed) == ("exit_code", 1)

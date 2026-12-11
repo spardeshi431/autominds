@@ -91,8 +91,9 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
                  on_review: Callable[[Review], Review] | None = None,
                  plan: Plan | None = None) -> Review:
     threads = open_threads is not None
-    # a follow-up round re-reviews a change it has seen: with threads, there are open ones
-    followup = bool(open_threads) if threads else round_no > 1
+    # a follow-up round re-reviews a change it has seen and the threads it opened; without
+    # threads the prompt carries no earlier items, so it can never be told it is a follow-up
+    followup = bool(open_threads)
     model_key = pick_reviewer_model(ctx.cfg.models, developer_model_key)
     ctx.agent(AGENT, "working", f"reviewing round {round_no}", task.id, model_key)
     try:

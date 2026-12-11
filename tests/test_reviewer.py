@@ -176,8 +176,22 @@ def test_reviewer_followup_rule_only_on_followup_rounds(ctx_factory):
     ctx = ctx_factory()
     assert "already reviewed this change" not in _prompt(ctx, 1, open_threads=[])
     assert "already reviewed this change" in _prompt(ctx, 2, open_threads=[thread])
-    assert "already reviewed this change" in _prompt(ctx, 2)
+    # threads off: the prompt carries no earlier items, so "already reviewed" cannot be judged
+    assert "already reviewed this change" not in _prompt(ctx, 2)
     assert "already reviewed this change" not in _prompt(ctx, 1)
+
+
+def test_reviewer_followup_still_blocks_contract_and_build_defects(ctx_factory):
+    thread = Thread(id=1, task_id=1, attempt=0, opened_round=1, severity="must", file=None,
+                    line=None, text="bug", status="open", gh_comment_id=None, gh_thread_id=None,
+                    gh_url=None, replies=[])
+    p = _prompt(ctx_factory(), 2, open_threads=[thread])
+    assert "or one under rule 1 or 2 above" in p
+
+
+def test_reviewer_rule_three_covers_wrong_codes_and_fields(ctx_factory):
+    p = _prompt(ctx_factory())
+    assert "implements differently (another status code, field or output)" in p
 
 
 class _DiffGit:

@@ -43,10 +43,10 @@ Do not repeat an open thread as a new item.
 - A `must` item is only one of:
   1. a contract item above that is missing, misspelled, or shaped differently from the contract;
   2. code that will not build, import or start, or that makes tests fail;
-  3. a part of this task's acceptance criteria that the diff does not implement, or implements without a test;
+  3. a part of this task's acceptance criteria that the diff does not implement, implements differently (another status code, field or output), or implements without a test;
   4. a concrete security hole: a way around authentication, a secret in the code, an injection.
 - Everything else is `should`: hypothetical scenarios, edge cases the spec does not mention, style, names that are not in the contract, docs, logging, and the review checklist. When unsure, use `should`.
-{% if followup %}- You already reviewed this change. A NEW `must` item is allowed only for a defect that the latest fixes introduced; anything else you notice now is `should`.
+{% if followup %}- You already reviewed this change. A NEW `must` item is allowed only for a defect that the latest fixes introduced, or one under rule 1 or 2 above; anything else you notice now is `should`.
 {% endif %}- Use verdict `changes_requested` if there is any `must` item, otherwise `approve`.
 {% if threads %}- `items` are NEW problems only, not already covered by an open thread: at most 12 new items, `must` items first.
 - Give `line` as the line number in the NEW version of the file when you can, otherwise null.

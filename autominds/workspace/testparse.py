@@ -168,7 +168,7 @@ def _unittest(output: str, code: int) -> TestResult | None:
     """Python's unittest runner (also Django's): `Ran N tests`, then `OK` or
     `FAILED (failures=1, errors=2, skipped=3)`; failing ids from the `FAIL:`/`ERROR:` headers."""
     runs = _UT_RAN.findall(output)
-    if not runs:
+    if not runs or (sum(map(int, runs)) == 0 and code != 0):  # `NO TESTS RAN` fails as exit code
         return None
     counts = {"failures": 0, "errors": 0, "skipped": 0}
     for detail in _UT_STATUS.findall(output):

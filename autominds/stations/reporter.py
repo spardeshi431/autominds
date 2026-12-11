@@ -114,6 +114,12 @@ def _report(ctx: RunContext) -> Path:
     out += _table(["ID", "Title", "Kind", "Status", "Attempts", "Review rounds", "Model", "Blocked reason"],
                   [[t["id"], t["title"], t["kind"], t["status"], t["attempts"], t["review_rounds"],
                     t["model_key"], t["blocked_reason"]] for t in tasks])
+    prs = [t for t in tasks if t.get("pr_url")]
+    if prs:  # review on GitHub
+        out += ["## Pull requests", ""]
+        out += _table(["Task", "Title", "Pull request", "Status"],
+                      [[t["id"], t["title"], f"[#{t['pr_number']}]({t['pr_url']})", t["status"]]
+                       for t in prs])
     out += ["## Tests (baseline vs final)", ""]
     out += _table(["Phase", "Passed", "Failed", "Errors", "Skipped", "Total"],
                   [[t["phase"], t["passed"], t["failed"], t["errors"], t["skipped"], t["total"]]

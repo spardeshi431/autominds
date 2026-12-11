@@ -15,10 +15,11 @@ import secrets
 import shlex
 import shutil
 import threading
+import time
 import traceback
 from datetime import timedelta
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -30,13 +31,16 @@ from autominds.config import AppConfig, ClockCfg
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
+from autominds.github.client import GitHubClient
+from autominds.github.connection import load_token
 from autominds.github.git_auth import remote_env_factory
+from autominds.github.pr_sync import PrRef, PrSync, remote_branch_name
 from autominds.hands.base import Hands
 from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
 from autominds.intake import IntakeRunner, build_adapters, pending_change_requests
 from autominds.llm import LLM
-from autominds.review_threads import ReviewSync, ThreadReply, ThreadStore, brief_line
+from autominds.review_threads import OPEN, ReviewSync, ThreadReply, ThreadStore, brief_line
 from autominds.runoptions import SKIPPABLE, RunOptions
 from autominds.stations.analyst import _write as write_spec
 from autominds.stations.analyst import run_analyst, update_spec
@@ -93,6 +97,11 @@ AUTO_RETRY_WAIT_S = 60
 # and a dependency in either state is satisfied
 DONE = ("merged", "reviewed")
 SKIPPED_BY_OPTION = "run option"
+# review on GitHub (RunOptions.github_review)
+GH_NOT_CONNECTED = "GitHub review off: not connected"
+GH_NEEDS_THREADS = "GitHub review needs review threads; reviewing locally"
+GH_NO_PUSH = "GitHub review off: push is off"
+GH_LOCAL = "GitHub unavailable — reviewed locally"
 
 
 class _Stop(Exception):
@@ -145,6 +154,10 @@ class _TaskRun:
     # the last round's thread changes, for mirroring them (Task 4)
     developer_replies: list[ThreadReply] = field(default_factory=list)
     review_sync: ReviewSync | None = None
+    # review on GitHub: this branch's pull request (None: reviewed locally), and the
+    # thread_attempt whose branch fell back to local review after a GitHub failure
+    pr: PrRef | None = None
+    gh_local: int | None = None
 
 
 def _local_now() -> datetime:
@@ -174,6 +187,10 @@ class Orchestrator:
         self._wake: dict[str, threading.Event] = {}  # interrupts an idle wait on pause/abort
         self._push_seen_failing: dict[str, datetime] = {}  # run -> when a retry was last due
         self._options: dict[str, RunOptions] = {}  # run -> its options (fixed at creation)
+        self._pr_syncs: dict[str, PrSync | None] = {}  # run -> its GitHub mirror (None: off)
+        self.github_transport = None  # tests: an httpx transport faking GitHub
+        self.github_clock: Callable[[], float] = time.monotonic
+        self.github_sleep: Callable[[float], None] = time.sleep
         self.cr_poll_s = CR_POLL_S
         self.auto_retry_wait_s = AUTO_RETRY_WAIT_S
 
@@ -340,6 +357,12 @@ class Orchestrator:
                 self._finish(run_id, status, error, tb)
             if reporter is not None:
                 reporter.stop()  # after the run row is final: its last post reports the end state
+            sync = self._pr_syncs.pop(run_id, None)
+            if sync is not None:
+                try:
+                    sync.close()
+                except Exception:  # noqa: BLE001, S110 - the run's end state is already recorded
+                    pass
 
     def _execute_with_retries(self, ctx: RunContext, row: dict, resuming: bool) -> None:
         """A failure outside a task attempt (a clone blip, a model's bad output in a station, a
@@ -1058,6 +1081,7 @@ class Orchestrator:
                     continue
                 break
             self._do_task(ctx, st, task)
+        self._github_flush(ctx)
         rows = self._task_rows(ctx)
         for t in st.plan.tasks:
             row = rows.get(t.id)
@@ -1238,6 +1262,7 @@ class Orchestrator:
         escalated = False
         while tr.attempts < limit:
             self._boundary(ctx)
+            self._github_flush(ctx)  # a round boundary: retry what GitHub refused
             phase = self._phase(ctx)
             if phase in ("final", "frozen") or (phase == "wind_down" and tr.wind_down_attempt):
                 self._block(ctx, st, tr, FREEZE)  # the one wind-down attempt is spent
@@ -1334,10 +1359,12 @@ class Orchestrator:
 
         self._freeze_check(ctx)
         self._status(ctx, tr, "reviewing")
+        tr.pr = self._publish(ctx, st, tr)  # review on GitHub: commit, push, PR (else None)
         diff = ctx.git.diff(tr.base_ref, None)
         open_threads = None
         if store is not None:
             tr.developer_replies = self._developer_replies(ctx, tr, store, diff, gate)
+            self._mirror_replies(ctx, tr)
             tr.review_sync = None  # set by _decide_threads inside the reviewer station
             open_threads = store.open_threads(task.id, tr.thread_attempt)
         review = self._station(
@@ -1347,6 +1374,7 @@ class Orchestrator:
                     on_review=None if store is None else partial(
                         self._decide_threads, store, tr, tr.rounds + 1)),
             task.id, skip_done=False)
+        self._mirror_review(ctx, tr, review)
         open_items: list[str] = []
         if review.verdict == "changes_requested":
             # in the wind-down another round would lose the green work: merge it now (A2-I7)
@@ -1419,6 +1447,114 @@ class Orchestrator:
         if store is None:
             return [i.text for i in review.items]
         return [brief_line(t) for t in store.open_threads(tr.task.id, tr.thread_attempt)]
+
+    # ---------------------------------------------------------------- review on GitHub
+    # (RunOptions.github_review; off, none of these do anything and the flow is the local one)
+
+    def _github(self, ctx: RunContext) -> PrSync | None:
+        """The run's GitHub mirror, made once per process: on when the run asks for it, has a
+        GitHub repo, pushes, uses review threads and GitHub is connected; otherwise one decision
+        says why the review stays local."""
+        if ctx.run_id in self._pr_syncs:
+            return self._pr_syncs[ctx.run_id]
+        sync = None
+        options = self._opts(ctx.run_id)
+        if options.github_review:
+            data_dir = self.cfg.factory.data_dir
+            repo = self._run_row(ctx.run_id).get("github_repo")
+            token = load_token(data_dir)
+            if not self.cfg.factory.review_threads:
+                self._decide_once(ctx, GH_NEEDS_THREADS)
+            elif not (repo and token):
+                self._decide_once(ctx, GH_NOT_CONNECTED)
+            elif not (self.cfg.factory.push if options.push is None else options.push):
+                self._decide_once(ctx, GH_NO_PUSH)
+            else:
+                sync = PrSync(GitHubClient(token, self.github_transport), ctx.db, self.bus,
+                              ctx.run_id, repo, repo.partition("/")[0], clock=self.github_clock,
+                              sleep=self.github_sleep,
+                              connected=lambda: load_token(data_dir) is not None)
+        self._pr_syncs[ctx.run_id] = sync
+        return sync
+
+    def _github_flush(self, ctx: RunContext) -> None:
+        sync = self._github(ctx)
+        if sync is not None:
+            sync.flush()
+
+    def _publish(self, ctx: RunContext, st: _RunState, tr: _TaskRun) -> PrRef | None:
+        """After the gate: commit the round, push the branch (fast-forward only) to its remote
+        name and make sure its PR exists. A failure sends this branch to local review for good,
+        with one decision; a fresh branch tries GitHub again."""
+        sync = self._github(ctx)
+        if sync is None or tr.gh_local == tr.thread_attempt:
+            return None
+        task, attempt = tr.task, tr.thread_attempt + 1
+        remote = remote_branch_name(ctx.run_id, task.id, attempt)
+        pr, reason = None, "push failed"
+        try:
+            commit_task(ctx, ctx.git, task, tr.branch)
+            sha = ctx.git.head_sha()
+            pushed, _output = ctx.git.push_ref(tr.branch, remote)
+            if pushed:
+                reason = "pull request unavailable"
+                pr = sync.ensure_pr(task, attempt, self._pr_base(ctx, st),
+                                    self._pr_body(ctx, st, task))
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            reason = f"{type(exc).__name__}: {exc}"[:300]
+        if pr is None:
+            tr.gh_local = tr.thread_attempt
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, GH_LOCAL, task_id=task.id,
+                          branch=remote, reason=reason)
+            return None
+        return replace(pr, head_sha=sha)
+
+    def _pr_base(self, ctx: RunContext, st: _RunState) -> str:
+        """The target, or in review mode the newest reviewed task's remote branch (stacked)."""
+        if self._opts(ctx.run_id).merges:
+            return st.target
+        top = self._newest_reviewed(ctx)
+        row = None if top is None else ctx.db.one(
+            "SELECT remote_branch FROM tasks WHERE run_id=? AND id=?", (ctx.run_id, top["id"]))
+        return (row or {}).get("remote_branch") or st.target
+
+    def _pr_body(self, ctx: RunContext, st: _RunState, task: PlanTask) -> str:
+        texts = {a.id: a.text for a in st.spec.acceptance}
+        acs = [f"- {a}: {texts[a]}" if a in texts else f"- {a}" for a in task.acceptance]
+        link = f"Opened by AutoMinds for run `{ctx.run_id}`: {self.gateway_url}/runs/{ctx.run_id}"
+        return "\n".join([task.goal, "", "**Acceptance criteria**", *(acs or ["- none listed"]), "",
+                          link])
+
+    def _mirror_replies(self, ctx: RunContext, tr: _TaskRun) -> None:
+        """The developer's replies of this round, on their PR threads."""
+        sync = self._pr_syncs.get(ctx.run_id)
+        if tr.pr is None or sync is None:
+            return
+        try:
+            for x in tr.developer_replies:
+                sync.post_reply(tr.pr, x.thread, x.reply)
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"GitHub mirror failed: {exc}",
+                          task_id=tr.task.id)
+
+    def _mirror_review(self, ctx: RunContext, tr: _TaskRun, review: Review) -> None:
+        """The reviewer's decisions on the PR: accepted threads resolved, kept-open ones get the
+        follow-up, new ones posted as one review."""
+        sync = self._pr_syncs.get(ctx.run_id)
+        rs = tr.review_sync
+        if tr.pr is None or sync is None or rs is None:
+            return
+        try:
+            for t in rs.changed:
+                if t.status != OPEN:
+                    sync.resolve(tr.pr, t)
+            for x in rs.reviewer_replies:
+                sync.post_reply(tr.pr, x.thread, x.reply)
+            if rs.new:
+                sync.post_review(tr.pr, tr.pr.head_sha or "", rs.new, review.summary)
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"GitHub mirror failed: {exc}",
+                          task_id=tr.task.id)
 
     def _refresh_repo_map(self, ctx: RunContext, st: _RunState) -> None:
         """Later briefs and replans see the merged (review mode: stacked) code (a greenfield run

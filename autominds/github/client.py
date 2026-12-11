@@ -151,6 +151,102 @@ class GitHubClient:
     def fork(self, full_name: str) -> dict:
         return self.request("POST", f"/repos/{full_name}/forks")
 
+    def close(self) -> None:
+        self._http.close()
+
+    # ---- pull requests (review on GitHub)
+
+    def create_pr(self, full_name: str, head: str, base: str, title: str, body: str) -> dict:
+        return _obj(self.request("POST", f"/repos/{full_name}/pulls",
+                                 json={"title": title, "head": head, "base": base, "body": body}))
+
+    def find_open_pr(self, full_name: str, head_owner: str, head_branch: str) -> dict | None:
+        items = _list(self.request("GET", f"/repos/{full_name}/pulls", params={
+            "head": f"{head_owner}:{head_branch}", "state": "open", "per_page": 10}))
+        return next((p for p in items if isinstance(p, dict)
+                     and (p.get("head") or {}).get("ref", head_branch) == head_branch), None)
+
+    def close_pr(self, full_name: str, number: int) -> None:
+        self.request("PATCH", f"/repos/{full_name}/pulls/{number}", json={"state": "closed"})
+
+    def comment_issue(self, full_name: str, number: int, body: str) -> dict:
+        return _obj(self.request("POST", f"/repos/{full_name}/issues/{number}/comments",
+                                 json={"body": body}))
+
+    def pr_files(self, full_name: str, number: int) -> list[dict]:
+        """The PR's files with their `patch` (absent for binary or huge files), at most 300."""
+        return [f for f in self._paged(f"/repos/{full_name}/pulls/{number}/files", 300)
+                if isinstance(f, dict)]
+
+    def create_review(self, full_name: str, number: int, commit_id: str, body: str,
+                      comments: list[dict]) -> dict:
+        return _obj(self.request("POST", f"/repos/{full_name}/pulls/{number}/reviews", json={
+            "commit_id": commit_id, "body": body, "event": "COMMENT", "comments": comments}))
+
+    def create_file_comment(self, full_name: str, number: int, commit_id: str, path: str,
+                            body: str) -> dict:
+        """A file-level review comment. A review's own `comments` take only line comments, so
+        these go through the single-comment endpoint with `subject_type: file`."""
+        return _obj(self.request("POST", f"/repos/{full_name}/pulls/{number}/comments", json={
+            "body": body, "commit_id": commit_id, "path": path, "subject_type": "file"}))
+
+    def review_comments(self, full_name: str, number: int, review_id: int) -> list[dict]:
+        return [c for c in _list(self.request(
+            "GET", f"/repos/{full_name}/pulls/{number}/reviews/{review_id}/comments",
+            params={"per_page": 100})) if isinstance(c, dict)]
+
+    def reply_to_comment(self, full_name: str, number: int, comment_id: int, body: str) -> dict:
+        return _obj(self.request(
+            "POST", f"/repos/{full_name}/pulls/{number}/comments/{comment_id}/replies",
+            json={"body": body}))
+
+    def review_threads(self, full_name: str, number: int) -> list[dict]:
+        """The PR's review threads as {"id", "isResolved", "first_comment_id"} (GraphQL; at
+        most 300)."""
+        owner, _, name = full_name.partition("/")
+        out: list[dict] = []
+        cursor = None
+        for _ in range(3):
+            data = self.graphql(REVIEW_THREADS, {"owner": owner, "name": name, "number": number,
+                                                 "cursor": cursor})
+            conn = (((data.get("repository") or {}).get("pullRequest") or {})
+                    .get("reviewThreads") or {})
+            for node in conn.get("nodes") or []:
+                if not isinstance(node, dict) or not node.get("id"):
+                    continue
+                first = ((node.get("comments") or {}).get("nodes") or [None])[0]
+                out.append({"id": node["id"], "isResolved": bool(node.get("isResolved")),
+                            "first_comment_id": first.get("databaseId")
+                            if isinstance(first, dict) else None})
+            page = conn.get("pageInfo") or {}
+            if not page.get("hasNextPage") or not page.get("endCursor"):
+                break
+            cursor = page["endCursor"]
+        return out
+
+    def resolve_thread(self, thread_node_id: str) -> None:
+        self.graphql(RESOLVE_THREAD, {"id": thread_node_id})
+
+
+REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor }
+      nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } } } }"""
+RESOLVE_THREAD = """mutation($id: ID!) {
+  resolveReviewThread(input: {threadId: $id}) { thread { id isResolved } } }"""
+
+
+def _obj(data: Any) -> dict:
+    if not isinstance(data, dict):
+        raise GitHubUnavailable("GitHub returned an unreadable response")
+    return data
+
+
+def _list(data: Any) -> list:
+    if not isinstance(data, list):
+        raise GitHubUnavailable("GitHub returned an unreadable response")
+    return data
+
 
 def repo_summary(r: dict) -> dict:
     return {"full_name": r["full_name"], "default_branch": r.get("default_branch"),

@@ -59,6 +59,8 @@ class Task(BaseModel):
     branch: str | None = None
     blocked_reason: str | None = None
     merged_sha: str | None = None
+    pr_number: int | None = None  # review on GitHub: the task's pull request
+    pr_url: str | None = None
 
 
 class Artifact(BaseModel):

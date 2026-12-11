@@ -126,6 +126,19 @@ def test_diff_and_changed_files_against_index(git):
     assert git.diff(base) == ""  # HEAD default still compares committed state
 
 
+def test_diff_with_context_shows_more_lines(git):
+    lines = [f"line {n}\n" for n in range(1, 31)]
+    _write(git, "long.txt", "".join(lines))
+    git.commit_all("base")
+    base = git.head_sha()
+    lines[14] = "changed\n"
+    _write(git, "long.txt", "".join(lines))
+    git.stage_all()
+    wide, plain = git.diff(base, None, context=20), git.diff(base, None)
+    assert "+changed" in wide and " line 1\n" in wide and " line 30\n" in wide
+    assert " line 1\n" not in plain and " line 30\n" not in plain
+
+
 def test_commits_ahead(git):
     git.checkout_new("autominds/task-1", "main")
     assert git.commits_ahead("main", "autominds/task-1") == 0

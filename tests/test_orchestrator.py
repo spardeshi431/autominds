@@ -141,6 +141,20 @@ def test_reviewer_sees_the_later_tasks_of_the_plan(orch_env):
     assert "Later tasks" not in prompts[1]
 
 
+def test_reviewer_gets_the_wide_diff(orch_env, monkeypatch):
+    env = orch_env
+    seen = []
+
+    def wide(git, base):
+        seen.append(base)
+        return "WIDE-DIFF-SENTINEL"
+    monkeypatch.setattr(orch_mod, "review_diff", wide, raising=False)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done" and len(seen) == 1
+    prompt = next(c["messages"][0]["content"] for c in env.llm.calls if c["agent"] == "reviewer")
+    assert "WIDE-DIFF-SENTINEL" in prompt
+
+
 def test_review_loop_then_merge_with_open_items(orch_env):
     env = orch_env
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL, (1, 2): MUL},

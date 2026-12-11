@@ -195,8 +195,10 @@ class Git:
         """`head=None` compares the index against base (uncommitted, staged work)."""
         return f"--cached {shlex.quote(base)}" if head is None else f"{shlex.quote(base)} {shlex.quote(head)}"
 
-    def diff(self, base: str, head: str | None = "HEAD") -> str:
-        return self._must(f"diff {self._range(base, head)}")
+    def diff(self, base: str, head: str | None = "HEAD", context: int | None = None) -> str:
+        """`context`: lines of unchanged code around each change (git's default is 3)."""
+        wide = "" if context is None else f" -U{int(context)}"
+        return self._must(f"diff{wide} {self._range(base, head)}")
 
     def changed_files(self, base: str, head: str | None = "HEAD") -> list[ChangedFile]:
         out = self._must(f"diff --name-status -M {self._range(base, head)}")

@@ -20,8 +20,16 @@ from autominds.stations.gate import GateResult
 
 AGENT = "reviewer"
 DIFF_LIMIT = 30_000
+REVIEW_CONTEXT_LINES = 20  # enough surrounding code to see what the change touches
 # thread-only fields, left out of the artifact and the event when review threads are off
 OFF_EXCLUDE = {"thread_decisions": True, "items": {"__all__": {"line"}}}
+
+
+def review_diff(git, base: str) -> str:
+    """The staged change against `base` with wide context, or the plain diff when the wide one
+    would not fit in DIFF_LIMIT (a truncated wide diff would hide changes, not show more)."""
+    wide = git.diff(base, None, context=REVIEW_CONTEXT_LINES)
+    return wide if len(wide) <= DIFF_LIMIT else git.diff(base, None)
 
 
 def pick_reviewer_model(models: ModelsConfig, developer_model_key: str) -> str:

@@ -52,7 +52,7 @@ from autominds.stations.developer_reply import run_developer_reply
 from autominds.stations.planner import _task_row, replan, run_planner
 from autominds.stations.qa import Acceptance, run_final_qa
 from autominds.stations.reporter import run_report
-from autominds.stations.reviewer import run_reviewer
+from autominds.stations.reviewer import review_diff, run_reviewer
 from autominds.stations.scout import ScoutResult, redetect_commands, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
 from autominds.status_reporter import StatusReporter
@@ -1369,7 +1369,8 @@ class Orchestrator:
             open_threads = store.open_threads(task.id, tr.thread_attempt)
         review = self._station(
             ctx, "reviewer",
-            partial(run_reviewer, ctx, task, st.spec, diff, gate, st.standards.checklist,
+            partial(run_reviewer, ctx, task, st.spec, review_diff(ctx.git, tr.base_ref), gate,
+                    st.standards.checklist,
                     tr.model, tr.rounds + 1, open_threads=open_threads,
                     on_review=None if store is None else partial(
                         self._decide_threads, store, tr, tr.rounds + 1), plan=st.plan),

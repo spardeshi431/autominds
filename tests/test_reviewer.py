@@ -5,7 +5,7 @@ from autominds.artifacts import (AcceptanceCriterion, ContractItem, Plan, PlanTa
 from autominds.review_threads import Thread
 from autominds.llm import LLMOutputError
 from autominds.stations.gate import GateResult
-from autominds.stations.reviewer import pick_reviewer_model, run_reviewer
+from autominds.stations.reviewer import DIFF_LIMIT, pick_reviewer_model, review_diff, run_reviewer
 from autominds.workspace.testdiff import TestChanges
 
 
@@ -178,3 +178,24 @@ def test_reviewer_followup_rule_only_on_followup_rounds(ctx_factory):
     assert "already reviewed this change" in _prompt(ctx, 2, open_threads=[thread])
     assert "already reviewed this change" in _prompt(ctx, 2)
     assert "already reviewed this change" not in _prompt(ctx, 1)
+
+
+class _DiffGit:
+    def __init__(self, wide):
+        self.wide, self.calls = wide, []
+
+    def diff(self, base, head="HEAD", context=None):
+        self.calls.append((base, head, context))
+        return self.wide if context is not None else "+x\n"
+
+
+def test_review_diff_uses_wide_context_when_it_fits():
+    git = _DiffGit("w" * DIFF_LIMIT)
+    assert review_diff(git, "abc") == "w" * DIFF_LIMIT
+    assert git.calls == [("abc", None, 20)]
+
+
+def test_review_diff_falls_back_when_too_wide():
+    git = _DiffGit("w" * (DIFF_LIMIT + 1))
+    assert review_diff(git, "abc") == "+x\n"
+    assert git.calls == [("abc", None, 20), ("abc", None, None)]

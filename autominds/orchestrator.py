@@ -36,7 +36,7 @@ from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
 from autominds.intake import IntakeRunner, build_adapters, pending_change_requests
 from autominds.llm import LLM
-from autominds.review_threads import Thread, ThreadStore, brief_line, verdict
+from autominds.review_threads import ReviewSync, ThreadReply, ThreadStore, brief_line
 from autominds.runoptions import SKIPPABLE, RunOptions
 from autominds.stations.analyst import _write as write_spec
 from autominds.stations.analyst import run_analyst, update_spec
@@ -138,6 +138,13 @@ class _TaskRun:
     model: str | None = None
     wind_down_attempt: bool = False
     head_sha: str | None = None  # the merge commit, or in review mode the reviewed branch tip
+    # review threads (factory.review_threads): the key of this branch's threads, the attempt
+    # count when the branch was created; an attempt that fails on the same branch keeps it
+    thread_attempt: int = 0
+    keep_threads: bool = False  # a resume redoes the round on a fresh branch: same threads
+    # the last round's thread changes, for mirroring them (Task 4)
+    developer_replies: list[ThreadReply] = field(default_factory=list)
+    review_sync: ReviewSync | None = None
 
 
 def _local_now() -> datetime:
@@ -1076,25 +1083,31 @@ class Orchestrator:
         self.bus.emit(ctx.run_id, EventType.TASK_STATUS, ACTOR, f"task {tr.task.id}: {status}",
                       task_id=tr.task.id, status=status, attempts=tr.attempts)
 
-    def _load_task_state(self, ctx: RunContext, task_id: int) -> tuple[str | None, list[str]]:
-        """Failure text and review items persisted in task_<id>_state.json; missing -> (None, [])."""
+    def _load_task_state(self, ctx: RunContext,
+                         task_id: int) -> tuple[str | None, list[str], int | None]:
+        """Failure text, review items and (review threads) the thread attempt persisted in
+        task_<id>_state.json; missing -> (None, [], None)."""
         try:
             data = json.loads(ctx.read_artifact(f"task_{task_id}_state.json"))
-            return data.get("failure"), [str(i) for i in data.get("review_items") or []]
+            thread_attempt = data.get("thread_attempt")
+            return (data.get("failure"), [str(i) for i in data.get("review_items") or []],
+                    thread_attempt if isinstance(thread_attempt, int) else None)
         except FileNotFoundError:
-            return None, []
+            return None, [], None
         except (ValueError, AttributeError, TypeError) as exc:
             self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
                           f"unreadable task_{task_id}_state.json; starting without it",
                           task_id=task_id, error=str(exc))
-            return None, []
+            return None, [], None
 
     def _save_progress(self, ctx: RunContext, tr: _TaskRun) -> None:
         """Persist counters and failure context so a pause or crash loses neither."""
         ctx.db.update("tasks", {"run_id": ctx.run_id, "id": tr.task.id}, attempts=tr.attempts,
                       review_rounds=tr.rounds)
-        ctx.write_artifact(f"task_{tr.task.id}_state.json", json.dumps(
-            {"failure": tr.failure, "review_items": tr.review_items}, indent=2))
+        state: dict = {"failure": tr.failure, "review_items": tr.review_items}
+        if self.cfg.factory.review_threads:  # off: the file stays exactly the old one
+            state["thread_attempt"] = tr.thread_attempt
+        ctx.write_artifact(f"task_{tr.task.id}_state.json", json.dumps(state, indent=2))
 
     def _developer_model(self, ctx: RunContext, attempts: int, retry: bool) -> str:
         ladder = self.cfg.models.ladder("developer")
@@ -1204,15 +1217,21 @@ class Orchestrator:
         attempts, rounds = row["attempts"] or 0, row["review_rounds"] or 0
         starting_retry = row["status"] == "blocked"
         retry = starting_retry or (row["status"] in IN_FLIGHT and self._retried(ctx, task.id))
-        failure, review_items = self._load_task_state(ctx, task.id)
+        failure, review_items, thread_attempt = self._load_task_state(ctx, task.id)
         tr = _TaskRun(task=task, branch=f"autominds/task-{task.id}", attempts=attempts,
                       rounds=rounds, rounds_base=rounds if retry else 0,
                       invocation=attempts + rounds, retry=retry, failure=failure,
                       review_items=review_items)
+        if self.cfg.factory.review_threads:
+            if thread_attempt is None:  # not persisted yet: the newest threads, if any
+                thread_attempt = ThreadStore(ctx.db, ctx.run_id).last_attempt(task.id)
+            tr.thread_attempt = attempts if thread_attempt is None else thread_attempt
+            tr.keep_threads = row["status"] in IN_FLIGHT  # resuming: the same conversation
         limit = attempts + 1 if retry else limits.max_fix_attempts + 1
         if starting_retry:
             tr.failure = tr.failure or row["blocked_reason"] or ""
             tr.review_items = []  # they described code the fresh branch no longer has
+            tr.thread_attempt = tr.attempts  # and their threads stay behind as history
             self._save_progress(ctx, tr)
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, RETRY.format(id=task.id),
                           task_id=task.id)
@@ -1242,6 +1261,7 @@ class Orchestrator:
                 tr.failure = f"{type(exc).__name__}: {exc}"
                 tr.attempts += 1
                 tr.base_ref = None  # the next attempt starts again on a fresh branch
+                tr.thread_attempt = tr.attempts  # with no open threads
                 self._save_progress(ctx, tr)
                 self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
                               f"task {task.id}: attempt failed with {type(exc).__name__}",
@@ -1263,6 +1283,8 @@ class Orchestrator:
                 tr.rounds += 1
             else:
                 tr.attempts += 1
+                if tr.base_ref is None:  # a merge conflict: a fresh branch, no open threads
+                    tr.thread_attempt = tr.attempts
             self._save_progress(ctx, tr)
         self._block(ctx, st, tr, _first_line(tr.failure))
 
@@ -1275,10 +1297,13 @@ class Orchestrator:
         self._freeze_check(ctx)
         if tr.base_ref is None:
             tr.base_ref = self._fresh_branch(ctx, tr.branch, self._task_start(ctx, st))
+            if not tr.keep_threads:  # a fresh branch starts with no open threads
+                tr.thread_attempt = tr.attempts
+            tr.keep_threads = False
         self._status(ctx, tr, "developing", base_sha=ctx.git.resolve(tr.base_ref))
         store = ThreadStore(ctx.db, ctx.run_id) if self.cfg.factory.review_threads else None
         review_items = tr.review_items if store is None else [
-            brief_line(t) for t in store.open_threads(task.id, tr.attempts)]
+            brief_line(t) for t in store.open_threads(task.id, tr.thread_attempt)]
         brief = build_brief(ctx, task, st.spec, st.scout.repo_map, failure=tr.failure,
                             review_items=review_items)
         if tr.retry:  # ruling 6: last failure plus repo context
@@ -1310,8 +1335,11 @@ class Orchestrator:
         self._freeze_check(ctx)
         self._status(ctx, tr, "reviewing")
         diff = ctx.git.diff(tr.base_ref, None)
-        open_threads = None if store is None else self._developer_replies(
-            ctx, tr, store, diff, gate)
+        open_threads = None
+        if store is not None:
+            tr.developer_replies = self._developer_replies(ctx, tr, store, diff, gate)
+            tr.review_sync = None  # set by _decide_threads inside the reviewer station
+            open_threads = store.open_threads(task.id, tr.thread_attempt)
         review = self._station(
             ctx, "reviewer",
             partial(run_reviewer, ctx, task, st.spec, diff, gate, st.standards.checklist,
@@ -1328,7 +1356,7 @@ class Orchestrator:
                 tr.failure = None
                 return "review"
             open_items = ([i.text for i in review.items] if store is None else
-                          [t.text for t in store.open_threads(task.id, tr.attempts)])
+                          [t.text for t in store.open_threads(task.id, tr.thread_attempt)])
             test_mods = [i.text for i in review.items if i.test_mod]
             if test_mods:  # an unapproved test change is never merged (A2-I6)
                 tr.review_items = self._review_items(store, tr, review)
@@ -1363,31 +1391,34 @@ class Orchestrator:
     # (factory.review_threads; off, none of these run and the review flow is the old one)
 
     def _developer_replies(self, ctx: RunContext, tr: _TaskRun, store: ThreadStore, diff: str,
-                           gate: GateResult) -> list[Thread]:
-        """The developer answers the attempt's open threads; returns them, replies included,
-        for the reviewer to decide."""
+                           gate: GateResult) -> list[ThreadReply]:
+        """The developer answers the branch's open threads; returns the replies stored, each
+        with its thread. Not in the wind-down or later: a reply can no longer change the outcome
+        (a requested change merges anyway), and the time is the merge's."""
         round_no = tr.rounds + 1
-        threads = store.open_threads(tr.task.id, tr.attempts)
-        if not threads:
-            return threads
-        for r in run_developer_reply(ctx, tr.task, threads, diff, gate, tr.model, round_no):
-            store.add_reply(r.thread_id, "developer", round_no, r.reply, r.status)
-        return store.open_threads(tr.task.id, tr.attempts)
+        threads = store.open_threads(tr.task.id, tr.thread_attempt)
+        if not threads or self._phase(ctx) != "normal":
+            return []
+        by_id = {t.id: t for t in threads}
+        return [ThreadReply(thread=by_id[r.thread_id],
+                            reply=store.add_reply(r.thread_id, "developer", round_no, r.reply,
+                                                  r.status))
+                for r in run_developer_reply(ctx, tr.task, threads, diff, gate, tr.model,
+                                             round_no)]
 
     def _decide_threads(self, store: ThreadStore, tr: _TaskRun, round_no: int,
                         review: Review) -> Review:
         """Apply the reviewer's decisions, open threads for the new items (the code-enforced
         test-modification items among them), and set the verdict from the open musts."""
-        store.apply_decisions(tr.task.id, tr.attempts, round_no, review.thread_decisions)
-        store.add_items(tr.task.id, tr.attempts, round_no, review.items)
-        return review.model_copy(update={
-            "verdict": verdict(store.open_threads(tr.task.id, tr.attempts))})
+        tr.review_sync = store.record_review(tr.task.id, tr.thread_attempt, round_no,
+                                             review.thread_decisions, review.items)
+        return review.model_copy(update={"verdict": tr.review_sync.verdict})
 
     def _review_items(self, store: ThreadStore | None, tr: _TaskRun, review: Review) -> list[str]:
         """What the next brief asks the developer to address (kept in task_<id>_state.json)."""
         if store is None:
             return [i.text for i in review.items]
-        return [brief_line(t) for t in store.open_threads(tr.task.id, tr.attempts)]
+        return [brief_line(t) for t in store.open_threads(tr.task.id, tr.thread_attempt)]
 
     def _refresh_repo_map(self, ctx: RunContext, st: _RunState) -> None:
         """Later briefs and replans see the merged (review mode: stacked) code (a greenfield run

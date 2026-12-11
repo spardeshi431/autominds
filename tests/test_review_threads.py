@@ -1,9 +1,12 @@
 """Review threads: review comments become threads the developer answers and the reviewer decides."""
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from autominds.app import create_app
 from autominds.artifacts import (
@@ -20,15 +23,33 @@ from autominds.artifacts import (
 from autominds.config import load_config
 from autominds.db import now_iso
 from autominds.hands.brief import TaskBrief
-from autominds.llm import LLM
-from autominds.review_threads import MAX_NEW_ITEMS, ThreadStore, brief_line, verdict
+from autominds.llm import LLM, LLMOutputError
+from autominds.review_threads import (
+    MAX_NEW_ITEMS,
+    ReviewSync,
+    ThreadReply,
+    ThreadStore,
+    brief_line,
+    verdict,
+)
 from autominds.stations.developer_reply import run_developer_reply
 from autominds.stations.gate import GateResult
 from autominds.stations.reviewer import DIFF_LIMIT, run_reviewer
 from autominds.stations.standards import SkillDoc
 from autominds.workspace.testdiff import TestChanges
-from tests.conftest import REPO_ROOT
-from tests.orch_helpers import APPROVE, GOOD_ADD, MUL, _events, _plan, _task, _tasks  # noqa: F401
+from tests.conftest import FIXTURES, REPO_ROOT
+from tests.orch_helpers import (
+    APPROVE,
+    BROKEN_ADD,
+    GOOD_ADD,
+    KOLKATA,
+    MUL,
+    TIMEOUT,
+    _events,
+    _plan,
+    _task,
+    _tasks,
+)
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "review_off"
 TWO_MUSTS = Review(verdict="changes_requested", summary="no", items=[
@@ -37,6 +58,12 @@ TWO_MUSTS = Review(verdict="changes_requested", summary="no", items=[
 TWO_MUSTS_LINED = Review(verdict="changes_requested", summary="no", items=[
     ReviewItem(severity="must", file="calc/mul.py", line=1, text="rename mul to multiply"),
     ReviewItem(severity="must", text="add a docstring")])
+RESOLVE_BOTH = Review(verdict="approve", summary="ok", thread_decisions=[
+    ThreadDecision(thread_id=1, resolved=True), ThreadDecision(thread_id=2, resolved=True)])
+FIXED_BOTH = DeveloperReplies(replies=[
+    DeveloperReply(thread_id=1, status="fixed", reply="renamed to multiply"),
+    DeveloperReply(thread_id=2, status="fixed", reply="docstring added")])
+BOTH_LINES = ["[#1] (must) calc/mul.py:1 — rename mul to multiply", "[#2] (must) — add a docstring"]
 
 
 def _golden(name: str) -> str:
@@ -241,11 +268,33 @@ def test_conversation_round_trip(orch_env):
         DeveloperReply(thread_id=2, status="fixed", reply="docstring added")])]
     resolve_both = Review(verdict="approve", summary="ok", thread_decisions=[
         ThreadDecision(thread_id=1, resolved=True), ThreadDecision(thread_id=2, resolved=True)])
+    seen = {"dev": [], "sync": []}
+    real_dev, real_decide = env.orch._developer_replies, env.orch._decide_threads
+
+    def dev(*args):
+        seen["dev"].append(real_dev(*args))
+        return seen["dev"][-1]
+
+    def decide(store, tr, round_no, review):
+        out = real_decide(store, tr, round_no, review)
+        seen["sync"].append(tr.review_sync)
+        return out
+
+    env.orch._developer_replies, env.orch._decide_threads = dev, decide
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL},
                           reviews=[TWO_MUSTS_LINED, resolve_both])
     assert status == "done"
     t = _tasks(env, rid)[1]
     assert t["status"] == "merged" and t["review_rounds"] == 1 and t["attempts"] == 0
+    # what Task 4 mirrors: the replies stored (with their threads), then each review's changes
+    first, second = seen["dev"]
+    assert first == [] and all(isinstance(x, ThreadReply) for x in second)
+    assert [(x.thread.id, x.reply.author, x.reply.status, x.reply.text) for x in second] == [
+        (1, "developer", "fixed", "renamed to multiply"), (2, "developer", "fixed", "docstring added")]
+    assert all(isinstance(x, ReviewSync) for x in seen["sync"])
+    assert [([c.id for c in x.changed], [n.id for n in x.new], x.verdict) for x in seen["sync"]] == [
+        ([], [1, 2], "changes_requested"), ([1, 2], [], "approve")]
+    assert [c.status for c in seen["sync"][1].changed] == ["resolved", "resolved"]
     assert [e["payload"]["verdict"] for e in _events(env, rid, "review.verdict")] == [
         "changes_requested", "approve"]
     threads = ThreadStore(env.db, rid).threads(1)
@@ -410,3 +459,226 @@ def test_review_threads_api(tmp_path):
         assert [t["id"] for t in only2] == [t2.id]
         assert c.get("/api/runs/r-1/review-threads", params={"task": 9}).json() == []
         assert c.get("/api/runs/nope/review-threads").status_code == 404
+
+
+# ------------------------------------------------------------------ fix round 1
+
+def test_developer_replies_keep_good_entries():
+    out = DeveloperReplies.model_validate({"replies": [
+        {"thread_id": 1, "status": "done", "reply": "a"},
+        {"thread_id": 2, "status": "maybe", "reply": "b"},  # unknown status: dropped
+        {"thread_id": 3, "status": "fixed"},  # no reply: dropped
+        {"thread_id": "x", "status": "fixed", "reply": "c"},  # no id: dropped
+        {"thread_id": 4, "status": "not yet", "reply": "d"},
+        {"thread_id": 5, "status": "pending", "reply": "e"},
+        {"thread_id": 6, "status": "won't_fix", "reply": "f"},
+        {"thread_id": 7, "status": "wont fix", "reply": "g"},
+        {"thread_id": 8, "status": "Resolved", "reply": "h"},
+        {"thread_id": 9, "status": "not_yet", "reply": "i"},
+        {"thread_id": 10, "status": "won't fix", "reply": "j"}]})
+    assert [(r.thread_id, r.status) for r in out.replies] == [
+        (1, "fixed"), (4, "not_addressed"), (5, "not_addressed"), (6, "wont_fix"),
+        (7, "wont_fix"), (8, "fixed"), (9, "not_addressed"), (10, "wont_fix")]
+    with pytest.raises(ValidationError):  # not a list at all: the model is asked again
+        DeveloperReplies.model_validate({"replies": "all fixed"})
+
+
+def test_dedupe_key_includes_line(db):
+    store = ThreadStore(db, "r1")
+    made = store.add_items(1, 0, 1, [
+        ReviewItem(severity="must", file="a.py", line=3, text="same"),
+        ReviewItem(severity="must", file="a.py", line=9, text="same")])
+    assert [t.line for t in made] == [3, 9]
+    again = store.add_items(1, 0, 2, [ReviewItem(severity="must", file="a.py", line=3, text="same"),
+                                      ReviewItem(severity="must", file="a.py", line=4, text="same")])
+    assert [t.line for t in again] == [4]
+
+
+def test_absurd_line_is_dropped(db):
+    assert ReviewItem(severity="must", line=2**63, text="x").line is None
+    assert ReviewItem(severity="must", line=1_000_001, text="x").line is None
+    assert ReviewItem(severity="must", line=1_000_000, text="x").line == 1_000_000
+    raw = ReviewItem.model_construct(severity="must", file="a.py", line=2**63, text="x",
+                                     test_mod=False)  # bypasses validation: the store still guards
+    (t,) = ThreadStore(db, "r1").add_items(1, 0, 1, [raw])
+    assert t.line is None and ThreadStore(db, "r1").threads(1)[0].line is None
+
+
+def test_record_review_reports_what_changed(db):
+    store = ThreadStore(db, "r1")
+    a, b, c = store.add_items(1, 0, 1, [ReviewItem(severity="must", text="a"),
+                                        ReviewItem(severity="must", text="b"),
+                                        ReviewItem(severity="should", text="c")])
+    store.add_reply(b.id, "developer", 2, "out of scope", "wont_fix")
+    sync = store.record_review(1, 0, 2, [
+        ThreadDecision(thread_id=a.id, resolved=True),
+        ThreadDecision(thread_id=b.id, resolved=True),
+        ThreadDecision(thread_id=c.id, resolved=False, note="still there")],
+        [ReviewItem(severity="must", text="new one")])
+    assert [(t.id, t.status) for t in sync.changed] == [(a.id, "resolved"), (b.id, "wont_fix"),
+                                                        (c.id, "open")]
+    assert [(r.thread.id, r.reply.author, r.reply.round, r.reply.text)
+            for r in sync.reviewer_replies] == [(c.id, "reviewer", 2, "still there")]
+    assert [t.text for t in sync.new] == ["new one"] and sync.verdict == "changes_requested"
+
+
+def test_gate_failure_keeps_the_threads(orch_env):
+    """A failed attempt on the same branch keeps its conversation: the brief and the reviewer
+    still get the open threads."""
+    env = orch_env
+    _threads_on(env)
+    env.llm.script["developer"] = [FIXED_BOTH]
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): BROKEN_ADD, (1, 2): GOOD_ADD},
+                          reviews=[TWO_MUSTS_LINED, RESOLVE_BOTH])
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 1 and t["review_rounds"] == 1
+    briefs = [c["brief"] for c in env.hands.calls]
+    assert [b.review_items for b in briefs] == [[], BOTH_LINES, BOTH_LINES]
+    assert "new test failures" in briefs[2].failure  # the gate failure and the threads together
+    second = _reviewer_prompts(env)[1]
+    assert "#1 (must) calc/mul.py:1: rename mul to multiply" in second
+    assert "#2 (must): add a docstring" in second
+    assert "developer, round 2 (fixed): renamed to multiply" in second
+    assert [(x.attempt, x.status) for x in ThreadStore(env.db, rid).threads(1)] == [
+        (0, "resolved"), (0, "resolved")]
+    state = json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "task_1_state.json")
+                       .read_text())
+    assert state["thread_attempt"] == 0 and state["review_items"] == BOTH_LINES
+
+
+def test_threads_no_developer_reply_in_the_wind_down(orch_env):
+    env = orch_env
+    _threads_on(env)
+    env.t = {"now": datetime(2026, 12, 12, 14, 0, tzinfo=KOLKATA)}
+    env.orch.now = lambda: env.t["now"]
+    real = env.hands.run
+
+    def run(*args, **kw):  # the wind-down begins while round 2's hands run
+        out = real(*args, **kw)
+        if len(env.hands.calls) == 2:
+            env.t["now"] = datetime(2026, 12, 12, 15, 5, tzinfo=KOLKATA)
+        return out
+
+    env.hands.run = run
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL},
+                          reviews=[TWO_MUSTS_LINED, RESOLVE_BOTH])
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    assert not [c for c in env.llm.calls if c["agent"] == "developer"]
+    assert "#2 (must): add a docstring" in _reviewer_prompts(env)[1]  # still decided
+    threads = ThreadStore(env.db, rid).threads(1)
+    assert [(x.status, x.replies) for x in threads] == [("resolved", []), ("resolved", [])]
+
+
+def test_threads_unapproved_test_modification_never_merges(orch_env):
+    env = orch_env
+    _threads_on(env)
+    env.cfg.factory.limits.max_review_rounds = 0
+    env.cfg.factory.limits.max_fix_attempts = 1
+    touched = (FIXTURES / "pyrepo" / "tests" / "test_calc.py").read_text() + "# loosened\n"
+    edit = {**MUL, "tests/test_calc.py": touched}
+    env.llm.script["developer"] = [DeveloperReplies(replies=[
+        DeveloperReply(thread_id=1, status="fixed", reply="reverted it")])]  # it did not
+    resolve_1 = Review(verdict="approve", summary="",
+                       thread_decisions=[ThreadDecision(thread_id=1, resolved=True)])
+    rid, status = env.run(_plan(_task(1)), {(1, n): edit for n in range(3)},
+                          reviews=[APPROVE, resolve_1, APPROVE])
+    assert status == "done"
+    task = _tasks(env, rid)[1]
+    assert task["status"] == "blocked" and task["merged_sha"] is None
+    assert task["blocked_reason"].startswith("unapproved test modifications")
+    assert not env.db.query("SELECT 1 FROM commits WHERE run_id=? AND message LIKE 'merge: task-1%'",
+                            (rid,))
+    assert not [e for e in _events(env, rid, "decision")
+                if e["summary"] == "merged with open review items"]
+    text = "test file tests/test_calc.py was modified without an approved AC citation"
+    threads = ThreadStore(env.db, rid).threads(1)
+    # the reviewer's "resolved" cannot clear it: the code opens it again; the retry's fresh
+    # branch starts its own conversation
+    assert [(x.attempt, x.status, x.text) for x in threads] == [
+        (0, "resolved", text), (0, "open", text), (2, "open", text)]
+    assert [len(c["brief"].review_items) for c in env.hands.calls] == [0, 1, 0]
+
+
+def test_threads_round_limit_merges_with_open_threads(orch_env):
+    env = orch_env
+    _threads_on(env)
+    later = DeveloperReplies(replies=[
+        DeveloperReply(thread_id=1, status="not_addressed", reply="next round")])
+    env.llm.script["developer"] = [later, later]
+    keep_1 = Review(verdict="approve", summary="", thread_decisions=[
+        ThreadDecision(thread_id=1, resolved=False, note="still called mul"),
+        ThreadDecision(thread_id=2, resolved=True)])
+    rid, status = env.run(_plan(_task(1)), {(1, n): MUL for n in range(3)},
+                          reviews=[TWO_MUSTS_LINED, keep_1, APPROVE])
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["review_rounds"] == 2
+    assert [e["payload"]["verdict"] for e in _events(env, rid, "review.verdict")] == [
+        "changes_requested"] * 3  # the last LLM verdict was approve: #1 is still open
+    open_items = [d for d in _events(env, rid, "decision")
+                  if d["summary"] == "merged with open review items"]
+    assert len(open_items) == 1 and open_items[0]["payload"]["items"] == ["rename mul to multiply"]
+    assert [x.status for x in ThreadStore(env.db, rid).threads(1)] == ["open", "resolved"]
+
+
+def test_threads_developer_reply_failure_does_not_fail_the_task(orch_env):
+    env = orch_env
+    _threads_on(env)
+    env.llm.script["developer"] = [LLMOutputError(
+        "developer: no valid DeveloperReplies after retries", errors=["replies: bad shape"])]
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL},
+                          reviews=[TWO_MUSTS_LINED, RESOLVE_BOTH])
+    assert status == "done"
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 0
+    errors = [e for e in _events(env, rid, "error") if e["actor"] == "developer"]
+    assert [e["summary"] for e in errors] == ["developer replies unavailable: replies: bad shape"]
+    assert [(x.status, x.replies) for x in ThreadStore(env.db, rid).threads(1)] == [
+        ("resolved", []), ("resolved", [])]
+
+
+# the simulated crash kills the run thread, which pytest reports as an unhandled thread exception
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_threads_resume_after_crash_keeps_threads(orch_env):
+    env = orch_env
+    _threads_on(env)
+    env.hands.crash_on.add((1, 2))  # after a gate failure on the same branch: thread_attempt 0
+    env.llm.script["developer"] = [FIXED_BOTH]
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): BROKEN_ADD, (1, 2): MUL},
+                          reviews=[TWO_MUSTS_LINED, RESOLVE_BOTH])
+    assert status == "failed"
+    state_file = env.cfg.factory.runs_dir / rid / "artifacts" / "task_1_state.json"
+    assert json.loads(state_file.read_text())["thread_attempt"] == 0
+    assert _tasks(env, rid)[1]["attempts"] == 1
+    env.hands.crash_on.clear()
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    assert [c["attempt"] for c in env.hands.calls] == [0, 1, 2, 2]
+    assert env.hands.calls[-1]["brief"].review_items == BOTH_LINES  # the resumed round keeps them
+    assert "#2 (must): add a docstring" in _reviewer_prompts(env)[1]
+    assert [(x.attempt, x.status) for x in ThreadStore(env.db, rid).threads(1)] == [
+        (0, "resolved"), (0, "resolved")]
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_resume_without_persisted_thread_attempt_uses_newest_threads(orch_env):
+    """A state file written before threads were on: the newest threads' attempt is used."""
+    env = orch_env
+    _threads_on(env)
+    env.hands.crash_on.add((1, 2))
+    env.llm.script["developer"] = [FIXED_BOTH]
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): BROKEN_ADD, (1, 2): MUL},
+                          reviews=[TWO_MUSTS_LINED, RESOLVE_BOTH])
+    assert status == "failed"
+    state_file = env.cfg.factory.runs_dir / rid / "artifacts" / "task_1_state.json"
+    state = json.loads(state_file.read_text())
+    state.pop("thread_attempt")
+    state_file.write_text(json.dumps(state))
+    env.hands.crash_on.clear()
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    assert env.hands.calls[-1]["brief"].review_items == BOTH_LINES
+    assert _tasks(env, rid)[1]["status"] == "merged"

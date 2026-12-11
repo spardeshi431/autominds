@@ -95,6 +95,10 @@ class Plan(BaseModel):
 
 
 REPLY_MAX_CHARS = 600
+MAX_LINE = 1_000_000  # a review line beyond this is a model's mistake (and would overflow SQLite)
+# how models spell the developer reply statuses (after lower-casing, dropping `'`, `-`/` ` -> `_`)
+STATUS_ALIASES = {"not_yet": "not_addressed", "pending": "not_addressed", "done": "fixed",
+                  "resolved": "fixed", "wontfix": "wont_fix"}
 
 
 def _thread_id(v):
@@ -113,12 +117,13 @@ class ReviewItem(BaseModel):
     @field_validator("line", mode="before")
     @classmethod
     def _usable_line(cls, v):
-        """A line the model got wrong ("10-12", 0) is dropped, never a failed review."""
+        """A line the model got wrong ("10-12", 0, 2**63) is dropped, never a failed review."""
         if isinstance(v, str) and v.strip().isdigit():
             v = int(v.strip())
         if isinstance(v, float) and v.is_integer():
             v = int(v)
-        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else None
+        usable = isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_LINE
+        return v if usable else None
 
 
 class ThreadDecision(BaseModel):
@@ -181,9 +186,10 @@ class DeveloperReply(BaseModel):
     @field_validator("status", mode="before")
     @classmethod
     def _status(cls, v):
-        """Spellings like `won't fix`, `Wont-Fix` or `not addressed` are the statuses they mean."""
+        """Spellings like `won't fix`, `not yet` or `done` are the statuses they mean."""
         if isinstance(v, str):
             v = v.strip().lower().replace("'", "").replace("-", "_").replace(" ", "_")
+            v = STATUS_ALIASES.get(v, v)
         return v
 
     @field_validator("reply", mode="before")
@@ -194,3 +200,18 @@ class DeveloperReply(BaseModel):
 
 class DeveloperReplies(BaseModel):
     replies: list[DeveloperReply] = Field(default_factory=list)
+
+    @field_validator("replies", mode="before")
+    @classmethod
+    def _drop_bad_replies(cls, v):
+        """A malformed reply is dropped (its thread goes unanswered); the good ones are kept.
+        A `replies` that is not a list stays an error, so the model is asked again."""
+        if not isinstance(v, list):
+            return v
+        out = []
+        for r in v:
+            try:
+                out.append(DeveloperReply.model_validate(r))
+            except ValidationError:
+                continue
+        return out

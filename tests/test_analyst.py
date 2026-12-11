@@ -74,3 +74,13 @@ def test_update_spec_bumps_version_and_writes_v2(ctx_factory):
     assert ctx.llm.calls[0]["prompt_name"] == "analyst_change"
     prompt = ctx.llm.calls[0]["messages"][0]["content"]
     assert "add delete" in prompt
+
+
+@pytest.mark.parametrize("name, kw", [
+    ("analyst", dict(problem="p", context_md="c", schema="{}")),
+    ("analyst_change", dict(spec_json="{}", change_request="cr", schema="{}")),
+])
+def test_analyst_prompts_ask_for_testable_acs(name, kw):
+    from autominds.prompts import render
+    text = render(name, **kw)
+    assert "exact status code" in text and "No project-wide criteria" in text

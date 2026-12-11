@@ -308,3 +308,15 @@ def test_validate_plan_moves_missing_files_to_new_files(tmp_path):
     p.tasks[0].files = ["calc/ops.py", "./calc/new.py"]
     assert validate_plan(p, SPEC, tmp_path, Limits(), False) == []
     assert p.tasks[0].files == ["calc/ops.py"] and p.tasks[0].new_files == ["calc/new.py"]
+
+
+@pytest.mark.parametrize("name, kw", [
+    ("planner", dict(min_tasks=1, max_tasks=8, greenfield=False, schema="{}", spec_json="{}",
+                     context_md="c", repo_map="m")),
+    ("replan", dict(max_tasks=8, schema="{}", spec_json="{}", spec_diff="d", old_plan_json="{}",
+                    done_ids="[]", repo_map="m")),
+])
+def test_planner_prompts_ask_for_vertical_single_owner_tasks(name, kw):
+    from autominds.prompts import render
+    text = render(name, **kw)
+    assert "vertical slice" in text and "exactly one task" in text

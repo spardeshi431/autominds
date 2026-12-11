@@ -111,6 +111,7 @@ class FakeGH:
         self.polls = list(polls)
         self.poll_calls = 0
         self.starts = 0
+        self.codes = []
 
     def __call__(self, req):
         url = str(req.url)
@@ -121,6 +122,7 @@ class FakeGH:
                                              "expires_in": 900, "interval": 5})
         if url.endswith("/login/oauth/access_token"):
             self.poll_calls += 1
+            self.codes.append(dict(p.split("=") for p in req.content.decode().split("&"))["device_code"])
             return httpx.Response(200, json=self.polls.pop(0))
         if url.endswith("/user"):
             return httpx.Response(200, json={"login": "octo", "avatar_url": "http://a"})
@@ -177,7 +179,7 @@ def test_device_flow_single_and_interval(tmp_path, monkeypatch):
     assert f.poll()["status"] == "pending" and gh.poll_calls == 0
     clock.t += 5
     f.poll()
-    assert gh.poll_calls == 1
+    assert gh.poll_calls == 1 and gh.codes == ["dc2"]
     clock.t += 2
     assert f.poll()["status"] == "pending" and gh.poll_calls == 1
 
@@ -198,3 +200,66 @@ def test_git_auth_env_exact(tmp_path, monkeypatch):
     assert env_for("https://github.com/a/b")["GIT_CONFIG_COUNT"] == "1"
     delete_connection(tmp_path)
     assert env_for("https://github.com/a/b") == {}
+
+
+def test_device_flow_expired_and_empty_make_no_call(tmp_path):
+    f, gh, clock = flows(tmp_path, [])
+    assert f.poll() == {"status": "expired"}
+    f.start()
+    clock.t += 901
+    assert f.poll() == {"status": "expired"}
+    assert gh.poll_calls == 0
+
+
+def test_redirect_is_an_error():
+    c = client(lambda req: httpx.Response(301, json={"message": "Moved Permanently"}))
+    with pytest.raises(GitHubError, match="moved") as e:
+        c.repo("o/old")
+    assert e.value.status == 301
+
+
+def test_rate_limit_variants(monkeypatch):
+    import time as _t
+    monkeypatch.setattr(_t, "time", lambda: 1000.0)
+    r = lambda status, h, body=None: client(lambda req: httpx.Response(status, headers=h, json=body or {"message": "x"}))
+    with pytest.raises(GitHubRateLimited) as e:
+        r(403, {"Retry-After": "9"}).user()
+    assert e.value.retry_after == 9.0
+    with pytest.raises(GitHubRateLimited) as e:
+        r(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1030"}).user()
+    assert e.value.retry_after == 30.0
+    with pytest.raises(GitHubRateLimited) as e:
+        r(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "900"}).user()
+    assert e.value.retry_after == 0.0
+    with pytest.raises(GitHubRateLimited):
+        r(200, {}, {"errors": [{"type": "RATE_LIMITED", "message": "slow"}]}).graphql("q", {})
+    with pytest.raises(GitHubNotFound):
+        r(200, {}, {"errors": [{"type": "NOT_FOUND", "message": "gone"}]}).graphql("q", {})
+
+
+def test_token_without_metadata_is_connected(tmp_path, monkeypatch):
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+    save_connection(tmp_path, TOKEN, {"login": "octo"}, "oauth", "repo")
+    (tmp_path / "github.json").unlink()
+    c = load_connection(tmp_path)
+    assert (c.login, c.avatar_url, c.source, c.scopes, c.connected_at) == ("unknown", None, "token", None, "")
+    (tmp_path / "github.json").write_text("not json")
+    assert load_connection(tmp_path).login == "unknown"
+    (tmp_path / "github.json").write_text("[1]")
+    assert load_connection(tmp_path).login == "unknown"
+    delete_connection(tmp_path)
+    assert load_connection(tmp_path) is None
+
+
+def test_paging_edges():
+    calls = []
+
+    def h(req):
+        calls.append(int(req.url.params["page"]))
+        n = 100 if calls[-1] == 1 else 40
+        return httpx.Response(200, json=[{"full_name": "o/r"}] * n)
+    assert len(client(h).list_repos()) == 140 and calls == [1, 2]
+    calls.clear()
+    assert len(client(h).list_repos(limit=50)) == 50 and calls == [1]
+    with pytest.raises(GitHubUnavailable):
+        client(lambda req: httpx.Response(200, json={"a": 1})).list_repos()

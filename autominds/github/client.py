@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import time
+
 import httpx
 
 API = "https://api.github.com"
@@ -42,6 +44,13 @@ def _retry_after(resp: httpx.Response) -> float | None:
         return None
 
 
+def _reset_after(resp: httpx.Response) -> float | None:
+    try:
+        return max(0.0, float(resp.headers["x-ratelimit-reset"]) - time.time())
+    except (KeyError, ValueError):
+        return None
+
+
 def _message(resp: httpx.Response) -> str:
     try:
         body = resp.json()
@@ -77,9 +86,16 @@ class GitHubClient:
             raise GitHubUnauthorized(msg or "GitHub rejected the token", code)
         if code == 404:
             raise GitHubNotFound(msg or "not found", code)
-        if code == 429 or (code == 403 and (resp.headers.get("x-ratelimit-remaining") == "0"
-                                            or "secondary rate limit" in msg.lower())):
-            raise GitHubRateLimited(msg or "GitHub rate limit reached", code, _retry_after(resp))
+        primary = code == 403 and resp.headers.get("x-ratelimit-remaining") == "0"
+        if (code == 429 or primary or (code == 403 and ("retry-after" in resp.headers
+                                       or "secondary rate limit" in msg.lower()))):
+            wait = _retry_after(resp)
+            if wait is None and primary:
+                wait = _reset_after(resp)
+            raise GitHubRateLimited(msg or "GitHub rate limit reached", code, wait)
+        if 300 <= code < 400:
+            raise GitHubError("GitHub moved this resource (renamed or transferred repo); "
+                              "look it up again by its new name", code)
         if code >= 500:
             raise GitHubUnavailable(f"GitHub error {code}", code)
         if code >= 400:
@@ -98,6 +114,11 @@ class GitHubClient:
         if data.get("errors"):
             first = data["errors"][0] if isinstance(data["errors"], list) else data["errors"]
             text = first.get("message") if isinstance(first, dict) else str(first)
+            kind = first.get("type") if isinstance(first, dict) else None
+            if kind == "RATE_LIMITED":
+                raise GitHubRateLimited(text or "GitHub rate limit reached")
+            if kind == "NOT_FOUND":
+                raise GitHubNotFound(text or "not found")
             raise GitHubError(text or "GitHub GraphQL error")
         return data.get("data") or {}
 
@@ -111,6 +132,8 @@ class GitHubClient:
                 break
             items = self.request("GET", path, params={"per_page": 100, "page": page, "sort": "updated"}
                                  if path == "/user/repos" else {"per_page": 100, "page": page})
+            if not isinstance(items, list):
+                raise GitHubUnavailable("GitHub returned an unreadable response")
             out.extend(items)
             if len(items) < 100:
                 break

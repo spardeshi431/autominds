@@ -38,6 +38,7 @@ def load_token(data_dir: Path) -> str | None:
 
 
 def load_connection(data_dir: Path) -> Connection | None:
+    """The token alone decides "connected"; missing or unreadable metadata gets placeholders."""
     if not load_token(data_dir):
         return None
     try:
@@ -45,8 +46,9 @@ def load_connection(data_dir: Path) -> Connection | None:
         return Connection(login=meta["login"], avatar_url=meta.get("avatar_url"),
                           source=meta["source"], scopes=meta.get("scopes"),
                           connected_at=meta["connected_at"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return Connection(login="unknown", avatar_url=None, source="token", scopes=None,
+                          connected_at="")
 
 
 def save_connection(data_dir: Path, token: str, user: dict, source: str,

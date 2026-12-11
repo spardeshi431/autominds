@@ -185,6 +185,26 @@ def _count_pushes(monkeypatch, fail_first=0):
     return calls
 
 
+def test_checkpoint_records_the_real_sha_when_an_abort_lands_during_its_push(orch_env,
+                                                                          monkeypatch):
+    import re
+    env = orch_env
+    _set_time(env, 13, 35)
+    real, calls = Git.push, []
+
+    def push(self, branch):  # the checkpoint push is the first push call
+        if not calls:
+            env.orch.abort(self.run_id)
+        calls.append(branch)
+        return real(self, branch)
+
+    monkeypatch.setattr(Git, "push", push)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "aborted"
+    cps = _events(env, rid, "checkpoint")
+    assert len(cps) == 1 and re.fullmatch(r"[0-9a-f]{40}", cps[0]["payload"]["sha"])
+
+
 def test_clock_cfg_validates_times_and_date():
     for bad in ("1530", "25:00", "15:61", "3:30pm", ""):
         with pytest.raises(ValueError):

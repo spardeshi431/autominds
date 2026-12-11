@@ -50,7 +50,8 @@ class QAMapping(BaseModel):
 
 def list_tests(ctx: RunContext) -> list[str]:
     """`path::name` for every test found in the tracked test files of the checkout."""
-    res = ctx.shell.run(ctx.run_id, AGENT, "git ls-files", ctx.workdir)
+    res = ctx.shell.run(ctx.run_id, AGENT, "git ls-files", ctx.workdir,
+                        cancellable=False)  # read-only: an abort never turns it into data
     found: list[str] = []
     for path in sorted(p for p in res.output.splitlines() if p and is_test_file(p)):
         file = ctx.workdir / path

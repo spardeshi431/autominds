@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Protocol
 
 from autominds.db import now_iso
 from autominds.events import EventBus, EventType
-from autominds.workspace.shell import ABORTED_EXIT, clean_path, wait_or_cancel
+from autominds.workspace.shell import (ABORTED_EXIT, PROC_TAG, clean_path, kill_command,
+                                       new_proc_tag, wait_or_cancel)
 
 if TYPE_CHECKING:
     from autominds.hands.brief import TaskBrief
@@ -97,9 +98,11 @@ def run_streaming(bus: EventBus, run_id: str, task_id: int, argv: list[str], sho
     once `cancel` is set: the run was aborted, the agent is killed at once.
     """
     start = time.monotonic()
+    tag = new_proc_tag()  # the agent's tool commands run in sessions of their own: found by it
     proc = subprocess.Popen(
-        argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, start_new_session=True, text=True, errors="replace",
+        argv, cwd=cwd, env=env | {PROC_TAG: tag}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, text=True,
+        errors="replace",
     )
     tail: list[str] = []
     failures: list[Exception] = []
@@ -115,15 +118,18 @@ def run_streaming(bus: EventBus, run_id: str, task_id: int, argv: list[str], sho
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
-    timed_out = False
+    timed_out, aborted = False, False
     code = 124
     try:
         exited = wait_or_cancel(proc, timeout_s, cancel)
-        code = ABORTED_EXIT if exited is None else exited
+        aborted = exited is None
+        code = ABORTED_EXIT if aborted else exited
     except subprocess.TimeoutExpired:
         timed_out = True
     finally:
-        _kill_group(proc)
+        # every exit: the agent's group; an abort or a timeout also every tool command the
+        # agent started (in sessions of their own, reparented or not), by the tag
+        kill_command(proc, tag if aborted or timed_out else None)
         proc.wait()
         reader.join(DRAIN_TIMEOUT_S)
     reader_stuck = reader.is_alive()

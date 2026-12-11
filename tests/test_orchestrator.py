@@ -400,6 +400,25 @@ def test_a_pending_pause_upgrades_to_abort_never_back(orch_env):
     assert _decisions(env, rid).count(ABORT_REQUESTED) == 1
 
 
+@pytest.mark.parametrize("action,stopped", [("abort", "aborted"), ("pause", "paused")])
+def test_a_pending_stop_skips_the_retry_wait(orch_env, monkeypatch, action, stopped):
+    """The stop lands before the run ever idled, then a step fails: the 60 s automatic-retry
+    wait must not run."""
+    env = orch_env
+    env.orch.auto_retry_wait_s = 60
+
+    def standards(ctx, docs):
+        getattr(env.orch, action)(ctx.run_id)
+        raise RuntimeError("standards failed")
+
+    monkeypatch.setattr(orch_mod, "run_standards", standards)
+    rid = env.create(_plan(_task(1)))
+    env.orch.start(rid)
+    t0 = time.monotonic()
+    assert env.orch.wait(rid, timeout_s=10) == stopped
+    assert time.monotonic() - t0 < 10
+
+
 def test_abort_kills_a_running_gate_command(orch_env, monkeypatch):
     env = orch_env
     fired = []
@@ -677,6 +696,28 @@ def test_orchestrator_adds_coverage_task_once(orch_env):
     assert (env.cfg.factory.runs_dir / rid / "artifacts" / "REPORT.md").exists()
     assert json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "plan.json").read_text())["version"] == 2
     assert len(env.hands.calls) == 2  # no second coverage task although AC-2 stayed uncovered
+
+
+def test_coverage_task_still_lists_the_tests_while_the_run_aborts(orch_env, monkeypatch):
+    """`git ls-files` is the factory's own read-only query: an abort never turns it into data."""
+    env = orch_env
+    plan, spec = _coverage_env(env, [[("AC-1", ["tests/test_ops.py::test_add"])]])
+    ops_test = {"tests/test_ops.py": "from calc.ops import add\n\n\ndef test_add():\n"
+                                     "    assert add(1, 2) == 3\n"}
+    real = Orchestrator._reconcile_coverage
+
+    def reconcile(self, ctx, st):  # the abort lands after final QA's own check
+        self.abort(ctx.run_id)
+        return real(self, ctx, st)
+
+    monkeypatch.setattr(Orchestrator, "_reconcile_coverage", reconcile)
+    rid, status = env.run(plan, {(1, 0): ops_test}, spec=spec, reviews=[APPROVE])
+    assert status == "aborted"
+    listed = env.db.query("SELECT exit_code FROM tool_commands WHERE run_id=? AND "
+                          "agent='orchestrator' AND cmd='git ls-files'", (rid,))
+    assert [r["exit_code"] for r in listed] == [0]
+    coverage = PlanTask.model_validate_json(_tasks(env, rid)[2]["spec_json"])
+    assert "tests/test_ops.py" in coverage.files
 
 
 def test_abort_in_final_qa_adds_no_coverage_task(orch_env, monkeypatch):

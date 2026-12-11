@@ -298,9 +298,14 @@ class Orchestrator:
             event.set()
 
     def _idle(self, ctx: RunContext, seconds: float) -> None:
-        """Sleep between polls; a pause or abort ends the sleep at once."""
+        """Sleep between polls; a pause or abort ends the sleep at once, or skips it when it
+        is already pending (it may have come before this run's wake event existed)."""
         event = self._wake.setdefault(ctx.run_id, threading.Event())
-        event.wait(seconds)
+        # read once the event exists: a request after this sets it, one before shows here
+        with self._lock:
+            pending = ctx.run_id in self._flags
+        if not pending:
+            event.wait(seconds)
         event.clear()
 
     def wait(self, run_id: str, timeout_s: float | None = None) -> str:
@@ -738,7 +743,8 @@ class Orchestrator:
         ctx.write_artifact("plan.md", st.plan.to_markdown())
 
     def _add_coverage_task(self, ctx: RunContext, st: _RunState, ids: list[str]) -> PlanTask:
-        tracked = ctx.shell.run(ctx.run_id, "orchestrator", "git ls-files", ctx.workdir).output
+        tracked = ctx.shell.run(ctx.run_id, "orchestrator", "git ls-files", ctx.workdir,
+                                cancellable=False).output  # read-only: never killed by an abort
         files = [f for f in tracked.splitlines() if f and is_test_file(f)][:COVERAGE_FILES]
         top = max([t.id for t in st.plan.tasks] + list(self._task_rows(ctx)))
         joined = ", ".join(ids)
@@ -1051,7 +1057,8 @@ class Orchestrator:
                           target=target)
             return
         self._checkpoint_failed.pop(ctx.run_id, None)
-        sha = ctx.shell.run(ctx.run_id, ACTOR, f"git rev-parse {target}", ctx.workdir).output.strip()
+        sha = ctx.shell.run(ctx.run_id, ACTOR, f"git rev-parse {target}", ctx.workdir,
+                            cancellable=False).output.strip()  # read-only: an abort never kills it
         self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, f"checkpoint: {target} pushed",
                       pushed=True, sha=sha)
 

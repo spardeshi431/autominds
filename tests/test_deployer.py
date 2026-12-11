@@ -165,6 +165,29 @@ def test_stop_deploy_kills_matching_process_after_handle_loss(ctx_factory, monke
             proc.wait()
 
 
+def test_docker_clean_up_runs_even_while_the_run_aborts(ctx_factory, monkeypatch, tmp_path):
+    """An abort must not leave containers behind: `down` and `rm -f` are not cancellable."""
+    import os
+    import threading
+    bin_dir, log = tmp_path / "bin", tmp_path / "docker.log"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(f'#!/bin/sh\nsleep 0.2\necho "$@" >> {log}\n')
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    ctx = ctx_factory()
+    ctx.workdir.mkdir(parents=True)
+    ctx.shell.cancel = threading.Event()
+    ctx.shell.cancel.set()
+    deployer._docker_down(ctx, "compose")
+    deployer._docker_down(ctx, "dockerfile")
+    ctx.write_artifact("deploy.json", json.dumps({"method": "compose"}))
+    stop_deploy(ctx)
+    ctx.write_artifact("deploy.json", json.dumps({"method": "dockerfile"}))
+    stop_deploy(ctx)
+    project = deployer._project(ctx)
+    assert log.read_text().splitlines() == [f"compose -p {project} down", f"rm -f {project}"] * 2
+
+
 def test_docker_failure_cleans_up_and_falls_through_to_run_cmd(ctx_factory, monkeypatch):
     _fast(monkeypatch)
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker")

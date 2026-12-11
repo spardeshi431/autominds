@@ -813,7 +813,8 @@ def test_resume_after_pushed_pr_closes_the_stale_pr(gh_env):
     assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
     task = _tasks(env, rid)[1]
     assert task["status"] == "merged"
-    assert (task["pr_number"], task["pr_url"]) == (None, None)
+    # forgotten: a later stacked PR (review mode) bases on the target, not the stale branch
+    assert (task["pr_number"], task["pr_url"], task["remote_branch"]) == (None, None, None)
     pushes = [c for c in _cmds(env, rid) if c.endswith(f":refs/heads/{head}")]
     assert len(pushes) == 2  # the first round's, then the rejected one: never forced
     assert all("--force" not in c and "+" not in c.split(" push ")[1] for c in pushes)

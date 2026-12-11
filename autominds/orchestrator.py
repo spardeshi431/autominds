@@ -1543,13 +1543,14 @@ class Orchestrator:
                           branch=remote, reason=reason, output=tail)
             return None
         # a restart recreated this branch, so it cannot reach its PR without a force-push: the
-        # PR goes (best-effort), the task forgets it, and the review goes on locally
+        # PR goes (best-effort), the task forgets it and its branch, and the review goes on locally
         try:
             sync.close_stale(task.id, stale["pr_number"])
         except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
             self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"GitHub mirror failed: {exc}",
                           task_id=task.id)
-        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, pr_number=None, pr_url=None)
+        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, pr_number=None, pr_url=None,
+                      remote_branch=None)  # a later stacked PR bases on the target, not this
         self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, GH_RESTARTED, task_id=task.id,
                       pr_number=stale["pr_number"], branch=remote, output=tail)
         return None

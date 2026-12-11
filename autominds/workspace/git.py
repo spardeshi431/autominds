@@ -14,9 +14,11 @@ from autominds.workspace.shell import CmdResult, Shell
 GIT = 'git -c user.name="AutoMinds Factory" -c user.email=autominds@local'
 PUSH_TIMEOUT_S = 120
 # git config keys (as git prints them: section and key lowercased) that could redirect or capture
-# an authenticated push; set in the repo's own (local or worktree) config they cost the credentials
+# an authenticated push; set in the repo's own (local or worktree) config they cost the credentials.
+# Not core.hooksPath: husky sets it on every `npm install`, and the auth env forces it to
+# /dev/null for the push anyway, so no hook ever runs with the credential.
 UNSAFE_CONFIG = (r'^(http|url|credential|include|includeif)\.|^remote\..*\.(proxy|vcs|pushurl)$'
-                 r'|^extensions\.worktreeconfig$|^core\.(gitproxy|sshcommand|askpass|fsmonitor|hookspath)$')
+                 r'|^extensions\.worktreeconfig$|^core\.(gitproxy|sshcommand|askpass|fsmonitor)$')
 SAFE_SCOPES = ("global", "system")  # the user's own proxy and CA settings
 SHOW_SCOPE_GIT = (2, 26)  # `git config --show-scope`
 CONFIG_UNSAFE = "local git config overrides network settings; pushing without GitHub credentials"

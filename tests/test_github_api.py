@@ -477,7 +477,7 @@ def test_auth_push_clean_repo_of_the_run_is_authenticated(db, bus, tmp_path):
     assert not same_remote("https://github.com/me/calc.git", None)
 
 
-@pytest.mark.parametrize("plant", ["include", "worktree", "remote_proxy", "askpass", "hookspath"])
+@pytest.mark.parametrize("plant", ["include", "worktree", "remote_proxy", "askpass"])
 def test_auth_push_refused_when_local_config_could_redirect(db, bus, tmp_path, plant):
     g, _bare = _auth_clone(db, bus, tmp_path)
     proxy = "[http]\n\tproxy = http://127.0.0.1:9\n\tsslVerify = false\n"
@@ -489,10 +489,8 @@ def test_auth_push_refused_when_local_config_could_redirect(db, bus, tmp_path, p
         (g.repo / ".git" / "config.worktree").write_text(proxy)
     elif plant == "remote_proxy":
         g._must("config --local remote.origin.proxy http://127.0.0.1:9")
-    elif plant == "askpass":
-        g._must("config --local core.askPass /bin/echo")
     else:
-        g._must(f"config --local core.hooksPath {tmp_path}")
+        g._must("config --local core.askPass /bin/echo")
     seen = _spy(g)
     assert g.push("main") is True
     assert _authed(seen) == [False]
@@ -573,6 +571,29 @@ def test_auth_push_never_runs_planted_hook(db, bus, tmp_path):
     assert g.push("main") is True
     assert _authed(seen) == [True, False]
     assert out.read_text() == "ran\n"
+
+
+def test_auth_push_with_husky_hooks_path_stays_authenticated(db, bus, tmp_path):
+    """husky sets core.hooksPath in the repo's own config on every `npm install`: the push
+    keeps its credentials (the auth env forces core.hooksPath=/dev/null), and the hook never
+    runs with them."""
+    g, _bare = _auth_clone(db, bus, tmp_path)
+    hooks = g.repo / ".husky" / "_"
+    hooks.mkdir(parents=True)
+    out = tmp_path / "husky-ran.txt"
+    (hooks / "pre-push").write_text(f"#!/bin/sh\necho ran >> {out}\n")
+    (hooks / "pre-push").chmod(0o755)
+    g._must("config --local core.hooksPath .husky/_")
+    seen = _spy(g)
+    assert g.push("main") is True
+    assert _authed(seen) == [True] and not out.exists()
+    assert _decision_texts(db) == []
+    # positive control: on a plain push the husky hook does run
+    g.remote_env = None
+    (g.repo / "b.txt").write_text("2\n")
+    g.commit_all("feat: b")
+    assert g.push("main") is True
+    assert _authed(seen) == [True, False] and out.read_text() == "ran\n"
 
 
 def test_production_git_without_token_runs_todays_push_commands(db, bus, tmp_path):

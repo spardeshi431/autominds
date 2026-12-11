@@ -1,4 +1,5 @@
 import type { Task } from "../types";
+import { safeHref } from "../format";
 import { Badge, type BadgeTone } from "./Badge";
 
 function tone(status: string | null): BadgeTone {
@@ -23,8 +24,10 @@ export function TaskList({ tasks }: { tasks: Task[] }) {
           <span className="task-meta">
             {plural(t.attempts, "attempt")} · {plural(t.review_rounds, "review round")}
           </span>
-          {t.pr_number != null && t.pr_url ? (
-            <a className="task-pr" href={t.pr_url} target="_blank" rel="noreferrer">{`PR #${t.pr_number}`}</a>
+          {t.pr_number != null ? (
+            safeHref(t.pr_url)
+              ? <a className="task-pr" href={safeHref(t.pr_url)!} target="_blank" rel="noopener noreferrer">{`PR #${t.pr_number}`}</a>
+              : <span className="task-pr">{`PR #${t.pr_number}`}</span>
           ) : null}
           {t.blocked_reason ? <span className="task-blocked">{t.blocked_reason}</span> : null}
         </li>

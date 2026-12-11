@@ -52,3 +52,9 @@ export const dateTime = (iso: string | null | undefined): string => {
 export function prettyJson(v: unknown): string {
   try { return JSON.stringify(v, null, 2) ?? ""; } catch { return String(v); }
 }
+
+/** The URL only when it parses and is https; anything else (javascript:, data:, http:) gives null. */
+export function safeHref(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try { return new URL(url).protocol === "https:" ? url : null; } catch { return null; }
+}

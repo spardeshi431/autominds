@@ -245,6 +245,7 @@ test("review list shows status, severity, file:line, replies in order, GitHub li
   expect(t.indexOf("Reviewer · round 2: Looks good")).toBeGreaterThan(t.indexOf("Developer · round 1"));
   expect(items[0]).toHaveTextContent("fixed");
   expect(within(items[0]).getByRole("link", { name: "View on GitHub" })).toHaveAttribute("href", "https://github.com/o/r/pull/3#discussion_r5");
+  expect(within(items[0]).getByRole("link", { name: "View on GitHub" })).toHaveAttribute("rel", "noopener noreferrer");
   expect(items[1]).toHaveTextContent("won't fix");
   expect(within(items[1]).queryByRole("link")).toBeNull();
   expect(items[2]).toHaveTextContent("open");
@@ -256,4 +257,31 @@ test("review list empty state", async () => {
   renderPage();
   const card = (await screen.findByText(/#1 Add health/)).closest("article")!;
   expect(await within(card).findByText("No review comments yet.")).toBeInTheDocument();
+});
+
+test("a non-https gh_url renders no link", async () => {
+  const bad = THREADS.map((t) => ({ ...t, gh_url: "javascript:alert(1)" }));
+  vi.mocked(api.getReviewThreads).mockImplementation(async (_i, task) => (task === 1 ? bad : []));
+  renderPage();
+  const card = (await screen.findByText(/#1 Add health/)).closest("article")!;
+  await within(card).findByRole("list", { name: "Review" });
+  expect(within(card).queryByRole("link")).toBeNull();
+});
+
+test("review list shows a fetch error in an alert", async () => {
+  vi.mocked(api.getReviewThreads).mockRejectedValue(new Error("boom"));
+  renderPage();
+  const card = (await screen.findByText(/#1 Add health/)).closest("article")!;
+  expect(await within(card).findByRole("alert")).toHaveTextContent("boom");
+});
+
+test("a task event refetches only that task's review list", async () => {
+  vi.mocked(useRunStream).mockReturnValue({
+    events: [{ id: 1, ts: "t", type: "review.verdict", actor: null, summary: null, task_id: 1, payload: {} }],
+    metrics: null, connected: true,
+  });
+  renderPage();
+  const n = (task: number) => vi.mocked(api.getReviewThreads).mock.calls.filter((c) => c[1] === task).length;
+  await waitFor(() => expect(n(1)).toBe(2), { timeout: 3000 });
+  expect(n(2)).toBe(1);
 });

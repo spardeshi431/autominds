@@ -1,4 +1,4 @@
-import { clock, dash, dateTime, money } from "./format";
+import { clock, dash, dateTime, money, safeHref } from "./format";
 
 test("money uses adaptive precision", () => {
   expect(money(0)).toBe("$0.00");
@@ -20,4 +20,14 @@ test("clock and dateTime render local time, not the UTC digits", () => {
   expect(clock("2026-12-12T08:00:00")).toBe(clock("2026-12-12T08:00:00Z"));
   expect(clock(null)).toBe(dash);
   expect(clock("garbage")).toBe("garbage");
+});
+
+test("safeHref allows only https URLs", () => {
+  expect(safeHref("https://github.com/o/r/pull/1")).toBe("https://github.com/o/r/pull/1");
+  expect(safeHref("javascript:alert(1)")).toBeNull();
+  expect(safeHref("data:text/html,x")).toBeNull();
+  expect(safeHref("http://github.com/x")).toBeNull();
+  expect(safeHref("not a url")).toBeNull();
+  expect(safeHref(null)).toBeNull();
+  expect(safeHref(undefined)).toBeNull();
 });

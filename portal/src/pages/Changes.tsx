@@ -6,17 +6,22 @@ import { useRunStream } from "../useRunStream";
 import { useStreamInvalidation } from "../useStreamInvalidation";
 import { RefSelect } from "../components/RefSelect";
 import { DiffView, noHunkNote } from "../components/DiffView";
+import { safeHref } from "../format";
 import { errorText } from "./Repo";
-import type { ChangedFile, ReviewThread } from "../types";
+import type { ChangedFile, Event, ReviewThread } from "../types";
 
 const REVIEW_EVENTS = /^(review\.verdict|task\.status|decision)$/;
 const THREAD_STATUS: Record<string, string> = { open: "open", resolved: "resolved", wont_fix: "won't fix" };
 const REPLY_STATUS: Record<string, string> = { fixed: "fixed", wont_fix: "won't fix", not_addressed: "not yet" };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function ReviewList({ runId, taskId }: { runId: string; taskId: number }) {
+function ReviewList({ runId, taskId, events }: { runId: string; taskId: number; events: Event[] }) {
+  useStreamInvalidation(events, [
+    { match: (e) => REVIEW_EVENTS.test(e.type) && e.task_id === taskId, keys: [["review-threads", runId, taskId]] },
+  ]);
   const q = useQuery({ queryKey: ["review-threads", runId, taskId], queryFn: () => getReviewThreads(runId, taskId) });
   const threads: ReviewThread[] = q.data ?? [];
+  if (q.error) return <p role="alert" className="form-error">{errorText(q.error)}</p>;
   if (q.data && threads.length === 0) return <p className="muted">No review comments yet.</p>;
   if (threads.length === 0) return null;
   return (
@@ -27,7 +32,7 @@ function ReviewList({ runId, taskId }: { runId: string; taskId: number }) {
             <span className={`review-status review-${th.status}`}>{THREAD_STATUS[th.status] ?? th.status}</span>{" "}
             <span className="muted">{th.severity}</span>
             {th.file ? <>{" "}<code>{th.line != null ? `${th.file}:${th.line}` : th.file}</code></> : null}
-            {th.gh_url ? <>{" "}<a href={th.gh_url} target="_blank" rel="noreferrer">View on GitHub</a></> : null}
+            {safeHref(th.gh_url) ? <>{" "}<a href={safeHref(th.gh_url)!} target="_blank" rel="noopener noreferrer">View on GitHub</a></> : null}
           </div>
           <p className="review-text">{th.text}</p>
           <ul className="review-replies">
@@ -90,7 +95,8 @@ export default function Changes() {
 
   useStreamInvalidation(stream.events, [
     { match: (e) => CHANGE_EVENTS.test(e.type), keys: [["repo-refs", id], ["stages", id], ["repo-compare", id], ["artifact", id]] },
-    { match: (e) => REVIEW_EVENTS.test(e.type), keys: [["review-threads", id]] },
+    // events with no task refresh every review list; task events are handled by each list itself
+    { match: (e) => REVIEW_EVENTS.test(e.type) && e.task_id == null, keys: [["review-threads", id]] },
   ]);
 
   const select = (next: Record<string, string | null>) => {
@@ -153,7 +159,7 @@ export default function Changes() {
                 </ul>
                 {t.files_truncated ? <p className="muted">more files not shown</p> : null}
                 <h4>Review</h4>
-                <ReviewList runId={id} taskId={t.id} />
+                <ReviewList runId={id} taskId={t.id} events={stream.events} />
               </article>
             );
           })}

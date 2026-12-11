@@ -20,7 +20,9 @@ export default function NewRun() {
   const status = useQuery({ queryKey: ["github", "status"], queryFn: getGithubStatus });
   const connected = Boolean(status.data?.connected);
   const [picked, setPicked] = useState<Source | null>(null);
-  const source: Source = picked ?? (connected ? "github" : "url");
+  // No default until the status has loaded, so the selection never flips from url to github.
+  const chosen: Source | null = picked ?? (status.isPending ? null : connected ? "github" : "url");
+  const source: Source = chosen ?? "url";
   const [ghRepo, setGhRepo] = useState<GithubRepo | null>(null);
   const [ghBranch, setGhBranch] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -52,7 +54,7 @@ export default function NewRun() {
 
   const reviewReason =
     source !== "github" || !ghRepo ? "Pick a repository from GitHub to review on pull requests"
-    : !push ? "Turn on Push to remote to review on GitHub"
+    : !push && !excludedByStop(stopAfter, "push") ? "Turn on Push to remote to review on GitHub"
     : stopAfter === "spec" || stopAfter === "plan" ? "Not available when the run stops before development"
     : "";
   const reviewEnabled = !reviewReason;
@@ -83,9 +85,10 @@ export default function NewRun() {
     if (freeze) form.set("freeze_at", freeze);
     if (checkpoint) form.set("checkpoint_at", checkpoint);
     if (stopAfter !== "full") form.set("stop_after", stopAfter);
-    if (!push) form.set("push", "false");
-    if (!finalQa) form.set("final_qa", "false");
-    if (!deploy) form.set("deploy", "false");
+    // Toggles the chosen "Run until" excludes are never sent.
+    if (!push && !excludedByStop(stopAfter, "push")) form.set("push", "false");
+    if (!finalQa && !excludedByStop(stopAfter, "final_qa")) form.set("final_qa", "false");
+    if (!deploy && !excludedByStop(stopAfter, "deploy")) form.set("deploy", "false");
     for (const f of standards) form.append("standards", f);
     start.mutate(form);
   }
@@ -99,7 +102,7 @@ export default function NewRun() {
         <div className="row">
           {SOURCES.map(([k, label]) => (
             <label key={k} className="check">
-              <input type="radio" name="repo-source" checked={source === k} onChange={() => setPicked(k)} />
+              <input type="radio" name="repo-source" checked={chosen === k} onChange={() => setPicked(k)} />
               <span>{label}</span>
             </label>
           ))}
@@ -141,7 +144,7 @@ export default function NewRun() {
         </label>
       ) : null}
       {connecting ? (
-        <GitHubConnect clientIdSet={Boolean(status.data?.client_id_set)} onClose={() => setConnecting(false)}
+        <GitHubConnect clientIdSet={Boolean(status.data?.client_id_set)} onClose={() => { setConnecting(false); void qc.invalidateQueries({ queryKey: ["github"] }); }}
           onConnected={() => {
             setConnecting(false);
             void qc.invalidateQueries({ queryKey: ["github"] });

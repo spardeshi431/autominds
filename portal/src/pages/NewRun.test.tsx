@@ -176,7 +176,7 @@ async function pickRepo(name: string) {
 
 test("source radios: Paste URL by default when not connected, GitHub when connected", async () => {
   renderPage();
-  expect(await screen.findByLabelText("Paste URL")).toBeChecked();
+  await waitFor(() => expect(screen.getByLabelText("Paste URL")).toBeChecked());
   expect(screen.getByLabelText("GitHub")).not.toBeChecked();
   expect(screen.getByLabelText("Empty repo")).not.toBeChecked();
   await userEvent.click(screen.getByLabelText("GitHub"));
@@ -301,4 +301,78 @@ test("GitHub submit without review omits github_review; no repo is rejected", as
   await userEvent.click(screen.getByRole("button", { name: "Start run" }));
   await waitFor(() => expect(api.createRun).toHaveBeenCalled());
   expect(vi.mocked(api.createRun).mock.calls[0][0].has("github_review")).toBe(false);
+});
+
+// ---- fix round 1
+
+test("token submit in the dialog does not submit the New Run form", async () => {
+  const err = vi.spyOn(console, "error").mockImplementation(() => {});
+  renderPage();
+  await userEvent.click(await screen.findByLabelText("GitHub"));
+  await userEvent.click(screen.getByRole("button", { name: "Connect with GitHub" }));
+  vi.mocked(api.githubConnectToken).mockResolvedValue(ON);
+  await userEvent.type(screen.getByLabelText("GitHub token"), "t0k{Enter}");
+  await waitFor(() => expect(api.githubConnectToken).toHaveBeenCalledWith("t0k"));
+  expect(api.createRun).not.toHaveBeenCalled();
+  expect(screen.queryByText("Problem statement is required")).not.toBeInTheDocument();
+  expect(err.mock.calls.flat().join(" ")).not.toMatch(/validateDOMNesting|cannot be a descendant/);
+  err.mockRestore();
+});
+
+test("Escape closes the dialog and focus returns to the Connect button", async () => {
+  renderPage();
+  await userEvent.click(await screen.findByLabelText("GitHub"));
+  const opener = screen.getByRole("button", { name: "Connect with GitHub" });
+  await userEvent.click(opener);
+  expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+});
+
+test("closing the dialog refetches the GitHub status", async () => {
+  renderPage();
+  await userEvent.click(await screen.findByLabelText("GitHub"));
+  await userEvent.click(screen.getByRole("button", { name: "Connect with GitHub" }));
+  const before = vi.mocked(api.getGithubStatus).mock.calls.length;
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(vi.mocked(api.getGithubStatus).mock.calls.length).toBeGreaterThan(before));
+});
+
+test("the source default waits for the status instead of flipping", async () => {
+  let done!: (v: typeof ON) => void;
+  vi.mocked(api.getGithubStatus).mockReturnValue(new Promise((r) => { done = r; }));
+  renderPage();
+  expect(screen.getByLabelText("Paste URL")).not.toBeChecked();
+  expect(screen.getByLabelText("GitHub")).not.toBeChecked();
+  done(ON);
+  await waitFor(() => expect(screen.getByLabelText("GitHub")).toBeChecked());
+  expect(screen.getByLabelText("Paste URL")).not.toBeChecked();
+});
+
+test("Review mode: Push unchecked earlier no longer blocks review; push is not sent", async () => {
+  vi.mocked(api.createRun).mockResolvedValue({ run_id: "abc" });
+  await connectedPage();
+  await userEvent.type(screen.getByLabelText("Problem statement"), "Build X");
+  await pickRepo("octo/app");
+  await userEvent.click(screen.getByLabelText("Push to remote"));
+  await userEvent.selectOptions(screen.getByLabelText("Run until"), "review");
+  expect(screen.getByLabelText(REVIEW)).toBeEnabled();
+  await userEvent.click(screen.getByLabelText(REVIEW));
+  await userEvent.click(screen.getByRole("button", { name: "Start run" }));
+  await waitFor(() => expect(api.createRun).toHaveBeenCalled());
+  const form = vi.mocked(api.createRun).mock.calls[0][0];
+  expect(form.has("push")).toBe(false);
+  expect(form.get("github_review")).toBe("true");
+});
+
+test("toggles excluded by Run until are never sent", async () => {
+  const form = await submitWith(async () => {
+    await userEvent.click(screen.getByLabelText("Final QA"));
+    await userEvent.click(screen.getByLabelText("Deploy"));
+    await userEvent.selectOptions(screen.getByLabelText("Run until"), "merge");
+  });
+  expect(form.get("stop_after")).toBe("merge");
+  expect(form.has("final_qa")).toBe(false);
+  expect(form.has("deploy")).toBe(false);
 });

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { forkGithubRepo, getGithubBranches, getGithubRepos, lookupGithubRepo } from "../api";
 import type { GithubRepo } from "../types";
 
+const MAX_OPTIONS = 100;
 const SLUG = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
 const URL_RE = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i;
 
@@ -27,7 +28,7 @@ export default function RepoPicker({ repo, branch, onRepo, onBranch }: {
   const [active, setActive] = useState(-1);
   const [notice, setNotice] = useState("");
 
-  const repos = useQuery({ queryKey: ["github", "repos"], queryFn: getGithubRepos });
+  const repos = useQuery({ queryKey: ["github", "repos"], queryFn: getGithubRepos, staleTime: 60_000 });
   const branches = useQuery({
     queryKey: ["github", "branches", repo?.full_name],
     queryFn: () => getGithubBranches(repo!.full_name),
@@ -36,7 +37,7 @@ export default function RepoPicker({ repo, branch, onRepo, onBranch }: {
 
   const matches = useMemo(() => {
     const needle = text.trim().toLowerCase();
-    return (repos.data ?? []).filter((r) => r.full_name.toLowerCase().includes(needle));
+    return (repos.data ?? []).filter((r) => r.full_name.toLowerCase().includes(needle)).slice(0, MAX_OPTIONS);
   }, [repos.data, text]);
 
   const lookup = useMutation({

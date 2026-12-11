@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { githubConnectToken, githubDevicePoll, githubDeviceStart } from "../api";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import { ApiError, githubConnectToken, githubDevicePoll, githubDeviceStart } from "../api";
 import type { DeviceStart } from "../types";
 
 const TOKEN_HINT = "Fine-grained: Contents and Pull requests read/write, Metadata read · Classic: repo";
 
-type Phase = "starting" | "waiting" | "expired" | "denied" | "failed";
+type Phase = "starting" | "waiting" | "expired" | "denied" | "failed" | "unreachable";
+const MAX_RETRIES = 3;
+const FOCUSABLE = "a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)";
 
 function message(e: unknown): string {
   const d = (e as { detail?: string })?.detail;
@@ -26,6 +29,27 @@ export default function GitHubConnect({ clientIdSet, onClose, onConnected }: {
   const [attempt, setAttempt] = useState(0);
   const connected = useRef(onConnected);
   connected.current = onConnected;
+  const dialog = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    dialog.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    return () => opener?.focus?.();
+  }, []);
+
+  function trapTab(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "Tab") return;
+    const items = Array.from(dialog.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+    if (!items.length) return;
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -54,17 +78,21 @@ export default function GitHubConnect({ clientIdSet, onClose, onConnected }: {
     if (!flow || phase !== "waiting") return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
     const schedule = (seconds: number) => { timer = setTimeout(() => void tick(), seconds * 1000); };
     const tick = async () => {
       try {
         const r = await githubDevicePoll();
         if (cancelled) return;
+        failures = 0;
         if (r.status === "connected") { connected.current(); return; }
         if (r.status === "expired" || r.status === "denied") { setPhase(r.status); return; }
         schedule(r.interval ?? flow.interval);
       } catch (e) {
         if (cancelled) return;
-        setPhase("failed");
+        const transient = !(e instanceof ApiError) || e.status >= 500;
+        if (transient && failures < MAX_RETRIES) { failures += 1; schedule(flow.interval); return; }
+        setPhase(transient ? "unreachable" : "failed");
         setError(message(e));
       }
     };
@@ -74,6 +102,7 @@ export default function GitHubConnect({ clientIdSet, onClose, onConnected }: {
 
   async function submitToken(e: FormEvent) {
     e.preventDefault();
+    e.stopPropagation(); // React bubbles portal events to the New Run form
     setBusy(true);
     setError("");
     try {
@@ -85,9 +114,10 @@ export default function GitHubConnect({ clientIdSet, onClose, onConnected }: {
     }
   }
 
-  return (
+  const restart = () => { setFlow(null); setAttempt((n) => n + 1); };
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Connect with GitHub" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} className="modal" onKeyDown={trapTab} role="dialog" aria-modal="true" aria-label="Connect with GitHub" onClick={(e) => e.stopPropagation()}>
         <h3>Connect with GitHub</h3>
         {clientIdSet ? (
           <section aria-label="Sign in with GitHub">
@@ -103,10 +133,11 @@ export default function GitHubConnect({ clientIdSet, onClose, onConnected }: {
             {phase === "waiting" ? <p className="muted">Waiting for approval…</p> : null}
             {phase === "expired" ? <p role="alert" className="form-error">Code expired — try again</p> : null}
             {phase === "denied" ? <p role="alert" className="form-error">Access denied</p> : null}
-            {phase === "expired" || phase === "denied" ? (
-              <button type="button" className="btn btn-secondary" onClick={() => { setFlow(null); setAttempt((n) => n + 1); }}>Try again</button>
+            {phase === "unreachable" ? <p role="alert" className="form-error">Couldn't reach the server</p> : null}
+            {phase === "failed" ? <p role="alert" className="form-error">{error}</p> : null}
+            {phase === "expired" || phase === "denied" || phase === "failed" || phase === "unreachable" ? (
+              <button type="button" className="btn btn-secondary" onClick={restart}>Try again</button>
             ) : null}
-            {phase === "failed" && !tokenMode ? <p role="alert" className="form-error">{error}</p> : null}
           </section>
         ) : <p className="muted">Set GITHUB_CLIENT_ID to enable Sign in with GitHub</p>}
 
@@ -130,6 +161,7 @@ export default function GitHubConnect({ clientIdSet, onClose, onConnected }: {
           <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

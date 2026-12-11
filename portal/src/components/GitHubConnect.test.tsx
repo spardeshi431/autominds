@@ -115,3 +115,52 @@ test("without a client id only the token form and the hint show", () => {
   expect(screen.getByLabelText("GitHub token")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Use a token instead" })).not.toBeInTheDocument();
 });
+
+test("focus moves into the dialog and Tab wraps inside it", async () => {
+  open();
+  const dialog = await screen.findByRole("dialog");
+  await screen.findByText("ABCD-1234");
+  expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  const focusable = Array.from(dialog.querySelectorAll<HTMLElement>("a[href], button, input"));
+  focusable[focusable.length - 1].focus();
+  await userEvent.tab();
+  expect(focusable[0]).toHaveFocus();
+  await userEvent.tab({ shift: true });
+  expect(focusable[focusable.length - 1]).toHaveFocus();
+});
+
+test("with no client id the token field gets focus; Escape closes", async () => {
+  const { onClose } = open({ clientIdSet: false });
+  expect(screen.getByLabelText("GitHub token")).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("transient poll errors are retried, then Try again restarts the flow", async () => {
+  vi.mocked(api.githubDevicePoll).mockRejectedValue(new TypeError("network"));
+  open();
+  await screen.findByText("ABCD-1234");
+  await tick(5500);
+  await tick(5000);
+  await tick(5000);
+  expect(api.githubDevicePoll).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await tick(5000);
+  expect(api.githubDevicePoll).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't reach the server");
+  await tick(20000);
+  expect(api.githubDevicePoll).toHaveBeenCalledTimes(4);
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await vi.waitFor(() => expect(api.githubDeviceStart).toHaveBeenCalledTimes(2));
+});
+
+test("a successful poll resets the failure count", async () => {
+  vi.mocked(api.githubDevicePoll)
+    .mockRejectedValueOnce(new TypeError("x")).mockRejectedValueOnce(new TypeError("x"))
+    .mockResolvedValueOnce({ status: "pending", interval: 5 })
+    .mockRejectedValue(new TypeError("x"));
+  open();
+  await screen.findByText("ABCD-1234");
+  for (let i = 0; i < 6; i++) await tick(5000);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});

@@ -144,8 +144,7 @@ code, pre, kbd { font-family: var(--mono); }
 .nav-user-error { flex-basis: 100%; margin: 0; font: 400 0.75rem/1.4 var(--coditas-font-body); color: var(--danger); }
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
 .header {
-  position: sticky;
-  top: var(--space-3);
+  position: relative; /* scrolls with the page */
   z-index: 20;
   background: rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(14px) saturate(1.4);
@@ -579,7 +578,7 @@ select:not([data-slot]):focus { outline: none; border-color: var(--blue); box-sh
 
 /* -- Transcripts -- */
 .tx-layout { grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); }
-.tx-agents { position: sticky; top: 92px; max-height: calc(100vh - 112px); overflow-y: auto; padding: var(--space-3); gap: 6px; }
+.tx-agents { position: sticky; top: var(--space-3); max-height: calc(100vh - 2 * var(--space-3)); overflow-y: auto; padding: var(--space-3); gap: 6px; }
 .tx-agents::before { content: "Agents"; font: 600 0.6875rem/1 var(--coditas-font-body); letter-spacing: 0.09em; text-transform: uppercase; color: var(--coditas-grey-1); padding: 6px 8px 8px; }
 .tx-agent { display: grid; grid-template-columns: 36px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 10px; row-gap: 1px; align-items: center; padding: 8px 10px; border: 1px solid transparent; border-radius: 12px; background: transparent; }
 .tx-agent::before { content: attr(data-initials); grid-row: 1 / 3; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font: 700 0.75rem/1 var(--coditas-font-body); color: #fff; background-color: hsl(var(--hue) 62% 50%); box-shadow: 0 6px 14px -8px hsl(var(--hue) 70% 40%); }
@@ -653,7 +652,7 @@ select:not([data-slot]):focus { outline: none; border-color: var(--blue); box-sh
 
 /* -- Repo: explorer + editor -- */
 .repo-layout { grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); }
-.repo-tree { position: sticky; top: 92px; padding: var(--space-3); }
+.repo-tree { position: sticky; top: var(--space-3); padding: var(--space-3); }
 .repo-tree::before { content: "Explorer"; display: block; font: 600 0.6875rem/1 var(--coditas-font-body); letter-spacing: 0.09em; text-transform: uppercase; color: var(--coditas-grey-1); padding: 6px 8px 10px; }
 .ft-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; font-size: 0.8125rem; transition: background 0.12s; }
 .ft-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

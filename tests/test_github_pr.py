@@ -1,5 +1,6 @@
 """Pull-request review on GitHub: one PR per task branch, the review conversation mirrored onto
 it, accepted threads resolved; GitHub is best-effort and never fails a task."""
+import base64
 import itertools
 import json
 import re
@@ -17,6 +18,7 @@ from autominds.artifacts import (
     ReviewItem,
     ThreadDecision,
 )
+from autominds import orchestrator as orch_mod
 from autominds.github.client import GitHubClient
 from autominds.github.connection import delete_connection, save_connection
 from autominds.github.pr_sync import PrRef, PrSync, diff_lines, remote_branch_name
@@ -37,8 +39,13 @@ from tests.orch_helpers import (
 )
 
 TOKEN = "t0k"
+B64_HEADER = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()  # git's header value
 REPO = "me/calc"
 SUPERSEDED = "Superseded by #{m} — the factory restarted this task from the latest target."
+CLOSED_RESTART = ("Closed — the factory restarted this task and continued locally; this branch "
+                  "could not be updated without a force-push.")
+RESTARTED = "GitHub PR closed after a restart; reviewed locally"
+GH_LOCAL = "GitHub unavailable — reviewed locally"
 MUL2 = {"calc/mul.py": 'def multiply(a, b):\n    """Multiply."""\n    return a * b\n\n\nmul = multiply\n',
         "tests/test_mul.py": MUL["tests/test_mul.py"]}
 TWO_MUSTS_LINED = Review(verdict="changes_requested", summary="two things", items=[
@@ -436,6 +443,97 @@ def test_flush_retries_at_most_three_times(db, bus):
         "**AutoMinds developer** (fixed): ok", "**AutoMinds developer** (fixed): again"]
 
 
+def test_rate_limit_wait_keeps_its_retry_after(db, bus):
+    """A PR asked for while a rate limit's wait is active fails with the time remaining, so the
+    wait is not stretched: GitHub is asked again as soon as the first Retry-After has passed."""
+    fake, clock = FakeGitHubPRs(), FakeClock()
+    sync = _sync(db, bus, fake, clock)
+    fake.faults["create_pr"] = [httpx.Response(429, headers={"retry-after": "30"},
+                                               json={"message": "slow down"})]
+    assert sync.ensure_pr(_utask(), 1, "main", "body") is None  # t=1000: wait until 1030
+    calls = len(fake.calls)
+    clock.t += 20
+    assert sync.ensure_pr(_utask(), 1, "main", "body") is None  # still waiting: no call
+    assert len(fake.calls) == calls
+    clock.t += 11  # 1031
+    pr = sync.ensure_pr(_utask(), 1, "main", "body")
+    assert pr is not None and pr.number == 1
+
+
+def _inline_pair(db, bus, comments):
+    """Two inline threads posted as one review; `comments(list) -> list` edits what GitHub
+    returns for the review's comments."""
+    fake, clock = FakeGitHubPRs(), FakeClock()
+    sync = _sync(db, bus, fake, clock)
+    pr = sync.ensure_pr(_utask(), 1, "main", "body")
+    fake.files[1] = [{"filename": "a.py", "patch": "@@ -0,0 +1,3 @@\n+1\n+2\n+3"}]
+    real = fake._review_comments
+    fake._review_comments = lambda body, req, n, rid: httpx.Response(
+        200, json=comments(real(body, req, n, rid).json()))
+    store = ThreadStore(db, "r1")
+    threads = store.add_items(1, 0, 1, [ReviewItem(severity="must", file="a.py", line=1, text="one"),
+                                        ReviewItem(severity="must", file="a.py", line=2, text="two")])
+    sync.post_review(pr, "abc", threads, "s")
+    return fake, {t.text: t for t in store.threads(1)}
+
+
+def test_inline_comment_matched_by_line_when_github_changes_the_body(db, bus):
+    fake, got = _inline_pair(db, bus, lambda cs: [dict(c, body=c["body"].replace("**", ""))
+                                                  for c in reversed(cs)])
+    for text, line in (("one", 1), ("two", 2)):
+        t = got[text]
+        assert fake.comments[t.gh_comment_id]["line"] == line
+        assert t.gh_thread_id == f"PRRT_{t.gh_comment_id}"
+    assert _sync_events(db) == []
+
+
+def test_inline_comment_not_found_is_a_visible_sync_failure(db, bus):
+    fake, got = _inline_pair(db, bus, lambda cs: [c for c in cs if c["line"] != 2])
+    assert got["one"].gh_comment_id is not None and got["two"].gh_comment_id is None
+    (event,) = _sync_events(db)
+    assert event["payload"]["op"] == "match the review's comments" and event["task_id"] == 1
+    assert "1 inline comment" in event["payload"]["error"]
+    assert len(fake.by_label("create_review")) == 1  # the review itself is not posted again
+
+
+def test_permission_error_stops_github_for_the_run(db, bus):
+    """A 403 that is not a rate limit (the token may not write here) counts as an outage for the
+    run: one github.sync_failed, then no GitHub call at all."""
+    fake, clock = FakeGitHubPRs(), FakeClock()
+    sync = _sync(db, bus, fake, clock)
+    pr = sync.ensure_pr(_utask(), 1, "main", "body")
+    fake.always["issue_comment"] = httpx.Response(
+        403, json={"message": "Resource not accessible by personal access token"})
+    store = ThreadStore(db, "r1")
+    (t,) = store.add_items(1, 0, 1, [ReviewItem(severity="must", text="general")])
+    sync.post_reply(pr, t, store.add_reply(t.id, "developer", 2, "ok", "fixed"))
+    calls = len(fake.calls)
+    for round_no in (3, 4, 5):
+        clock.t += 100
+        sync.flush()
+        sync.post_reply(pr, t, store.add_reply(t.id, "developer", round_no, "ok", "fixed"))
+        sync.resolve(pr, t)
+    assert sync.ensure_pr(_utask(), 2, "main", "body") is None  # a new attempt's PR: no call
+    assert len(fake.calls) == calls
+    (event,) = _sync_events(db)
+    assert event["payload"]["op"] == "post a reply" and event["payload"]["stopped"] is True
+
+
+def test_disconnected_sync_makes_no_call(db, bus):
+    fake, clock = FakeGitHubPRs(), FakeClock()
+    sync = _sync(db, bus, fake, clock, connected=lambda: False)
+    assert sync.ensure_pr(_utask(), 1, "main", "body") is None  # push OK, token gone at PR open
+    store = ThreadStore(db, "r1")
+    (t,) = store.add_items(1, 0, 1, [ReviewItem(severity="must", file="a.py", line=1, text="x")])
+    pr = PrRef(1, "https://github.com/me/calc/pull/1", "autominds/r1/task-1")
+    sync.post_review(pr, "abc", [t], "s")
+    sync.post_reply(pr, t, store.add_reply(t.id, "developer", 2, "ok", "fixed"))
+    sync.resolve(pr, t)
+    sync.flush()
+    assert fake.calls == []
+    assert {e["payload"]["error"] for e in _sync_events(db)} == {"GitHub is not connected"}
+
+
 # ------------------------------------------------------------------ orchestrator
 
 @pytest.fixture
@@ -472,10 +570,19 @@ def _decisions(env, rid):
 
 
 def _assert_no_token(env, rid):
+    """Neither the token nor git's base64 header value is in an event, a command, an artifact
+    or anything sent to GitHub (PR bodies, reviews, comments, queries)."""
+    texts = []
     for row in env.db.query("SELECT summary, payload_json FROM events WHERE run_id=?", (rid,)):
-        assert TOKEN not in (row["summary"] or "") + (row["payload_json"] or "")
+        texts.append((row["summary"] or "") + (row["payload_json"] or ""))
     for row in env.db.query("SELECT cmd, output_tail FROM tool_commands WHERE run_id=?", (rid,)):
-        assert TOKEN not in (row["cmd"] or "") + (row["output_tail"] or "")
+        texts.append((row["cmd"] or "") + (row["output_tail"] or ""))
+    texts += [json.dumps([c["json"], c["params"], c["path"]]) for c in env.gh.calls]
+    arts = env.cfg.factory.runs_dir / rid / "artifacts"
+    texts += [f.read_text(errors="replace") for f in arts.rglob("*") if f.is_file()]
+    assert texts and env.gh.calls
+    for text in texts:
+        assert TOKEN not in text and B64_HEADER not in text
 
 
 def test_full_pr_flow(gh_env):
@@ -647,9 +754,12 @@ def test_disconnect_mid_run_falls_back(gh_env, monkeypatch):
     real = env.orch._developer_replies
     moved = env.tmp / "remote-gone.git"
 
+    at_disconnect = []
+
     def replies(ctx, tr, *a):
         if tr.task.id == 1 and tr.rounds == 1:  # task 1, round 2: after the push, disconnect
             delete_connection(env.cfg.factory.data_dir)
+            at_disconnect.append(len(env.gh.calls))
             env.remote.rename(moved)  # and the remote now rejects every push
         return real(ctx, tr, *a)
 
@@ -670,6 +780,7 @@ def test_disconnect_mid_run_falls_back(gh_env, monkeypatch):
         (d["summary"], d["task_id"]) for d in _events(env, rid, "decision")]
     assert env.gh.by_label("reply") == [] and env.gh.by_label("resolve") == []
     assert list(env.gh.prs) == [1]
+    assert at_disconnect and len(env.gh.calls) == at_disconnect[0]  # no GitHub call of any kind
     _assert_no_token(env, rid)
 
 
@@ -683,10 +794,93 @@ def test_never_force_push(gh_env):
         assert "--force" not in cmd and " -f" not in cmd and "+" not in cmd.split(" push ")[1], cmd
 
 
+# the simulated crash kills the run thread, which pytest reports as an unhandled thread exception
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_resume_after_pushed_pr_closes_the_stale_pr(gh_env):
+    """A crash after the task's PR was pushed: the resumed round starts on a fresh branch with
+    the same remote name, so its fast-forward push is rejected. Nothing is forced: the stale PR
+    is closed with the exact text, the task row forgets it, and the task is reviewed locally
+    and merges."""
+    env = gh_env
+    env.hands.crash_on.add((1, 1))  # round 2's hands: the run thread dies
+    rid, status = env.gh_run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL2},
+                             reviews=[TWO_MUSTS_LINED, RESOLVE_BOTH], developer=[FIXED_BOTH])
+    assert status == "failed"
+    head = f"autominds/{rid}/task-1"
+    assert _tasks(env, rid)[1]["pr_number"] == 1 and env.gh.prs[1]["state"] == "open"
+    env.hands.crash_on.clear()
+    env.orch.resume(rid)
+    assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
+    task = _tasks(env, rid)[1]
+    assert task["status"] == "merged"
+    assert (task["pr_number"], task["pr_url"]) == (None, None)
+    pushes = [c for c in _cmds(env, rid) if c.endswith(f":refs/heads/{head}")]
+    assert len(pushes) == 2  # the first round's, then the rejected one: never forced
+    assert all("--force" not in c and "+" not in c.split(" push ")[1] for c in pushes)
+    assert list(env.gh.prs) == [1] and env.gh.prs[1]["state"] == "closed"
+    assert [(c["pr"], c["body"]) for c in env.gh.issue_comments] == [(1, CLOSED_RESTART)]
+    (closed,) = [d for d in _events(env, rid, "decision") if d["summary"] == RESTARTED]
+    assert closed["task_id"] == 1 and closed["payload"]["pr_number"] == 1
+    assert "non-fast-forward" in closed["payload"]["output"]
+    assert GH_LOCAL not in _decisions(env, rid)
+    # the conversation went on locally: no reply or resolve after the restart
+    assert env.gh.by_label("reply") == [] and env.gh.by_label("resolve") == []
+    assert [t.status for t in ThreadStore(env.db, rid).threads(1)] == ["resolved", "resolved"]
+    report = (env.cfg.factory.runs_dir / rid / "artifacts" / "REPORT.md").read_text()
+    assert "## Pull requests" not in report and "/pull/1" not in report
+    _assert_no_token(env, rid)
+
+
+def test_local_fallback_decision_carries_the_push_output_redacted(gh_env):
+    env = gh_env
+    fake = "gho_" + "Z9" * 18  # token-shaped, built at run time
+    hook = env.remote / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in refs/heads/autominds/*)\n"
+                    f"    echo 'protected branch, ask {fake}'; exit 1;;\n  esac\ndone\n")
+    hook.chmod(0o755)
+    rid, status = env.gh_run(_plan(_task(1)), {(1, 0): MUL}, reviews=[APPROVE])
+    assert status == "done" and _tasks(env, rid)[1]["status"] == "merged"
+    (local,) = [d for d in _events(env, rid, "decision") if d["summary"] == GH_LOCAL]
+    assert local["payload"]["reason"] == "push failed"
+    assert "protected branch, ask [redacted]" in local["payload"]["output"]
+    assert fake not in local["payload_json"]
+    assert env.gh.calls == []
+
+
+def test_github_setup_error_reviews_locally(gh_env, monkeypatch):
+    """Building the run's GitHub mirror fails: one decision, a local review, the run goes on."""
+    env = gh_env
+
+    def broken(*a, **kw):
+        raise RuntimeError("cannot build the GitHub client")
+
+    monkeypatch.setattr(orch_mod, "PrSync", broken)
+    rid, status = env.gh_run(_plan(_task(1)), {(1, 0): MUL}, reviews=[APPROVE])
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    assert _tasks(env, rid)[1]["status"] == "merged"
+    setup = [d for d in _events(env, rid, "decision")
+             if d["summary"] == "GitHub review off: setup failed"]
+    assert len(setup) == 1 and "cannot build the GitHub client" in setup[0]["payload"]["error"]
+    assert env.gh.calls == [] and not [c for c in _cmds(env, rid) if ":refs/heads/" in c]
+
+
+def test_github_review_off_with_token_and_repo_makes_no_github_calls(gh_env):
+    """Review on GitHub unticked, but connected, a GitHub repo and review threads on: a full
+    conversation run (two rounds, replies, resolved threads) never calls GitHub."""
+    env = gh_env
+    rid, status = env.gh_run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL2},
+                             reviews=[TWO_MUSTS_LINED, RESOLVE_BOTH], developer=[FIXED_BOTH],
+                             options=RunOptions())
+    assert status == "done" and _tasks(env, rid)[1]["status"] == "merged"
+    assert [t.status for t in ThreadStore(env.db, rid).threads(1)] == ["resolved", "resolved"]
+    assert env.gh.calls == []
+    assert not [c for c in _cmds(env, rid) if ":refs/heads/" in c]
+    assert not [d for d in _decisions(env, rid) if "GitHub" in d]
+
+
 def test_run_git_pins_the_run_repo(gh_env, monkeypatch):
     """Every Git of a run (the orchestrator's and the merge station's) knows the run's repo URL:
     the only push URL that may get the GitHub credentials."""
-    import autominds.orchestrator as orch_mod
     import autominds.stations.merge as merge_mod
     env = gh_env
     made = []

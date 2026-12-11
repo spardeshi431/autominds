@@ -10,7 +10,8 @@ Every call is best-effort and never raises: a failure emits `github.sync_failed`
 operation waits for `flush` (the orchestrator's round boundary), which retries it up to
 MAX_RETRIES times. Mutations go through one throttle (at most one per second). A rate limit
 defers everything until its Retry-After has passed; an outage or a rejected token defers the rest
-of the round, so a dead GitHub costs at most one timeout per round.
+of the round, so a dead GitHub costs at most one timeout per round. A permission error (a 403
+that is not a rate limit) stops GitHub for the rest of the run after one `github.sync_failed`.
 """
 from __future__ import annotations
 
@@ -41,6 +42,8 @@ QUOTE_CHARS = 300
 ERROR_CHARS = 500
 TITLE = "AutoMinds: task {id} — {title}"
 SUPERSEDED = "Superseded by #{m} — the factory restarted this task from the latest target."
+CLOSED_RESTART = ("Closed — the factory restarted this task and continued locally; this branch "
+                  "could not be updated without a force-push.")
 REVIEWER = "**AutoMinds reviewer** ({severity}): {text}"
 REVIEW_HEAD = "**AutoMinds reviewer**"
 DEVELOPER = "**AutoMinds developer** ({status}): {reply}"
@@ -142,6 +145,7 @@ class PrSync:
         self._last: float | None = None  # when the last mutation started
         self._blocked_until = float("-inf")  # a rate limit's Retry-After
         self._down = False  # an outage or a rejected token: the rest of the round waits
+        self.stopped = False  # a permission error: no GitHub call for the rest of the run
 
     def close(self) -> None:
         self.client.close()
@@ -156,6 +160,8 @@ class PrSync:
         head = remote_branch_name(self.run_id, task.id, attempt)
         if head in self._prs:
             return self._prs[head]
+        if self.stopped:
+            return None
         try:
             row = self.db.one("SELECT pr_number, pr_url, remote_branch FROM tasks WHERE run_id=? "
                               "AND id=?", (self.run_id, task.id)) or {}
@@ -164,8 +170,9 @@ class PrSync:
                 pr = PrRef(number=previous, url=row.get("pr_url") or "", head_branch=head)
             else:
                 self._check()
-                if self.clock() < self._blocked_until:
-                    raise GitHubRateLimited("GitHub rate limit: waiting for Retry-After")
+                if self.clock() < self._blocked_until:  # the wait left, not a new full one
+                    raise GitHubRateLimited("GitHub rate limit: waiting for Retry-After",
+                                            retry_after=self._blocked_until - self.clock())
                 found = self.client.find_open_pr(self.full_name, self.owner, head)
                 if found is None:
                     found = self._mutate(self.client.create_pr, self.full_name, head, base_branch,
@@ -186,10 +193,19 @@ class PrSync:
         return pr
 
     def _supersede(self, old: int, new: int, op: _Op) -> bool:
+        return self._close(old, SUPERSEDED.format(m=new), op)
+
+    def close_stale(self, task_id: int, number: int) -> None:
+        """Close a PR whose branch could not be updated without a force-push (the task restarted
+        on a fresh branch with the same remote name and goes on locally)."""
+        self._submit(_Op("close the stale pull request", task_id,
+                         partial(self._close, number, CLOSED_RESTART)))
+
+    def _close(self, number: int, comment: str, op: _Op) -> bool:
         if not op.state.get("commented"):
-            self._mutate(self.client.comment_issue, self.full_name, old, SUPERSEDED.format(m=new))
+            self._mutate(self.client.comment_issue, self.full_name, number, comment)
             op.state["commented"] = True
-        self._mutate(self.client.close_pr, self.full_name, old)
+        self._mutate(self.client.close_pr, self.full_name, number)
         return True
 
     # ---------------------------------------------------------------- the conversation
@@ -218,6 +234,9 @@ class PrSync:
         """Retry the operations that failed or waited, in order, up to MAX_RETRIES times each.
         Nothing is called before a rate limit's Retry-After; a new outage stops the flush."""
         try:
+            if self.stopped:
+                self._pending = []
+                return
             if self.clock() < self._blocked_until:
                 return
             self._down = False  # a new round: try GitHub again
@@ -257,9 +276,13 @@ class PrSync:
             for t in body:
                 self.store.set_github(t.id, url=str(review.get("html_url") or "") or None)
         if inline and not st.get("matched"):
-            self._match(inline, self.client.review_comments(self.full_name, pr.number,
-                                                            _int(st["review"].get("id")) or 0))
+            missed = self._match(inline, self.client.review_comments(
+                self.full_name, pr.number, _int(st["review"].get("id")) or 0))
             st["matched"] = True
+            if missed:  # visible, not retried: GitHub listed the review's comments without them
+                self._failed("match the review's comments", threads[0].task_id, GitHubError(
+                    f"{len(missed)} inline comment(s) not found on the pull request; their "
+                    "threads cannot be resolved there"))
         done: set[int] = st.setdefault("files_done", set())
         for t in file_level:
             if t.id in done:
@@ -302,16 +325,30 @@ class PrSync:
             text += "\n\n" + "\n".join(_bullet(t) for t in body)
         return _clip(text)
 
-    def _match(self, inline: list[Thread], comments: list[dict]) -> None:
-        """Record each inline thread's comment id and url (matched by path and body)."""
+    def _match(self, inline: list[Thread], comments: list[dict]) -> list[Thread]:
+        """Record each inline thread's comment id and url: matched by path and body, else (GitHub
+        changed the body) by path and line. Returns the threads left without a comment."""
         left = sorted(comments, key=lambda c: _int(c.get("id")) or 0)
-        for t in inline:
-            key = (_path(t.file or ""), _comment(t))
-            c = next((c for c in left if (c.get("path"), c.get("body")) == key), None)
-            if c is not None:
+
+        def by_body(t: Thread, c: dict) -> bool:
+            return (c.get("path"), c.get("body")) == (_path(t.file or ""), _comment(t))
+
+        def by_line(t: Thread, c: dict) -> bool:
+            return (c.get("path"), _int(c.get("line"))) == (_path(t.file or ""), t.line)
+
+        todo = list(inline)
+        for same in (by_body, by_line):  # every exact match first
+            missed = []
+            for t in todo:
+                c = next((c for c in left if same(t, c)), None)
+                if c is None:
+                    missed.append(t)
+                    continue
                 left.remove(c)
                 self.store.set_github(t.id, comment_id=_int(c.get("id")),
                                       url=c.get("html_url") or None)
+            todo = missed
+        return todo
 
     def _gh(self, thread_id: int) -> dict:
         return self.db.one("SELECT gh_comment_id, gh_thread_id, gh_url FROM review_threads "
@@ -371,7 +408,7 @@ class PrSync:
             raise GitHubUnauthorized(NOT_CONNECTED)
 
     def _paused(self) -> bool:
-        return self._down or self.clock() < self._blocked_until
+        return self.stopped or self._down or self.clock() < self._blocked_until
 
     def _mutate(self, fn: Callable, *args):
         """One GitHub mutation, at most one per MIN_INTERVAL_S."""
@@ -383,6 +420,8 @@ class PrSync:
         return fn(*args)
 
     def _submit(self, op: _Op) -> None:
+        if self.stopped:
+            return
         if self._paused() or self._attempt(op):
             self._pending.append(op)
 
@@ -408,6 +447,9 @@ class PrSync:
             self._blocked_until = max(self._blocked_until, self.clock() + wait)
         elif isinstance(exc, (GitHubUnavailable, GitHubUnauthorized)):
             self._down = True
+        elif isinstance(exc, GitHubError) and exc.status == 403:  # no permission: for good
+            self.stopped = True
+            extra["stopped"] = True
         error = str(exc) if isinstance(exc, GitHubError) else f"{type(exc).__name__}: {exc}"
         try:
             self.bus.emit(self.run_id, EventType.GITHUB_SYNC_FAILED, ACTOR,

@@ -11,6 +11,7 @@ stations they leave out are recorded as `skipped`, and the report always runs.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import shlex
 import shutil
@@ -33,7 +34,7 @@ from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
 from autominds.github.client import GitHubClient
 from autominds.github.connection import load_token
-from autominds.github.git_auth import remote_env_factory
+from autominds.github.git_auth import redact, remote_env_factory
 from autominds.github.pr_sync import PrRef, PrSync, remote_branch_name
 from autominds.hands.base import Hands
 from autominds.hands.brief import build_brief
@@ -102,6 +103,11 @@ GH_NOT_CONNECTED = "GitHub review off: not connected"
 GH_NEEDS_THREADS = "GitHub review needs review threads; reviewing locally"
 GH_NO_PUSH = "GitHub review off: push is off"
 GH_LOCAL = "GitHub unavailable — reviewed locally"
+GH_RESTARTED = "GitHub PR closed after a restart; reviewed locally"
+GH_SETUP_FAILED = "GitHub review off: setup failed"
+GH_OUTPUT_CHARS = 1000  # of a failed PR-branch push, in the decision
+# a fast-forward push refused because the remote branch holds other commits
+_NON_FAST_FORWARD = re.compile(r"\[rejected\].*\((non-fast-forward|fetch first)\)")
 
 
 class _Stop(Exception):
@@ -1258,6 +1264,10 @@ class Orchestrator:
             tr.failure = tr.failure or row["blocked_reason"] or ""
             tr.review_items = []  # they described code the fresh branch no longer has
             tr.thread_attempt = tr.attempts  # and their threads stay behind as history
+            if self.cfg.factory.review_threads and thread_attempt is not None:
+                # past the blocked branch's key (a FREEZE block counts no attempt): new threads,
+                # a new remote branch
+                tr.thread_attempt = max(tr.attempts, thread_attempt + 1)
             self._save_progress(ctx, tr)
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, RETRY.format(id=task.id),
                           task_id=task.id)
@@ -1324,8 +1334,8 @@ class Orchestrator:
         self._freeze_check(ctx)
         if tr.base_ref is None:
             tr.base_ref = self._fresh_branch(ctx, tr.branch, self._task_start(ctx, st))
-            if not tr.keep_threads:  # a fresh branch starts with no open threads
-                tr.thread_attempt = tr.attempts
+            if not tr.keep_threads:  # a fresh branch starts with no open threads (never an
+                tr.thread_attempt = max(tr.attempts, tr.thread_attempt)  # older key: a retry's)
             tr.keep_threads = False
         self._status(ctx, tr, "developing", base_sha=ctx.git.resolve(tr.base_ref))
         store = ThreadStore(ctx.db, ctx.run_id) if self.cfg.factory.review_threads else None
@@ -1461,24 +1471,40 @@ class Orchestrator:
         if ctx.run_id in self._pr_syncs:
             return self._pr_syncs[ctx.run_id]
         sync = None
-        options = self._opts(ctx.run_id)
-        if options.github_review:
-            data_dir = self.cfg.factory.data_dir
-            repo = self._run_row(ctx.run_id).get("github_repo")
-            token = load_token(data_dir)
-            if not self.cfg.factory.review_threads:
-                self._decide_once(ctx, GH_NEEDS_THREADS)
-            elif not (repo and token):
-                self._decide_once(ctx, GH_NOT_CONNECTED)
-            elif not (self.cfg.factory.push if options.push is None else options.push):
-                self._decide_once(ctx, GH_NO_PUSH)
-            else:
-                sync = PrSync(GitHubClient(token, self.github_transport), ctx.db, self.bus,
-                              ctx.run_id, repo, repo.partition("/")[0], clock=self.github_clock,
-                              sleep=self.github_sleep,
-                              connected=lambda: load_token(data_dir) is not None)
+        try:
+            sync = self._new_pr_sync(ctx)
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a run
+            self._decide_once(ctx, GH_SETUP_FAILED,
+                              error=redact(f"{type(exc).__name__}: {exc}")[:300])
         self._pr_syncs[ctx.run_id] = sync
         return sync
+
+    def _new_pr_sync(self, ctx: RunContext) -> PrSync | None:
+        options = self._opts(ctx.run_id)
+        if not options.github_review:
+            return None
+        data_dir = self.cfg.factory.data_dir
+        repo = self._run_row(ctx.run_id).get("github_repo")
+        token = load_token(data_dir)
+        if not self.cfg.factory.review_threads:
+            self._decide_once(ctx, GH_NEEDS_THREADS)
+        elif not (repo and token):
+            self._decide_once(ctx, GH_NOT_CONNECTED)
+        elif not (self.cfg.factory.push if options.push is None else options.push):
+            self._decide_once(ctx, GH_NO_PUSH)
+        else:
+            return PrSync(GitHubClient(token, self.github_transport), ctx.db, self.bus,
+                          ctx.run_id, repo, repo.partition("/")[0], clock=self.github_clock,
+                          sleep=self.github_sleep,
+                          connected=lambda: load_token(data_dir) is not None)
+        return None
+
+    def _github_token(self) -> str | None:
+        """The stored token, only to redact it from output; unreadable counts as none."""
+        try:
+            return load_token(self.cfg.factory.data_dir)
+        except (OSError, ValueError):
+            return None
 
     def _github_flush(self, ctx: RunContext) -> None:
         sync = self._github(ctx)
@@ -1494,23 +1520,39 @@ class Orchestrator:
             return None
         task, attempt = tr.task, tr.thread_attempt + 1
         remote = remote_branch_name(ctx.run_id, task.id, attempt)
-        pr, reason = None, "push failed"
+        pr, reason, pushed, output = None, "push failed", False, ""
         try:
             commit_task(ctx, ctx.git, task, tr.branch)
             sha = ctx.git.head_sha()
-            pushed, _output = ctx.git.push_ref(tr.branch, remote)
+            pushed, output = ctx.git.push_ref(tr.branch, remote)
             if pushed:
                 reason = "pull request unavailable"
                 pr = sync.ensure_pr(task, attempt, self._pr_base(ctx, st),
                                     self._pr_body(ctx, st, task))
         except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
-            reason = f"{type(exc).__name__}: {exc}"[:300]
-        if pr is None:
-            tr.gh_local = tr.thread_attempt
+            reason = redact(f"{type(exc).__name__}: {exc}")[:300]
+        if pr is not None:
+            return replace(pr, head_sha=sha)
+        tr.gh_local = tr.thread_attempt
+        tail = redact(output, self._github_token())[-GH_OUTPUT_CHARS:]
+        stale = None if pushed or not _NON_FAST_FORWARD.search(output) else ctx.db.one(
+            "SELECT pr_number FROM tasks WHERE run_id=? AND id=? AND remote_branch=? AND "
+            "pr_number IS NOT NULL", (ctx.run_id, task.id, remote))
+        if stale is None:
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, GH_LOCAL, task_id=task.id,
-                          branch=remote, reason=reason)
+                          branch=remote, reason=reason, output=tail)
             return None
-        return replace(pr, head_sha=sha)
+        # a restart recreated this branch, so it cannot reach its PR without a force-push: the
+        # PR goes (best-effort), the task forgets it, and the review goes on locally
+        try:
+            sync.close_stale(task.id, stale["pr_number"])
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"GitHub mirror failed: {exc}",
+                          task_id=task.id)
+        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, pr_number=None, pr_url=None)
+        self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, GH_RESTARTED, task_id=task.id,
+                      pr_number=stale["pr_number"], branch=remote, output=tail)
+        return None
 
     def _pr_base(self, ctx: RunContext, st: _RunState) -> str:
         """The target, or in review mode the newest reviewed task's remote branch (stacked)."""

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from autominds import orchestrator as orch_mod
 from autominds.app import create_app
 from autominds.artifacts import (
     AcceptanceCriterion,
@@ -423,6 +424,43 @@ def test_fresh_attempt_starts_clean(orch_env):
     assert [(x.attempt, x.status) for x in threads] == [(0, "open"), (0, "open")]  # history
     assert [e["payload"]["verdict"] for e in _events(env, rid, "review.verdict")] == [
         "changes_requested", "approve"]
+
+
+def test_freeze_blocked_task_retried_later_starts_new_threads(orch_env, monkeypatch):
+    """A FREEZE block does not count an attempt; the retry still gets a new thread key (a fresh
+    branch, its own conversation) and the old threads stay behind as history."""
+    env = orch_env
+    _threads_on(env)
+    env.t = {"now": datetime(2026, 12, 12, 14, 0, tzinfo=KOLKATA)}
+    env.orch.now = lambda: env.t["now"]
+    real_reviewer, real_block = orch_mod.run_reviewer, env.orch._block
+
+    def reviewer(*a, **kw):  # the final phase begins during round 1's review
+        out = real_reviewer(*a, **kw)
+        env.t["now"] = datetime(2026, 12, 12, 15, 25, tzinfo=KOLKATA)
+        return out
+
+    def block(*a, **kw):  # parked by the freeze, then (a later freeze time) normal again
+        real_block(*a, **kw)
+        env.t["now"] = datetime(2026, 12, 12, 14, 0, tzinfo=KOLKATA)
+        monkeypatch.setattr(orch_mod, "run_reviewer", real_reviewer)
+
+    monkeypatch.setattr(orch_mod, "run_reviewer", reviewer)
+    env.orch._block = block
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL},
+                          reviews=[TWO_MUSTS_LINED, APPROVE])
+    assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
+    t = _tasks(env, rid)[1]
+    assert t["status"] == "merged" and t["attempts"] == 0
+    assert "retry blocked task 1 once on a fresh branch" in [
+        e["summary"] for e in _events(env, rid, "decision")]
+    assert env.hands.calls[1]["brief"].review_items == []  # the retry: no inherited threads
+    assert "## Open review threads" not in _reviewer_prompts(env)[1]
+    assert [(x.attempt, x.status) for x in ThreadStore(env.db, rid).threads(1)] == [
+        (0, "open"), (0, "open")]  # history
+    state = json.loads((env.cfg.factory.runs_dir / rid / "artifacts" / "task_1_state.json")
+                       .read_text())
+    assert state["thread_attempt"] == 1
 
 
 # ------------------------------------------------------------------ API

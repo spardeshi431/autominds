@@ -11,6 +11,18 @@ from autominds.github.connection import load_token
 # GitHub's token formats: classic, OAuth (device flow), user-to-server, server-to-server and
 # refresh tokens, and fine-grained personal access tokens
 GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}")
+_AUTH_HEADER = re.compile(r"(?i)(authorization:\s*\S+\s+)\S+")
+REDACTED = "[redacted]"
+
+
+def redact(text: str, token: str | None = None) -> str:
+    """`text` with anything that looks like a GitHub token or an Authorization header value (and
+    the stored token itself, plain or as git's basic header) replaced by [redacted]."""
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        text = text.replace(basic, REDACTED).replace(token, REDACTED)
+    return _AUTH_HEADER.sub(lambda m: m.group(1) + REDACTED, GITHUB_TOKEN_RE.sub(REDACTED, text))
+
 
 def is_github_url(url: str) -> bool:
     try:

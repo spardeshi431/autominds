@@ -58,3 +58,11 @@ export function safeHref(url: string | null | undefined): string | null {
   if (!url) return null;
   try { return new URL(url).protocol === "https:" ? url : null; } catch { return null; }
 }
+
+/** File size for people: 12 B, 4.4 KB, 1.2 MB. */
+export function bytes(n: number | null | undefined): string {
+  if (n == null) return dash;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}

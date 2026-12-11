@@ -39,7 +39,7 @@ function Prompt({ messages, loading, error }: { messages: Item["messages"]; load
       {loading ? <Loading text="Loading prompt…" hints={[]} /> : null}
       {error ? <p role="alert" className="form-error">{error.message}</p> : null}
       {(messages ?? []).map((m, i) => (
-        <details key={i} className="tx-msg" open={m.role !== "system" && m.content.length <= COLLAPSE_OVER}>
+        <details key={i} className={`tx-msg tx-role-${m.role}`} open={m.role !== "system" && m.content.length <= COLLAPSE_OVER}>
           <summary><strong>{roleLabel(m.role)}</strong> <span className="muted">{preview(m.content)}</span></summary>
           <div className="tx-text">{m.content}</div>
         </details>

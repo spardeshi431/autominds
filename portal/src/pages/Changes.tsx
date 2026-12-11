@@ -31,7 +31,7 @@ function ReviewList({ runId, taskId, events }: { runId: string; taskId: number; 
         <li key={th.id} className="review-thread">
           <div className="review-head">
             <span className={`review-status review-${th.status}`}>{THREAD_STATUS[th.status] ?? th.status}</span>{" "}
-            <span className="muted">{th.severity}</span>
+            <span className={`sev sev-${th.severity}`}>{th.severity}</span>
             {th.file ? <>{" "}<code>{th.line != null ? `${th.file}:${th.line}` : th.file}</code></> : null}
             {safeHref(th.gh_url) ? <>{" "}<a href={safeHref(th.gh_url)!} target="_blank" rel="noopener noreferrer">View on GitHub</a></> : null}
           </div>
@@ -53,7 +53,20 @@ function ReviewList({ runId, taskId, events }: { runId: string; taskId: number; 
 const CHANGE_EVENTS = /^(task\.status|git\.merge|station\.enter|station\.exit|artifact\.written)$/;
 const STATUS_WORDS: Record<string, string> = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed" };
 const statusWord = (s: string) => STATUS_WORDS[s.charAt(0)] ?? "changed";
-const counts = (f: ChangedFile) => (f.additions == null || f.deletions == null ? "binary" : `+${f.additions} −${f.deletions}`);
+const fsClass = (s: string) => `file-status fs-${statusWord(s).split(" ")[0]}`;
+// "+3 −1" (or "binary") with a five-box bar like GitHub's; the bar has no text
+function Counts({ f }: { f: ChangedFile }) {
+  if (f.additions == null || f.deletions == null) return <span className="diffstat muted">binary</span>;
+  const total = f.additions + f.deletions;
+  const green = total === 0 ? 0 : Math.round((f.additions / total) * 5);
+  const red = total === 0 ? 0 : Math.min(5 - green, Math.round((f.deletions / total) * 5));
+  return (
+    <span className="diffstat">
+      <span className="ds-add">+{f.additions}</span> <span className="ds-del">−{f.deletions}</span>
+      <span className="ds-bar" aria-hidden="true">{[0, 1, 2, 3, 4].map((i) => <i key={i} className={i < green ? "a" : i < green + red ? "d" : ""} />)}</span>
+    </span>
+  );
+}
 
 function pretty(text: string): string {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
@@ -125,7 +138,7 @@ export default function Changes() {
             <li key={`${s.name}-${s.task_id ?? ""}-${i}`}>
               <strong>{s.name}</strong>
               {s.task_id != null ? <span className="muted"> #{s.task_id}</span> : null}
-              {" "}<span className={s.status === "skipped" ? "muted" : undefined}>{s.status ?? "pending"}</span>
+              {" "}<span className={`stage-status st-${s.status ?? "pending"}${s.status === "skipped" ? " muted" : ""}`}>{s.status ?? "pending"}</span>
               {s.artifacts.map((a) => (
                 <button key={a} type="button" className="btn btn-sm btn-secondary" onClick={() => setArtifact(a)}>{a}</button>
               ))}
@@ -150,10 +163,10 @@ export default function Changes() {
                     <li key={f.path}>
                       {linked ? (
                         <button type="button" className="file-link" onClick={() => select({ base: t.base_sha!, head: t.head_sha!, path: f.path })}>
-                          <span className="file-status">{statusWord(f.status)}</span> {f.path} <span className="muted">{counts(f)}</span>
+                          <span className={fsClass(f.status)}>{statusWord(f.status)}</span> {f.path} <Counts f={f} />
                         </button>
                       ) : (
-                        <span><span className="file-status">{statusWord(f.status)}</span> {f.path} <span className="muted">{counts(f)}</span></span>
+                        <span><span className={fsClass(f.status)}>{statusWord(f.status)}</span> {f.path} <Counts f={f} /></span>
                       )}
                     </li>
                   ))}
@@ -183,9 +196,9 @@ export default function Changes() {
                 <ul className="file-list" aria-label="Changed files">
                   {files.data.files.map((f) => (
                     <li key={f.path}>
-                      <span className="file-status">{statusWord(f.status)}</span>{" "}
+                      <span className={fsClass(f.status)}>{statusWord(f.status)}</span>{" "}
                       <button type="button" className="file-link" aria-current={f.path === path ? "true" : undefined} onClick={() => select({ path: f.path })}>{f.path}</button>{" "}
-                      <span className="muted">{counts(f)}</span>
+                      <Counts f={f} />
                       {f.status.charAt(0) !== "D" ? (
                         <>{" "}<Link to={`/runs/${encodeURIComponent(id)}/repo?${new URLSearchParams({ ref: head, path: f.path })}`}>View file</Link></>
                       ) : null}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { getRun, getTranscript, getTranscriptAgents } from "../api";
@@ -14,6 +14,9 @@ const LIVE_DEBOUNCE_MS = 750;
 // still lands in its place (the server returns them in order; the re-read tail replaces ours)
 const OVERLAP = 20;
 const TRANSCRIPT_EVENTS = /^(llm\.call|tool\.command|hands\.step|station\.|gate\.result|review\.verdict|decision|error|escalation|fallback|task\.status|human\.|git\.merge|change_request\.)/;
+
+// a stable colour per agent for its avatar
+const hue = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
 
 function counts(a: TranscriptAgent): string {
   const parts = [`${a.calls} calls`, `${a.commands} commands`];
@@ -129,6 +132,7 @@ export default function Transcripts() {
           <nav className="card tx-agents" aria-label="Agents">
             {list.map((a) => (
               <button key={a.agent} type="button" className="tx-agent" aria-pressed={a.agent === agent}
+                data-initials={a.agent.slice(0, 2).toUpperCase()} style={{ "--hue": hue(a.agent) } as CSSProperties}
                 onClick={() => select({ agent: a.agent })}>
                 <strong>{a.agent}</strong>
                 <span className="muted">{counts(a)}</span>

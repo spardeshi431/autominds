@@ -1,5 +1,9 @@
 import { useState } from "react";
+import { bytes } from "../format";
 import type { RepoTreeEntry } from "../types";
+
+// short type badge drawn by CSS from data-ext (no text in the DOM)
+const ext = (name: string) => { const i = name.lastIndexOf("."); return (i > 0 ? name.slice(i + 1) : name).slice(0, 4).toLowerCase(); };
 
 interface Node { name: string; path: string; size?: number | null; children?: Node[] }
 
@@ -39,7 +43,8 @@ function Level({ nodes, selected, onSelect, open, toggle }: {
       ) : (
         <li key={n.path}>
           <button type="button" className="ft-item" aria-current={n.path === selected ? "true" : undefined} onClick={() => onSelect(n.path)}>
-            {n.name}{n.size != null ? <span className="muted"> {n.size}</span> : null}
+            <span className="ft-icon" data-ext={ext(n.name)} aria-hidden="true" />
+            <span className="ft-name">{n.name}</span>{n.size != null ? <span className="ft-size"> {bytes(n.size)}</span> : null}
           </button>
         </li>
       ))}

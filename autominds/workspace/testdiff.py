@@ -181,9 +181,9 @@ def _file_found(repo: Path, value: str) -> bool:
 def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = None,
                    run_id: str | None = None, task_id: int | None = None,
                    errors: list[str] | None = None) -> list[str]:
-    """Ids of contract items not found: files must exist; routes, symbols, fields, flags and
-    single-token items must appear in a non-test, non-doc file, normalised by kind (see
-    `_grep_args`). Response shapes and prose are not grepped.
+    """Ids of contract items not found: files must exist; routes, symbols, fields and
+    single-token items must appear in a non-test, non-doc file, flags in any non-test file,
+    normalised by kind (see `_grep_args`). Response shapes and prose are not grepped.
 
     With `shell`, git grep is audited (agent "gate"). A grep error (exit > 1) counts the item as
     missing and, if `errors` is given, its id is appended there.
@@ -208,7 +208,10 @@ def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = 
                     errors.append(item.id)
                 found = False
             else:
-                found = any(not is_test_file(f) and not f.lower().endswith(DOC_SUFFIXES)
+                # a flag may belong to the run command, documented in the README or a run
+                # config rather than parsed by the code: any non-test file counts for it
+                docs_ok = item.kind == "cli_flag"
+                found = any(not is_test_file(f) and (docs_ok or not f.lower().endswith(DOC_SUFFIXES))
                             for f in out.splitlines())
         if not found:
             missing.append(item.id)

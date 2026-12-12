@@ -141,7 +141,8 @@ def contract_repo(tmp_path):
     repo = tmp_path / "contract-repo"
     files = {"app/main.py": FASTAPI, "web/links.py": FLASK, "src/app.js": EXPRESS,
              "src/main/java/ItemController.java": SPRING, "cli.py": CLI, "cmd/server/main.go": GO,
-             "README.md": "curl -X DELETE localhost:8000/archive/{id}\nuse `purge_all()`\n",
+             "README.md": "curl -X DELETE localhost:8000/archive/{id}\nuse `purge_all()`\n"
+                          "    uvicorn app.main:app --reload-delay 1\n",
              "tests/test_routes.py": '@app.get("/only-in-tests")\ndef helper_only_in_tests(): ...\n'}
     for rel, text in files.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -187,6 +188,8 @@ def contract_repo(tmp_path):
     ("other", "`$PORT`"),
     ("symbol", "${PORT}"),
     ("other", "${PORT:-8080}"),
+    # a flag of the run command lives in the README or a run config, not in the code
+    ("cli_flag", "--reload-delay"),
     ("other", "The service listens on the port given by the PORT environment variable"),
     ("file", "./app/main.py"),
     ("file", "src/main/java/*.java"),

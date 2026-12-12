@@ -1,3 +1,5 @@
+import json
+
 import jinja2
 import pytest
 from pydantic import BaseModel
@@ -202,8 +204,18 @@ def test_json_cut_off_reply_retries_with_a_doubled_budget(bus):
     out = LLM(gw, "r1", _models()).json("analyst", [{"role": "user", "content": "go"}], Out)
     assert out == Out(name="a", count=1)
     assert [r["max_tokens"] for r in gw.requests] == [8192, 16384]
+    # the same question again, only with room to finish: an empty assistant turn and a note about
+    # "the required schema" made nemotron reply with the schema itself
+    assert gw.requests[1]["messages"] == [{"role": "user", "content": "go"}]
+
+
+def test_a_reply_that_is_the_schema_itself_is_told_so(bus):
+    echo = json.dumps(Out.model_json_schema())
+    gw = CutGateway(bus, [(echo, "stop"), (GOOD, "stop")])
+    out = LLM(gw, "r1", _models()).json("analyst", [{"role": "user", "content": "go"}], Out)
+    assert out == Out(name="a", count=1)
     retry = gw.requests[1]["messages"][-1]["content"]
-    assert "cut off" in retry and "token limit" in retry
+    assert "the JSON schema itself" in retry and "not the schema" in retry
 
 
 def test_json_raised_budget_stays_inside_the_model_context(bus):

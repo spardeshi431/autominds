@@ -84,6 +84,19 @@ def extract_json(text: str) -> Any:
         raise ValueError(f"no parsable JSON in reply: {text[:200]!r}") from None
 
 
+SCHEMA_ECHO = ("You replied with the JSON schema itself. Reply with the JSON object that the "
+               "schema describes, filled in with your answer, not the schema.")
+
+
+def _is_schema(raw: str) -> bool:
+    try:
+        data = extract_json(raw)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and (
+        "$defs" in data or (data.get("type") == "object" and "properties" in data))
+
+
 class LLM:
     def __init__(self, gateway: Gateway, run_id: str, models: ModelsConfig):
         self.gateway, self.run_id, self.models = gateway, run_id, models
@@ -169,18 +182,14 @@ class LLM:
             try:
                 return schema.model_validate(extract_json(raw)), raw, ""
             except ValidationError as e:
-                errors = [f"{'.'.join(map(str, d['loc'])) or '(root)'}: {d['msg']}" for d in e.errors()]
+                errors = ([SCHEMA_ECHO] if _is_schema(raw) else
+                          [f"{'.'.join(map(str, d['loc'])) or '(root)'}: {d['msg']}" for d in e.errors()])
             except ValueError as e:
                 errors = [f"Reply is not valid JSON: {e}"]
             if n == 0 and finish == CUT_OFF:
+                # the same question with room to finish: an empty assistant turn plus a note about
+                # "the required schema" got the schema itself back from a reasoning model
                 budget = self._learn(key, msgs, budget)
-                msgs = msgs + [
-                    {"role": "assistant", "content": raw},
-                    {"role": "user", "content": (
-                        "Your previous reply was cut off at the token limit before the JSON was "
-                        "complete. Think briefly, then reply with only the complete JSON, "
-                        "matching the required schema.")},
-                ]
             elif n == 0:
                 msgs = msgs + [
                     {"role": "assistant", "content": raw},

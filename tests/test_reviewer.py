@@ -274,3 +274,24 @@ def test_reviewer_prompt_keeps_later_work_done_early(ctx_factory):
     p = ctx.llm.calls[0]["messages"][0]["content"]
     assert "never ask to remove working code or its tests because a later task covers them" in p
     assert "Set `approved` false only when the change weakens or removes an existing check" in p
+
+
+TESTS_ONLY = "diff --git a/tests/test_calc.py b/tests/test_calc.py\n+def test_divide(): ...\n"
+CODE_TOO = TESTS_ONLY + "diff --git a/calc/ops.py b/calc/ops.py\n+def divide(): ...\n"
+
+
+@pytest.mark.parametrize("diff, tests, missing, said", [
+    (TESTS_ONLY, (14, 0), [], True),
+    (CODE_TOO, (14, 0), [], False),     # it changes code: judge the code
+    (TESTS_ONLY, (13, 1), [], False),   # a failing suite proves nothing
+    (TESTS_ONLY, (14, 0), ["C-1"], False),
+])
+def test_reviewer_is_told_when_earlier_tasks_already_built_the_goal(ctx_factory, diff, tests, missing, said):
+    """py-cli-expenses task 5: its goal said "update expenses/cli.py", task 3 had already done it,
+    and the reviewer blocked a tests-only diff as "no implementation change" despite the gate."""
+    ctx = ctx_factory()
+    ctx.llm.script["reviewer"] = [Review(verdict="approve", summary="ok")]
+    gate = _gate().model_copy(update={"tests": _tests(*tests), "contract_missing": missing})
+    run_reviewer(ctx, _task(), _spec(), diff, gate, "", "qwen3-coder", 1)
+    p = ctx.llm.calls[0]["messages"][0]["content"]
+    assert ("the code its goal describes is already in the repository" in p) is said

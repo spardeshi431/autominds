@@ -24,6 +24,7 @@ These tasks come after this one. Do not ask for their work here.
 - lint: {{ lint }}
 {% if tests_line %}- tests: {{ tests_line }}
 {% endif %}{% if verified %}- contract items found in the code: {{ verified }}
+{% endif %}{% if already_built %}- this change edits only test files: the code its goal describes is already in the repository (an earlier task built it; every contract item above was found and the whole suite passes). Judge whether the new tests check this task's acceptance criteria; never ask for code that is already there.
 {% endif %}
 {% if modified_existing %}## Existing tests modified in this change
 {% for f in modified_existing %}- {{ f }}

@@ -18,6 +18,7 @@ from autominds.prompts import render
 from autominds.review_threads import Thread
 from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult
+from autominds.workspace.testdiff import is_test_file
 
 AGENT = "reviewer"
 DIFF_LIMIT = 30_000
@@ -107,6 +108,20 @@ def _tests_line(gate: GateResult) -> str:
             "(the whole suite, earlier tasks' tests included)")
 
 
+_DIFF_FILE = re.compile(r"^diff --git a/\S+ b/(\S+)", re.MULTILINE)
+
+
+def _already_built(diff: str, task: PlanTask, gate: GateResult) -> bool:
+    """The change edits only test files, the gate found every contract item of the task and the
+    whole suite passes: an earlier task built what this one's goal describes. A reviewer reading
+    "update cli.py" over a tests-only diff otherwise asks for the code that is already there."""
+    files = _DIFF_FILE.findall(diff)
+    t = gate.tests
+    return (bool(files) and all(is_test_file(f) for f in files) and bool(task.contract_items)
+            and not gate.contract_missing and t is not None and t.parsed_from != "exit_code"
+            and t.passed > 0 and t.failed + t.errors == 0)
+
+
 def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: GateResult,
                  checklist: str, developer_model_key: str, round_no: int,
                  open_threads: list[Thread] | None = None,
@@ -121,6 +136,7 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
     try:
         acs_by_id = {a.id: a for a in spec.acceptance}
         contract_by_id = {c.id: c for c in spec.contract}
+        already_built = _already_built(diff, task, gate)
         if len(diff) > DIFF_LIMIT:
             diff = diff[:DIFF_LIMIT] + "\n…[diff truncated]"
         modified = list(gate.test_changes.modified_existing)
@@ -135,7 +151,7 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
             lint="not run" if gate.lint_ok is None else
             f"{'ok' if gate.lint_ok else 'failed'}\n{gate.lint_output}".rstrip(),
             threads=threads, open_threads=open_threads or [],
-            tests_line=_tests_line(gate),
+            tests_line=_tests_line(gate), already_built=already_built,
             verified=", ".join(i for i in task.contract_items
                                if i in contract_by_id and i not in gate.contract_missing))
         error: str | None = None

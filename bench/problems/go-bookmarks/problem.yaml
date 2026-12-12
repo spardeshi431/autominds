@@ -1,0 +1,10 @@
+name: go-bookmarks
+repo_dir: repo
+problem_file: problem.md
+change_request_file: change_request.md
+change_request_after_min: 20
+time_budget_min: 60
+hidden_tests_dir: hidden_tests
+hidden_copy_to: internal/bookmarks
+hidden_cmd: "go test -json -count=1 ./internal/bookmarks/ -run Hidden"
+needs_deploy: false

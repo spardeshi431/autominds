@@ -1,0 +1,150 @@
+diff --git a/README.md b/README.md
+index 84aeb79..f10cd66 100644
+--- a/README.md
++++ b/README.md
+@@ -15,4 +15,7 @@ CLI, not a server. Run from the repo root (no install needed):
+     python3 -m expenses --db expenses.json list [--category food]
+ 
+ The data file is `--db PATH`, else `$EXPENSES_DB`, else `./expenses.json`.
++    python3 -m expenses --db expenses.json report --month 2026-12 [--format json|table]
++    python3 -m expenses --db expenses.json budget set food 100
++
+ Invalid input exits with code 2 and a message on stderr.
+diff --git a/expenses/cli.py b/expenses/cli.py
+index acbdcbb..a65c6b8 100644
+--- a/expenses/cli.py
++++ b/expenses/cli.py
+@@ -1,4 +1,5 @@
+ import argparse
++import json
+ import sys
+ 
+ from expenses import store
+@@ -15,9 +16,27 @@ def build_parser() -> argparse.ArgumentParser:
+     a.add_argument("--note", default="")
+     ls = sub.add_parser("list", help="list expenses ordered by date")
+     ls.add_argument("--category")
++    r = sub.add_parser("report", help="per-category totals for a month")
++    r.add_argument("--month", required=True)
++    r.add_argument("--format", choices=["json", "table"], default="json")
++    b = sub.add_parser("budget", help="manage budgets").add_subparsers(dest="bcmd", required=True)
++    bs = b.add_parser("set", help="set a category budget")
++    bs.add_argument("category")
++    bs.add_argument("amount")
+     return p
+ 
+ 
++def render_table(rep: dict) -> str:
++    lines = [f"Report {rep['month']}"]
++    for c in rep["categories"]:
++        extra = ""
++        if c["budget"] is not None:
++            extra = f"  budget {c['budget']}" + ("  OVER" if c["over_budget"] else "")
++        lines.append(f"{c['category']:<20}{c['total']:>12}{extra}")
++    lines.append(f"{'TOTAL':<20}{rep['total']:>12}")
++    return "\n".join(lines)
++
++
+ def main(argv: list[str] | None = None) -> int:
+     args = build_parser().parse_args(argv)
+     path = store.db_path(args.db)
+@@ -33,6 +52,13 @@ def main(argv: list[str] | None = None) -> int:
+         elif args.cmd == "list":
+             for e in store.list_expenses(data, args.category):
+                 print(f"{e['date']}\t{e['category']}\t{e['amount']}\t{e['note']}")
++        elif args.cmd == "budget":
++            store.set_budget(data, args.category, store.parse_amount(args.amount))
++            store.save(path, data)
++            print(f"budget {args.category} {data['budgets'][args.category]}")
++        elif args.cmd == "report":
++            rep = store.month_report(data, store.parse_month(args.month))
++            print(json.dumps(rep) if args.format == "json" else render_table(rep))
+     except ValueError as exc:
+         print(f"error: {exc}", file=sys.stderr)
+         return 2
+diff --git a/expenses/store.py b/expenses/store.py
+index cb55435..fe97e10 100644
+--- a/expenses/store.py
++++ b/expenses/store.py
+@@ -2,6 +2,7 @@
+ 
+ import json
+ import os
++import re
+ from datetime import date
+ from decimal import Decimal, InvalidOperation
+ from pathlib import Path
+@@ -32,8 +33,11 @@ def parse_date(text: str) -> str:
+ 
+ def load(path: Path) -> dict:
+     if not path.exists():
+-        return {"expenses": []}
+-    return json.loads(path.read_text())
++        return {"expenses": [], "budgets": {}}
++    data = json.loads(path.read_text())
++    data.setdefault("expenses", [])
++    data.setdefault("budgets", {})
++    return data
+ 
+ 
+ def save(path: Path, data: dict) -> None:
+@@ -49,3 +53,31 @@ def add_expense(data: dict, amount: Decimal, category: str, day: str, note: str
+ def list_expenses(data: dict, category: str | None = None) -> list[dict]:
+     items = [e for e in data["expenses"] if category is None or e["category"] == category]
+     return sorted(items, key=lambda e: e["date"])
++
++
++def set_budget(data: dict, category: str, amount: Decimal) -> None:
++    data["budgets"][category] = str(amount)
++
++
++def parse_month(text: str) -> str:
++    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", text):
++        raise ValueError(f"invalid month: {text!r} (want YYYY-MM)")
++    return text
++
++
++def month_report(data: dict, month: str) -> dict:
++    totals: dict[str, Decimal] = {}
++    for e in data["expenses"]:
++        if e["date"].startswith(month + "-"):
++            totals[e["category"]] = totals.get(e["category"], Decimal("0")) + Decimal(e["amount"])
++    rows = []
++    for cat in sorted(totals):
++        budget = data["budgets"].get(cat)
++        rows.append({
++            "category": cat,
++            "total": str(totals[cat].quantize(CENT)),
++            "budget": budget,
++            "over_budget": budget is not None and totals[cat] > Decimal(budget),
++        })
++    grand = sum(totals.values(), Decimal("0")).quantize(CENT)
++    return {"month": month, "categories": rows, "total": str(grand)}
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index a99552e..9e1efd0 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -34,3 +34,23 @@ def test_list_filters_by_category(tmp_path):
+ def test_bad_amount_exits_2(tmp_path):
+     r = run(tmp_path / "db.json", "add", "--amount", "x", "--category", "a", "--date", "2026-12-01")
+     assert r.returncode == 2 and r.stderr
++
++
++def test_report_and_budget(tmp_path):
++    import json
++    db = tmp_path / "db.json"
++    run(db, "add", "--amount", "0.10", "--category", "b", "--date", "2026-12-01")
++    run(db, "add", "--amount", "0.20", "--category", "b", "--date", "2026-12-02")
++    assert run(db, "budget", "set", "b", "0.25").returncode == 0
++    out = json.loads(run(db, "report", "--month", "2026-12").stdout)
++    assert out["categories"] == [
++        {"category": "b", "total": "0.30", "budget": "0.25", "over_budget": True}
++    ]
++    assert out["total"] == "0.30"
++    t = run(db, "report", "--month", "2026-12", "--format", "table")
++    assert "b" in t.stdout and "0.30" in t.stdout
++
++
++def test_report_invalid_month(tmp_path):
++    r = run(tmp_path / "db.json", "report", "--month", "2026-13")
++    assert r.returncode == 2 and r.stderr and not r.stdout

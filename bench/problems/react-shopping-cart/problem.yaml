@@ -1,0 +1,10 @@
+name: react-shopping-cart
+repo_dir: repo
+problem_file: problem.md
+change_request_file: change_request.md
+change_request_after_min: 20
+time_budget_min: 60
+hidden_tests_dir: hidden_tests
+hidden_copy_to: hidden_tests
+hidden_cmd: "npx vitest run --environment jsdom hidden_tests"
+needs_deploy: false

@@ -136,14 +136,27 @@ def test_bench_needs_deploy_without_healthy_deploy_scores_zero(orch_env):
                         (result.run_id,))
 
 
-def test_load_problem_resolves_paths_and_accepts_null_cr():
+def test_load_problem_resolves_paths_and_accepts_null_cr(tmp_path):
     probs = REPO_ROOT / "bench" / "problems"
     py = load_problem(probs / "py-todo-api")
     assert py.repo_dir == (probs / "py-todo-api" / "repo").resolve()
     assert py.change_request_file.name == "change_request.md" and py.change_request_after_min == 20
-    java = load_problem(probs / "java-inventory")
-    assert java.change_request_file is None and java.change_request_after_min is None
+    assert load_problem(probs / "java-inventory").change_request_after_min == 25
     assert load_problem(probs / "greenfield-shortener").needs_deploy is True
+    (tmp_path / "problem.yaml").write_text(
+        "name: no-cr\nrepo_dir: repo\nproblem_file: problem.md\nchange_request_file: null\n"
+        "change_request_after_min: null\ntime_budget_min: 10\nhidden_tests_dir: hidden\n"
+        "hidden_copy_to: hidden\nhidden_cmd: 'true'\n")
+    no_cr = load_problem(tmp_path)
+    assert no_cr.change_request_file is None and no_cr.change_request_after_min is None
+
+
+def test_every_bench_problem_loads():
+    for d in sorted((REPO_ROOT / "bench" / "problems").iterdir()):
+        p = load_problem(d)
+        assert p.repo_dir.is_dir() and p.problem_file.is_file() and p.hidden_tests_dir.is_dir(), d
+        assert (p.change_request_file is None) == (p.change_request_after_min is None), d
+        assert p.change_request_file is None or p.change_request_file.is_file(), d
 
 
 def test_parse_hidden_reads_surefire_reports(tmp_path):

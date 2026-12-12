@@ -1,0 +1,308 @@
+diff --git a/README.md b/README.md
+index 2130ca1..bcfb7ca 100644
+--- a/README.md
++++ b/README.md
+@@ -18,7 +18,9 @@ created when `app.main` is imported.
+   `app/schemas.py` Pydantic models, `app/routers/` endpoints.
+ 
+ ## API
+-- `POST /products {name, price_cents}` -> 201; `GET /products`, `GET /products/{id}`,
++- `POST /products {name, price_cents, stock?}` -> 201; `GET /products`, `GET /products/{id}`,
+   `PUT /products/{id}`, `DELETE /products/{id}` (204); 404 if missing
+-- `POST /orders {items:[{product_id, quantity}]}` -> 201 order (unknown product -> 404,
+-  bad quantity or empty items -> 422); `GET /orders`, `GET /orders/{id}`
++- `POST /orders {items:[{product_id, quantity}], discount_code?}` -> 201 order (unknown product
++  -> 404, bad quantity/empty items/unknown code -> 422, insufficient stock -> 409)
++- `POST /orders/{id}/pay|ship|cancel` (409 on an invalid transition)
++- `GET /orders?status=&limit=&offset=` -> `{items, total}`, `GET /orders/{id}`
+diff --git a/app/models.py b/app/models.py
+index 54b529d..b062f76 100644
+--- a/app/models.py
++++ b/app/models.py
+@@ -10,6 +10,7 @@ class Product(Base):
+     id: Mapped[int] = mapped_column(primary_key=True)
+     name: Mapped[str] = mapped_column(String(200))
+     price_cents: Mapped[int]
++    stock: Mapped[int] = mapped_column(default=0)
+ 
+ 
+ class Order(Base):
+@@ -17,10 +18,15 @@ class Order(Base):
+ 
+     id: Mapped[int] = mapped_column(primary_key=True)
+     status: Mapped[str] = mapped_column(String(20), default="pending")
++    discount_cents: Mapped[int] = mapped_column(default=0)
+     items: Mapped[list["OrderItem"]] = relationship(
+         back_populates="order", cascade="all, delete-orphan", order_by="OrderItem.id"
+     )
+ 
++    @property
++    def total_cents(self) -> int:
++        return sum(i.quantity * i.unit_price_cents for i in self.items) - self.discount_cents
++
+ 
+ class OrderItem(Base):
+     __tablename__ = "order_items"
+diff --git a/app/routers/orders.py b/app/routers/orders.py
+index 4c54452..51b33b0 100644
+--- a/app/routers/orders.py
++++ b/app/routers/orders.py
+@@ -1,21 +1,47 @@
+-from fastapi import APIRouter, Depends, HTTPException
+-from sqlalchemy import select
++from collections import Counter
++from typing import Literal
++
++from fastapi import APIRouter, Depends, HTTPException, Query
++from sqlalchemy import func, select
+ from sqlalchemy.orm import Session
+ 
+ from app.db import get_db
+ from app.models import Order, OrderItem, Product
+-from app.schemas import OrderIn, OrderOut
++from app.schemas import OrderIn, OrderList, OrderOut
+ 
+ router = APIRouter(prefix="/orders", tags=["orders"])
+ 
++DISCOUNT_PERCENT = {"SAVE10": 10}
++
++TRANSITIONS = {
++    "pay": ("pending", "paid"),
++    "ship": ("paid", "shipped"),
++}
++
++
++def _get_order(db: Session, order_id: int) -> Order:
++    order = db.get(Order, order_id)
++    if order is None:
++        raise HTTPException(404, "order not found")
++    return order
++
+ 
+ @router.post("", status_code=201, response_model=OrderOut)
+ def create_order(body: OrderIn, db: Session = Depends(get_db)):
++    percent = 0
++    if body.discount_code is not None:
++        if body.discount_code not in DISCOUNT_PERCENT:
++            raise HTTPException(422, "unknown discount code")
++        percent = DISCOUNT_PERCENT[body.discount_code]
+     order = Order(status="pending")
++    wanted: Counter[int] = Counter()
++    products: dict[int, Product] = {}
+     for line in body.items:
+-        product = db.get(Product, line.product_id)
++        product = products.get(line.product_id) or db.get(Product, line.product_id)
+         if product is None:
+             raise HTTPException(404, f"product {line.product_id} not found")
++        products[product.id] = product
++        wanted[product.id] += line.quantity
+         order.items.append(
+             OrderItem(
+                 product_id=product.id,
+@@ -23,19 +49,66 @@ def create_order(body: OrderIn, db: Session = Depends(get_db)):
+                 unit_price_cents=product.price_cents,
+             )
+         )
++    for pid, qty in wanted.items():
++        if products[pid].stock < qty:
++            raise HTTPException(409, f"insufficient stock for product {pid}")
++    for pid, qty in wanted.items():
++        products[pid].stock -= qty
++    subtotal = sum(i.quantity * i.unit_price_cents for i in order.items)
++    order.discount_cents = subtotal * percent // 100
+     db.add(order)
+     db.commit()
+     return order
+ 
+ 
+-@router.get("", response_model=list[OrderOut])
+-def list_orders(db: Session = Depends(get_db)):
+-    return db.scalars(select(Order).order_by(Order.id)).all()
++@router.get("", response_model=OrderList)
++def list_orders(
++    status: Literal["pending", "paid", "shipped", "cancelled"] | None = None,
++    limit: int = Query(20, ge=1, le=100),
++    offset: int = Query(0, ge=0),
++    db: Session = Depends(get_db),
++):
++    query = select(Order)
++    count = select(func.count()).select_from(Order)
++    if status is not None:
++        query = query.where(Order.status == status)
++        count = count.where(Order.status == status)
++    items = db.scalars(query.order_by(Order.id).limit(limit).offset(offset)).all()
++    return {"items": items, "total": db.scalar(count)}
+ 
+ 
+ @router.get("/{order_id}", response_model=OrderOut)
+ def get_order(order_id: int, db: Session = Depends(get_db)):
+-    order = db.get(Order, order_id)
+-    if order is None:
+-        raise HTTPException(404, "order not found")
++    return _get_order(db, order_id)
++
++
++def _transition(db: Session, order_id: int, action: str) -> Order:
++    order = _get_order(db, order_id)
++    src, dst = TRANSITIONS[action]
++    if order.status != src:
++        raise HTTPException(409, f"cannot {action} an order that is {order.status}")
++    order.status = dst
++    db.commit()
++    return order
++
++
++@router.post("/{order_id}/pay", response_model=OrderOut)
++def pay_order(order_id: int, db: Session = Depends(get_db)):
++    return _transition(db, order_id, "pay")
++
++
++@router.post("/{order_id}/ship", response_model=OrderOut)
++def ship_order(order_id: int, db: Session = Depends(get_db)):
++    return _transition(db, order_id, "ship")
++
++
++@router.post("/{order_id}/cancel", response_model=OrderOut)
++def cancel_order(order_id: int, db: Session = Depends(get_db)):
++    order = _get_order(db, order_id)
++    if order.status not in ("pending", "paid"):
++        raise HTTPException(409, f"cannot cancel an order that is {order.status}")
++    for item in order.items:
++        db.get(Product, item.product_id).stock += item.quantity
++    order.status = "cancelled"
++    db.commit()
+     return order
+diff --git a/app/schemas.py b/app/schemas.py
+index 07cf3cf..aa1d910 100644
+--- a/app/schemas.py
++++ b/app/schemas.py
+@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
+ class ProductIn(BaseModel):
+     name: str = Field(min_length=1)
+     price_cents: int = Field(ge=0)
++    stock: int = Field(default=0, ge=0)
+ 
+ 
+ class ProductOut(ProductIn):
+@@ -18,6 +19,7 @@ class OrderItemIn(BaseModel):
+ 
+ class OrderIn(BaseModel):
+     items: list[OrderItemIn] = Field(min_length=1)
++    discount_code: str | None = None
+ 
+ 
+ class OrderItemOut(BaseModel):
+@@ -32,3 +34,10 @@ class OrderOut(BaseModel):
+     id: int
+     status: str
+     items: list[OrderItemOut]
++    total_cents: int
++    discount_cents: int
++
++
++class OrderList(BaseModel):
++    items: list[OrderOut]
++    total: int
+diff --git a/tests/test_orders.py b/tests/test_orders.py
+index f273f29..33810b3 100644
+--- a/tests/test_orders.py
++++ b/tests/test_orders.py
+@@ -1,21 +1,76 @@
+-def mk_product(client, price=100):
+-    return client.post("/products", json={"name": "p", "price_cents": price}).json()
++def mk_product(client, price=100, stock=10):
++    return client.post("/products", json={"name": "p", "price_cents": price, "stock": stock}).json()
++
++
++def order(client, *lines, **extra):
++    items = [{"product_id": p["id"], "quantity": q} for p, q in lines]
++    return client.post("/orders", json={"items": items, **extra})
++
++
++def stock(client, p):
++    return client.get(f"/products/{p['id']}").json()["stock"]
+ 
+ 
+ def test_create_and_get_order(client):
+     p = mk_product(client, 250)
+-    r = client.post("/orders", json={"items": [{"product_id": p["id"], "quantity": 2}]})
++    r = order(client, (p, 2))
+     assert r.status_code == 201
+     o = r.json()
+-    assert o["status"] == "pending"
++    assert o["status"] == "pending" and o["total_cents"] == 500 and o["discount_cents"] == 0
+     assert o["items"] == [{"product_id": p["id"], "quantity": 2, "unit_price_cents": 250}]
+     assert client.get(f"/orders/{o['id']}").json() == o
+-    assert len(client.get("/orders").json()) == 1
+ 
+ 
+ def test_order_validation(client):
+     p = mk_product(client)
+     assert client.post("/orders", json={"items": []}).status_code == 422
+-    assert client.post("/orders", json={"items": [{"product_id": p["id"], "quantity": 0}]}).status_code == 422
++    assert order(client, (p, 0)).status_code == 422
+     assert client.post("/orders", json={"items": [{"product_id": 999, "quantity": 1}]}).status_code == 404
+     assert client.get("/orders/999").status_code == 404
++
++
++def test_stock_decrements_and_rejects(client):
++    a, b = mk_product(client, stock=3), mk_product(client, stock=1)
++    assert order(client, (a, 2)).status_code == 201
++    assert stock(client, a) == 1
++    r = order(client, (a, 1), (b, 2))
++    assert r.status_code == 409 and "detail" in r.json()
++    assert (stock(client, a), stock(client, b)) == (1, 1)
++    assert client.get("/orders").json()["total"] == 1
++
++
++def test_lifecycle_and_cancel_restores_stock(client):
++    p = mk_product(client, stock=5)
++    oid = order(client, (p, 3)).json()["id"]
++    assert client.post(f"/orders/{oid}/ship").status_code == 409
++    assert client.post(f"/orders/{oid}/pay").json()["status"] == "paid"
++    assert client.post(f"/orders/{oid}/pay").status_code == 409
++    assert client.post(f"/orders/{oid}/ship").json()["status"] == "shipped"
++    assert client.post(f"/orders/{oid}/cancel").status_code == 409
++    oid2 = order(client, (p, 2)).json()["id"]
++    assert stock(client, p) == 0
++    assert client.post(f"/orders/{oid2}/cancel").json()["status"] == "cancelled"
++    assert stock(client, p) == 2
++    assert client.post(f"/orders/{oid2}/cancel").status_code == 409
++    assert client.post("/orders/999/pay").status_code == 404
++
++
++def test_listing_filter_and_paging(client):
++    p = mk_product(client, stock=50)
++    ids = [order(client, (p, 1)).json()["id"] for _ in range(5)]
++    client.post(f"/orders/{ids[1]}/pay")
++    body = client.get("/orders", params={"limit": 2, "offset": 1}).json()
++    assert body["total"] == 5 and [o["id"] for o in body["items"]] == ids[1:3]
++    body = client.get("/orders", params={"status": "paid"}).json()
++    assert body["total"] == 1 and body["items"][0]["id"] == ids[1]
++    assert client.get("/orders", params={"limit": 0}).status_code == 422
++    assert client.get("/orders", params={"status": "bogus"}).status_code == 422
++
++
++def test_discount_code(client):
++    p = mk_product(client, 333, stock=10)
++    o = order(client, (p, 1), discount_code="SAVE10").json()
++    assert o["discount_cents"] == 33 and o["total_cents"] == 300
++    r = order(client, (p, 1), discount_code="NOPE")
++    assert r.status_code == 422
++    assert stock(client, p) == 9
+diff --git a/tests/test_products.py b/tests/test_products.py
+index dfd5998..30790ab 100644
+--- a/tests/test_products.py
++++ b/tests/test_products.py
+@@ -13,3 +13,11 @@ def test_product_crud(client):
+ 
+ def test_invalid_product(client):
+     assert client.post("/products", json={"name": "x", "price_cents": -1}).status_code == 422
++
++
++def test_product_stock_default_and_set(client):
++    p = client.post("/products", json={"name": "a", "price_cents": 1}).json()
++    assert p["stock"] == 0
++    p = client.post("/products", json={"name": "b", "price_cents": 1, "stock": 5}).json()
++    assert client.get(f"/products/{p['id']}").json()["stock"] == 5
++    assert client.post("/products", json={"name": "c", "price_cents": 1, "stock": -1}).status_code == 422

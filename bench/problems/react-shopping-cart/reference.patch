@@ -1,0 +1,276 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index d46b9b0..ec5418e 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -8,8 +8,8 @@ export default function App() {
+   return (
+     <main>
+       <h1>Shop</h1>
+-      <ProductList onAdd={(product) => dispatch({ type: 'add', product })} />
+-      <Cart lines={lines} />
++      <ProductList lines={lines} onAdd={(product) => dispatch({ type: 'add', product })} />
++      <Cart lines={lines} dispatch={dispatch} />
+     </main>
+   );
+ }
+diff --git a/src/cartReducer.ts b/src/cartReducer.ts
+index 4c4e92c..4158fdf 100644
+--- a/src/cartReducer.ts
++++ b/src/cartReducer.ts
+@@ -1,5 +1,8 @@
+ import type { Product } from './products';
+ 
++export const MAX_QUANTITY = 5;
++export const COUPONS: Record<string, number> = { SAVE10: 10 };
++
+ export interface CartLine {
+   product: Product;
+   quantity: number;
+@@ -7,19 +10,35 @@ export interface CartLine {
+ 
+ export type CartState = CartLine[];
+ 
+-export type CartAction = { type: 'add'; product: Product };
++export type CartAction =
++  | { type: 'add'; product: Product }
++  | { type: 'increment'; productId: number }
++  | { type: 'decrement'; productId: number }
++  | { type: 'remove'; productId: number };
+ 
+ export function cartReducer(state: CartState, action: CartAction): CartState {
+   switch (action.type) {
+     case 'add': {
+       const existing = state.find((l) => l.product.id === action.product.id);
+       if (existing) {
+-        return state.map((l) =>
+-          l.product.id === action.product.id ? { ...l, quantity: l.quantity + 1 } : l,
+-        );
++        return cartReducer(state, { type: 'increment', productId: action.product.id });
+       }
+       return [...state, { product: action.product, quantity: 1 }];
+     }
++    case 'increment':
++      return state.map((l) =>
++        l.product.id === action.productId && l.quantity < MAX_QUANTITY
++          ? { ...l, quantity: l.quantity + 1 }
++          : l,
++      );
++    case 'decrement':
++      return state.map((l) =>
++        l.product.id === action.productId && l.quantity > 1
++          ? { ...l, quantity: l.quantity - 1 }
++          : l,
++      );
++    case 'remove':
++      return state.filter((l) => l.product.id !== action.productId);
+     default:
+       return state;
+   }
+@@ -28,3 +47,16 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+ export function itemCount(state: CartState): number {
+   return state.reduce((n, l) => n + l.quantity, 0);
+ }
++
++export function lineTotal(line: CartLine): number {
++  return line.product.priceCents * line.quantity;
++}
++
++export function subtotal(state: CartState): number {
++  return state.reduce((n, l) => n + lineTotal(l), 0);
++}
++
++export function discountFor(state: CartState, coupon: string | null): number {
++  const pct = coupon ? COUPONS[coupon] : undefined;
++  return pct ? Math.round((subtotal(state) * pct) / 100) : 0;
++}
+diff --git a/src/components/Cart.tsx b/src/components/Cart.tsx
+index 590346c..9396b96 100644
+--- a/src/components/Cart.tsx
++++ b/src/components/Cart.tsx
+@@ -1,11 +1,38 @@
++import { useState } from 'react';
+ import { formatPrice } from '../products';
+-import { itemCount, type CartState } from '../cartReducer';
++import {
++  MAX_QUANTITY,
++  COUPONS,
++  discountFor,
++  itemCount,
++  lineTotal,
++  subtotal,
++  type CartAction,
++  type CartState,
++} from '../cartReducer';
+ 
+ interface Props {
+   lines: CartState;
++  dispatch: (action: CartAction) => void;
+ }
+ 
+-export default function Cart({ lines }: Props) {
++export default function Cart({ lines, dispatch }: Props) {
++  const [input, setInput] = useState('');
++  const [coupon, setCoupon] = useState<string | null>(null);
++  const [error, setError] = useState(false);
++
++  const apply = () => {
++    if (Object.prototype.hasOwnProperty.call(COUPONS, input)) {
++      setCoupon(input);
++      setError(false);
++    } else {
++      setError(true);
++    }
++  };
++
++  const discount = discountFor(lines, coupon);
++  const sub = subtotal(lines);
++
+   return (
+     <section aria-label="Cart">
+       <h2>Cart</h2>
+@@ -16,14 +43,60 @@ export default function Cart({ lines }: Props) {
+         <p>Your cart is empty.</p>
+       ) : (
+         <ul>
+-          {lines.map((l) => (
+-            <li key={l.product.id} data-testid={`cart-line-${l.product.id}`}>
+-              <span>{l.product.name}</span> {formatPrice(l.product.priceCents)} x{' '}
+-              <span data-testid={`quantity-${l.product.id}`}>{l.quantity}</span>
+-            </li>
+-          ))}
++          {lines.map((l) => {
++            const { id, name } = l.product;
++            return (
++              <li key={id} data-testid={`cart-line-${id}`}>
++                <span>{name}</span> {formatPrice(l.product.priceCents)} x{' '}
++                <span data-testid={`quantity-${id}`}>{l.quantity}</span>{' '}
++                <button
++                  type="button"
++                  disabled={l.quantity <= 1}
++                  onClick={() => dispatch({ type: 'decrement', productId: id })}
++                >
++                  {`Decrease quantity of ${name}`}
++                </button>
++                <button
++                  type="button"
++                  disabled={l.quantity >= MAX_QUANTITY}
++                  onClick={() => dispatch({ type: 'increment', productId: id })}
++                >
++                  {`Increase quantity of ${name}`}
++                </button>
++                <button type="button" onClick={() => dispatch({ type: 'remove', productId: id })}>
++                  {`Remove ${name}`}
++                </button>{' '}
++                <span data-testid={`line-total-${id}`}>{formatPrice(lineTotal(l))}</span>
++              </li>
++            );
++          })}
+         </ul>
+       )}
++      <div>
++        <label htmlFor="coupon-code">Coupon code</label>
++        <input
++          id="coupon-code"
++          type="text"
++          value={input}
++          onChange={(e) => setInput(e.target.value)}
++        />
++        <button type="button" onClick={apply}>
++          Apply
++        </button>
++        {error && <p role="alert">Invalid coupon code</p>}
++        {!error && coupon && <p role="status">{`Coupon ${coupon} applied`}</p>}
++      </div>
++      <p>
++        Subtotal: <span data-testid="cart-subtotal">{formatPrice(sub)}</span>
++      </p>
++      {coupon && (
++        <p>
++          Discount: <span data-testid="cart-discount">{`-${formatPrice(discount)}`}</span>
++        </p>
++      )}
++      <p>
++        Total: <span data-testid="cart-total">{formatPrice(sub - discount)}</span>
++      </p>
+     </section>
+   );
+ }
+diff --git a/src/components/ProductList.tsx b/src/components/ProductList.tsx
+index 36b93b5..2f46177 100644
+--- a/src/components/ProductList.tsx
++++ b/src/components/ProductList.tsx
+@@ -1,22 +1,27 @@
+ import { PRODUCTS, formatPrice, type Product } from '../products';
++import { MAX_QUANTITY, type CartState } from '../cartReducer';
+ 
+ interface Props {
++  lines: CartState;
+   onAdd: (product: Product) => void;
+ }
+ 
+-export default function ProductList({ onAdd }: Props) {
++export default function ProductList({ lines, onAdd }: Props) {
+   return (
+     <section aria-label="Products">
+       <h2>Products</h2>
+       <ul>
+-        {PRODUCTS.map((p) => (
+-          <li key={p.id} data-testid={`product-${p.id}`}>
+-            <span>{p.name}</span> <span>{formatPrice(p.priceCents)}</span>{' '}
+-            <button type="button" onClick={() => onAdd(p)}>
+-              {`Add ${p.name} to cart`}
+-            </button>
+-          </li>
+-        ))}
++        {PRODUCTS.map((p) => {
++          const qty = lines.find((l) => l.product.id === p.id)?.quantity ?? 0;
++          return (
++            <li key={p.id} data-testid={`product-${p.id}`}>
++              <span>{p.name}</span> <span>{formatPrice(p.priceCents)}</span>{' '}
++              <button type="button" disabled={qty >= MAX_QUANTITY} onClick={() => onAdd(p)}>
++                {`Add ${p.name} to cart`}
++              </button>
++            </li>
++          );
++        })}
+       </ul>
+     </section>
+   );
+diff --git a/tests/cartTotals.test.tsx b/tests/cartTotals.test.tsx
+new file mode 100644
+index 0000000..4cf65a9
+--- /dev/null
++++ b/tests/cartTotals.test.tsx
+@@ -0,0 +1,32 @@
++import { render, screen } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import App from '../src/App';
++import { cartReducer, discountFor, subtotal } from '../src/cartReducer';
++import { PRODUCTS } from '../src/products';
++
++describe('reducer', () => {
++  it('caps quantity at 5 and never drops below 1 on decrement', () => {
++    let s = cartReducer([], { type: 'add', product: PRODUCTS[0] });
++    for (let i = 0; i < 9; i++) s = cartReducer(s, { type: 'add', product: PRODUCTS[0] });
++    expect(s[0].quantity).toBe(5);
++    s = cartReducer(cartReducer(s, { type: 'decrement', productId: 1 }), { type: 'remove', productId: 1 });
++    expect(s).toEqual([]);
++    expect(discountFor([{ product: PRODUCTS[0], quantity: 3 }], 'SAVE10')).toBe(375);
++    expect(subtotal([])).toBe(0);
++  });
++});
++
++describe('cart UI', () => {
++  it('applies a coupon and shows totals', async () => {
++    const user = userEvent.setup();
++    render(<App />);
++    await user.click(screen.getByRole('button', { name: 'Add Mug to cart' }));
++    await user.click(screen.getByRole('button', { name: 'Increase quantity of Mug' }));
++    await user.type(screen.getByLabelText('Coupon code'), 'SAVE10');
++    await user.click(screen.getByRole('button', { name: 'Apply' }));
++    expect(screen.getByTestId('cart-total')).toHaveTextContent('$22.50');
++    await user.type(screen.getByLabelText('Coupon code'), 'x');
++    await user.click(screen.getByRole('button', { name: 'Apply' }));
++    expect(screen.getByRole('alert')).toHaveTextContent('Invalid coupon code');
++  });
++});

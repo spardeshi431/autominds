@@ -1,0 +1,284 @@
+diff --git a/src/tasks/dto/create-task.dto.ts b/src/tasks/dto/create-task.dto.ts
+index c7f1af3..ff7251e 100644
+--- a/src/tasks/dto/create-task.dto.ts
++++ b/src/tasks/dto/create-task.dto.ts
+@@ -1,4 +1,12 @@
+-import { IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
++import {
++  IsIn,
++  IsISO8601,
++  IsNotEmpty,
++  IsOptional,
++  IsString,
++  Matches,
++  MaxLength,
++} from 'class-validator';
+ import { TASK_STATUSES, TaskStatus } from '../task.entity';
+ 
+ export class CreateTaskDto {
+@@ -8,6 +16,17 @@ export class CreateTaskDto {
+   title: string;
+ 
+   @IsOptional()
+-  @IsIn(TASK_STATUSES)
++  @IsIn(['todo'])
+   status?: TaskStatus;
++
++  @IsOptional()
++  @IsString()
++  @IsNotEmpty()
++  @MaxLength(50)
++  assignee?: string;
++
++  @IsOptional()
++  @Matches(/^\d{4}-\d{2}-\d{2}$/)
++  @IsISO8601({ strict: true })
++  dueDate?: string;
+ }
+diff --git a/src/tasks/dto/query-tasks.dto.ts b/src/tasks/dto/query-tasks.dto.ts
+new file mode 100644
+index 0000000..efdda21
+--- /dev/null
++++ b/src/tasks/dto/query-tasks.dto.ts
+@@ -0,0 +1,17 @@
++import { IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
++import { TASK_STATUSES, TaskStatus } from '../task.entity';
++
++export class QueryTasksDto {
++  @IsOptional()
++  @IsIn(TASK_STATUSES)
++  status?: TaskStatus;
++
++  @IsOptional()
++  @IsString()
++  @IsNotEmpty()
++  assignee?: string;
++
++  @IsOptional()
++  @IsIn(['true', 'false'])
++  overdue?: 'true' | 'false';
++}
+diff --git a/src/tasks/dto/update-task.dto.ts b/src/tasks/dto/update-task.dto.ts
+index 0e5887d..5bffa07 100644
+--- a/src/tasks/dto/update-task.dto.ts
++++ b/src/tasks/dto/update-task.dto.ts
+@@ -1,4 +1,12 @@
+-import { IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
++import {
++  IsIn,
++  IsISO8601,
++  IsNotEmpty,
++  IsOptional,
++  IsString,
++  Matches,
++  MaxLength,
++} from 'class-validator';
+ import { TASK_STATUSES, TaskStatus } from '../task.entity';
+ 
+ export class UpdateTaskDto {
+@@ -11,4 +19,15 @@ export class UpdateTaskDto {
+   @IsOptional()
+   @IsIn(TASK_STATUSES)
+   status?: TaskStatus;
++
++  @IsOptional()
++  @IsString()
++  @IsNotEmpty()
++  @MaxLength(50)
++  assignee?: string;
++
++  @IsOptional()
++  @Matches(/^\d{4}-\d{2}-\d{2}$/)
++  @IsISO8601({ strict: true })
++  dueDate?: string;
+ }
+diff --git a/src/tasks/task.entity.ts b/src/tasks/task.entity.ts
+index 5ffd3b6..607c9ce 100644
+--- a/src/tasks/task.entity.ts
++++ b/src/tasks/task.entity.ts
+@@ -5,5 +5,7 @@ export interface Task {
+   id: number;
+   title: string;
+   status: TaskStatus;
++  assignee: string | null;
++  dueDate: string | null;
+   createdAt: string;
+ }
+diff --git a/src/tasks/tasks.controller.ts b/src/tasks/tasks.controller.ts
+index 6c6fd24..c62f94b 100644
+--- a/src/tasks/tasks.controller.ts
++++ b/src/tasks/tasks.controller.ts
+@@ -8,8 +8,10 @@ import {
+   ParseIntPipe,
+   Patch,
+   Post,
++  Query,
+ } from '@nestjs/common';
+ import { CreateTaskDto } from './dto/create-task.dto';
++import { QueryTasksDto } from './dto/query-tasks.dto';
+ import { UpdateTaskDto } from './dto/update-task.dto';
+ import { TasksService } from './tasks.service';
+ 
+@@ -23,8 +25,8 @@ export class TasksController {
+   }
+ 
+   @Get()
+-  findAll() {
+-    return this.tasks.findAll();
++  findAll(@Query() query: QueryTasksDto) {
++    return this.tasks.findAll(query);
+   }
+ 
+   @Get(':id')
+diff --git a/src/tasks/tasks.service.spec.ts b/src/tasks/tasks.service.spec.ts
+index 810b20d..ff985d8 100644
+--- a/src/tasks/tasks.service.spec.ts
++++ b/src/tasks/tasks.service.spec.ts
+@@ -1,4 +1,4 @@
+-import { NotFoundException } from '@nestjs/common';
++import { ConflictException, NotFoundException } from '@nestjs/common';
+ import { TasksService } from './tasks.service';
+ 
+ describe('TasksService', () => {
+@@ -17,9 +17,9 @@ describe('TasksService', () => {
+ 
+   it('updates a task', () => {
+     const t = service.create({ title: 'a' });
+-    expect(service.update(t.id, { title: 'z', status: 'done' })).toMatchObject({
++    expect(service.update(t.id, { title: 'z', status: 'in_progress' })).toMatchObject({
+       title: 'z',
+-      status: 'done',
++      status: 'in_progress',
+     });
+   });
+ 
+@@ -32,4 +32,24 @@ describe('TasksService', () => {
+     service.remove(t.id);
+     expect(service.findAll()).toHaveLength(0);
+   });
++
++  it('only allows todo -> in_progress -> done', () => {
++    const t = service.create({ title: 'a' });
++    expect(() => service.update(t.id, { status: 'done' })).toThrow(ConflictException);
++    service.update(t.id, { status: 'in_progress' });
++    expect(() => service.update(t.id, { status: 'todo' })).toThrow(ConflictException);
++    service.update(t.id, { status: 'done' });
++    expect(() => service.update(t.id, { status: 'in_progress' })).toThrow(ConflictException);
++  });
++
++  it('filters by status, assignee and overdue', () => {
++    const a = service.create({ title: 'a', assignee: 'ann', dueDate: '2000-01-01' });
++    service.create({ title: 'b', assignee: 'bob', dueDate: '2999-01-01' });
++    expect(service.findAll({ status: 'todo' })).toHaveLength(2);
++    expect(service.findAll({ assignee: 'ann' }).map((t) => t.id)).toEqual([a.id]);
++    expect(service.findAll({ overdue: 'true' }).map((t) => t.id)).toEqual([a.id]);
++    service.update(a.id, { status: 'in_progress' });
++    service.update(a.id, { status: 'done' });
++    expect(service.findAll({ overdue: 'true' })).toHaveLength(0);
++  });
+ });
+diff --git a/src/tasks/tasks.service.ts b/src/tasks/tasks.service.ts
+index 47a9fd4..eb2e7f1 100644
+--- a/src/tasks/tasks.service.ts
++++ b/src/tasks/tasks.service.ts
+@@ -1,7 +1,18 @@
+-import { Injectable, NotFoundException } from '@nestjs/common';
++import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+ import { CreateTaskDto } from './dto/create-task.dto';
+ import { UpdateTaskDto } from './dto/update-task.dto';
+-import { Task } from './task.entity';
++import { QueryTasksDto } from './dto/query-tasks.dto';
++import { Task, TaskStatus } from './task.entity';
++
++const NEXT_STATUS: Record<TaskStatus, TaskStatus | null> = {
++  todo: 'in_progress',
++  in_progress: 'done',
++  done: null,
++};
++
++function today(): string {
++  return new Date().toISOString().slice(0, 10);
++}
+ 
+ @Injectable()
+ export class TasksService {
+@@ -12,15 +23,27 @@ export class TasksService {
+     const task: Task = {
+       id: this.nextId++,
+       title: dto.title,
+-      status: dto.status ?? 'todo',
++      status: 'todo',
++      assignee: dto.assignee ?? null,
++      dueDate: dto.dueDate ?? null,
+       createdAt: new Date().toISOString(),
+     };
+     this.tasks.push(task);
+     return task;
+   }
+ 
+-  findAll(): Task[] {
+-    return [...this.tasks];
++  private isOverdue(t: Task, now: string): boolean {
++    return t.status !== 'done' && t.dueDate !== null && t.dueDate < now;
++  }
++
++  findAll(query: QueryTasksDto = {}): Task[] {
++    const now = today();
++    return this.tasks.filter(
++      (t) =>
++        (query.status === undefined || t.status === query.status) &&
++        (query.assignee === undefined || t.assignee === query.assignee) &&
++        (query.overdue === undefined || this.isOverdue(t, now) === (query.overdue === 'true')),
++    );
+   }
+ 
+   findOne(id: number): Task {
+@@ -31,8 +54,15 @@ export class TasksService {
+ 
+   update(id: number, dto: UpdateTaskDto): Task {
+     const task = this.findOne(id);
++    if (dto.status !== undefined && dto.status !== task.status) {
++      if (NEXT_STATUS[task.status] !== dto.status) {
++        throw new ConflictException(`Cannot move task from ${task.status} to ${dto.status}`);
++      }
++      task.status = dto.status;
++    }
+     if (dto.title !== undefined) task.title = dto.title;
+-    if (dto.status !== undefined) task.status = dto.status;
++    if (dto.assignee !== undefined) task.assignee = dto.assignee;
++    if (dto.dueDate !== undefined) task.dueDate = dto.dueDate;
+     return task;
+   }
+ 
+diff --git a/test/tasks.e2e-spec.ts b/test/tasks.e2e-spec.ts
+index 6fa6ac4..1625222 100644
+--- a/test/tasks.e2e-spec.ts
++++ b/test/tasks.e2e-spec.ts
+@@ -49,4 +49,27 @@ describe('Tasks (e2e)', () => {
+     expect((await request(http).delete('/tasks/1')).status).toBe(204);
+     expect((await request(http).get('/tasks/1')).status).toBe(404);
+   });
++
++  it('rejects an invalid dueDate and invalid query values with 400', async () => {
++    const http = app.getHttpServer();
++    expect((await request(http).post('/tasks').send({ title: 'x', dueDate: 'soon' })).status).toBe(400);
++    expect((await request(http).get('/tasks?status=nope')).status).toBe(400);
++    expect((await request(http).get('/tasks?overdue=maybe')).status).toBe(400);
++  });
++
++  it('filters by assignee and overdue', async () => {
++    const http = app.getHttpServer();
++    await request(http).post('/tasks').send({ title: 'old', assignee: 'ann', dueDate: '2000-01-01' });
++    await request(http).post('/tasks').send({ title: 'new', assignee: 'bob', dueDate: '2999-01-01' });
++    expect((await request(http).get('/tasks?assignee=ann')).body.map((t: any) => t.title)).toEqual(['old']);
++    expect((await request(http).get('/tasks?overdue=true')).body.map((t: any) => t.title)).toEqual(['old']);
++  });
++
++  it('answers 409 for an invalid status transition', async () => {
++    const http = app.getHttpServer();
++    await request(http).post('/tasks').send({ title: 'one' });
++    const res = await request(http).patch('/tasks/1').send({ status: 'done' });
++    expect(res.status).toBe(409);
++    expect(res.body.statusCode).toBe(409);
++  });
+ });

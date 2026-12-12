@@ -1,0 +1,10 @@
+name: ts-nest-tasks
+repo_dir: repo
+problem_file: problem.md
+change_request_file: change_request.md
+change_request_after_min: 20
+time_budget_min: 60
+hidden_tests_dir: hidden_tests
+hidden_copy_to: test/hidden
+hidden_cmd: "CI=1 npx jest --ci --forceExit -c test/hidden/jest.config.js"
+needs_deploy: false

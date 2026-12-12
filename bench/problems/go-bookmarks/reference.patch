@@ -1,0 +1,228 @@
+diff --git a/internal/bookmarks/bookmarks_test.go b/internal/bookmarks/bookmarks_test.go
+index aacf8e0..544e4ff 100644
+--- a/internal/bookmarks/bookmarks_test.go
++++ b/internal/bookmarks/bookmarks_test.go
+@@ -46,9 +46,12 @@ func TestListAndDelete(t *testing.T) {
+ 	h := bookmarks.NewRouter(bookmarks.NewStore())
+ 	do(t, h, "POST", "/bookmarks", `{"url":"https://a.example","title":"A"}`)
+ 	do(t, h, "POST", "/bookmarks", `{"url":"https://b.example","title":"B"}`)
+-	var list []bookmarks.Bookmark
++	var list struct {
++		Items []bookmarks.Bookmark `json:"items"`
++		Total int                  `json:"total"`
++	}
+ 	rec := do(t, h, "GET", "/bookmarks", "")
+-	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 2 {
++	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Items) != 2 || list.Total != 2 {
+ 		t.Fatalf("list: %s", rec.Body.String())
+ 	}
+ 	if rec := do(t, h, "DELETE", "/bookmarks/1", ""); rec.Code != http.StatusNoContent {
+@@ -61,3 +64,41 @@ func TestListAndDelete(t *testing.T) {
+ 		t.Fatalf("delete missing: got %d", rec.Code)
+ 	}
+ }
++
++func TestTagFilterAndSearch(t *testing.T) {
++	h := bookmarks.NewRouter(bookmarks.NewStore())
++	do(t, h, "POST", "/bookmarks", `{"url":"https://a.example","title":"Alpha","tags":["x"]}`)
++	do(t, h, "POST", "/bookmarks", `{"url":"https://b.example","title":"Beta"}`)
++	var list struct {
++		Items []bookmarks.Bookmark `json:"items"`
++	}
++	for query, want := range map[string]int{"?tag=x": 1, "?q=BETA": 1, "?q=example": 2, "?tag=x&q=beta": 0} {
++		rec := do(t, h, "GET", "/bookmarks"+query, "")
++		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Items) != want {
++			t.Errorf("%s: want %d items, got %s", query, want, rec.Body.String())
++		}
++	}
++}
++
++func TestPagingValidation(t *testing.T) {
++	h := bookmarks.NewRouter(bookmarks.NewStore())
++	for _, q := range []string{"?page=0", "?size=x", "?size=-1"} {
++		if rec := do(t, h, "GET", "/bookmarks"+q, ""); rec.Code != http.StatusBadRequest {
++			t.Errorf("%s: got %d", q, rec.Code)
++		}
++	}
++	if rec := do(t, h, "GET", "/bookmarks?page=9223372036854775807&size=50", ""); rec.Code != http.StatusOK {
++		t.Errorf("huge page: got %d", rec.Code)
++	}
++}
++
++func TestDuplicateURLAndTagLimit(t *testing.T) {
++	h := bookmarks.NewRouter(bookmarks.NewStore())
++	do(t, h, "POST", "/bookmarks", `{"url":"https://a.example","title":"A"}`)
++	if rec := do(t, h, "POST", "/bookmarks", `{"url":"https://a.example","title":"B"}`); rec.Code != http.StatusConflict {
++		t.Errorf("duplicate: got %d", rec.Code)
++	}
++	if rec := do(t, h, "POST", "/bookmarks", `{"url":"https://c.example","title":"C","tags":["1","2","3","4","5","6"]}`); rec.Code != http.StatusBadRequest {
++		t.Errorf("six tags: got %d", rec.Code)
++	}
++}
+diff --git a/internal/bookmarks/handlers.go b/internal/bookmarks/handlers.go
+index 0b9607b..225b520 100644
+--- a/internal/bookmarks/handlers.go
++++ b/internal/bookmarks/handlers.go
+@@ -2,6 +2,7 @@ package bookmarks
+ 
+ import (
+ 	"encoding/json"
++	"errors"
+ 	"net/http"
+ 	"strconv"
+ 	"strings"
+@@ -34,8 +35,9 @@ func writeError(w http.ResponseWriter, status int, msg string) {
+ 
+ func (h *handlers) create(w http.ResponseWriter, r *http.Request) {
+ 	var in struct {
+-		URL   string `json:"url"`
+-		Title string `json:"title"`
++		URL   string          `json:"url"`
++		Title string          `json:"title"`
++		Tags  json.RawMessage `json:"tags"`
+ 	}
+ 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+ 		writeError(w, http.StatusBadRequest, "invalid JSON body")
+@@ -45,11 +47,65 @@ func (h *handlers) create(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "url and title are required")
+ 		return
+ 	}
+-	writeJSON(w, http.StatusCreated, h.store.Add(in.URL, in.Title))
++	var tags []string
++	if len(in.Tags) > 0 && string(in.Tags) != "null" {
++		if err := json.Unmarshal(in.Tags, &tags); err != nil {
++			writeError(w, http.StatusBadRequest, "tags must be an array of strings")
++			return
++		}
++	}
++	if len(tags) > maxTags {
++		writeError(w, http.StatusBadRequest, "at most 5 tags are allowed")
++		return
++	}
++	b, err := h.store.Add(in.URL, in.Title, tags)
++	if errors.Is(err, ErrDuplicateURL) {
++		writeError(w, http.StatusConflict, err.Error())
++		return
++	}
++	writeJSON(w, http.StatusCreated, b)
++}
++
++const (
++	maxTags     = 5
++	defaultSize = 10
++	maxSize     = 50
++)
++
++// intParam reads an optional positive integer query parameter.
++func intParam(r *http.Request, name string, def int) (int, bool) {
++	raw := r.URL.Query().Get(name)
++	if raw == "" {
++		return def, true
++	}
++	n, err := strconv.Atoi(raw)
++	if err != nil || n < 1 {
++		return 0, false
++	}
++	return n, true
+ }
+ 
+ func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
+-	writeJSON(w, http.StatusOK, h.store.All())
++	page, ok := intParam(r, "page", 1)
++	if !ok {
++		writeError(w, http.StatusBadRequest, "page must be an integer >= 1")
++		return
++	}
++	size, ok := intParam(r, "size", defaultSize)
++	if !ok {
++		writeError(w, http.StatusBadRequest, "size must be an integer >= 1")
++		return
++	}
++	size = min(size, maxSize)
++	matches := h.store.Filter(r.URL.Query().Get("tag"), r.URL.Query().Get("q"))
++	items := []Bookmark{}
++	if page <= (len(matches)+size-1)/size { // also avoids overflow on huge page numbers
++		start := (page - 1) * size
++		items = matches[start:min(start+size, len(matches))]
++	}
++	writeJSON(w, http.StatusOK, map[string]any{
++		"items": items, "total": len(matches), "page": page, "size": size,
++	})
+ }
+ 
+ func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
+diff --git a/internal/bookmarks/store.go b/internal/bookmarks/store.go
+index a376491..8e4fe99 100644
+--- a/internal/bookmarks/store.go
++++ b/internal/bookmarks/store.go
+@@ -1,13 +1,19 @@
+ // Package bookmarks implements a small in-memory bookmark store and its HTTP API.
+ package bookmarks
+ 
+-import "sync"
++import (
++	"errors"
++	"slices"
++	"strings"
++	"sync"
++)
+ 
+ // Bookmark is a saved link.
+ type Bookmark struct {
+-	ID    int    `json:"id"`
+-	URL   string `json:"url"`
+-	Title string `json:"title"`
++	ID    int      `json:"id"`
++	URL   string   `json:"url"`
++	Title string   `json:"title"`
++	Tags  []string `json:"tags"`
+ }
+ 
+ // Store is a concurrency-safe in-memory collection of bookmarks.
+@@ -22,14 +28,43 @@ func NewStore() *Store {
+ 	return &Store{nextID: 1}
+ }
+ 
++// ErrDuplicateURL is returned by Add when a bookmark with the same url already exists.
++var ErrDuplicateURL = errors.New("a bookmark with this url already exists")
++
+ // Add stores a new bookmark and returns it with its assigned id.
+-func (s *Store) Add(url, title string) Bookmark {
++func (s *Store) Add(url, title string, tags []string) (Bookmark, error) {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	b := Bookmark{ID: s.nextID, URL: url, Title: title}
++	for _, existing := range s.items {
++		if existing.URL == url {
++			return Bookmark{}, ErrDuplicateURL
++		}
++	}
++	if tags == nil {
++		tags = []string{}
++	}
++	b := Bookmark{ID: s.nextID, URL: url, Title: title, Tags: tags}
+ 	s.nextID++
+ 	s.items = append(s.items, b)
+-	return b
++	return b, nil
++}
++
++// Filter returns the bookmarks, in creation order, that carry tag (when non-empty) and whose
++// title or url contains q case-insensitively (when non-empty).
++func (s *Store) Filter(tag, q string) []Bookmark {
++	q = strings.ToLower(q)
++	out := []Bookmark{}
++	for _, b := range s.All() {
++		if tag != "" && !slices.Contains(b.Tags, tag) {
++			continue
++		}
++		if q != "" && !strings.Contains(strings.ToLower(b.Title), q) &&
++			!strings.Contains(strings.ToLower(b.URL), q) {
++			continue
++		}
++		out = append(out, b)
++	}
++	return out
+ }
+ 
+ // All returns every bookmark in creation order.

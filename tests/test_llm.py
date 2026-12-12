@@ -31,6 +31,14 @@ class StubGateway:
         return {"choices": [{"message": {"role": "assistant", "content": self.replies.pop(0)}}]}
 
 
+@pytest.fixture(autouse=True)
+def _fresh_learned_budget():
+    from autominds import llm as llm_mod
+    llm_mod.LEARNED_BUDGET.clear()
+    yield
+    llm_mod.LEARNED_BUDGET.clear()
+
+
 @pytest.fixture
 def fake_gateway(bus):
     def make(*replies):
@@ -210,3 +218,15 @@ def test_text_partial_cut_off_reply_is_kept(bus):
     gw = CutGateway(bus, [("half a summ", "length")])
     assert LLM(gw, "r1", _models()).text("analyst", []) == "half a summ"
     assert len(gw.requests) == 1
+
+
+def test_a_model_that_was_cut_off_starts_later_calls_with_the_raised_budget(bus):
+    from autominds import llm as llm_mod
+    llm_mod.LEARNED_BUDGET.clear()
+    gw = CutGateway(bus, [("", "length"), (GOOD, "stop"), (GOOD, "stop"), ("ok", "stop")])
+    client = LLM(gw, "r1", _models())
+    client.json("analyst", [{"role": "user", "content": "go"}], Out)
+    client.json("analyst", [{"role": "user", "content": "again"}], Out)
+    client.text("analyst", [{"role": "user", "content": "x"}], max_tokens=4096)
+    assert [r["max_tokens"] for r in gw.requests] == [8192, 16384, 16384, 16384]
+    llm_mod.LEARNED_BUDGET.clear()

@@ -16,6 +16,9 @@ T = TypeVar("T", bound=BaseModel)
 CUT_OFF = "length"  # finish_reason of a reply that hit max_tokens
 CHARS_PER_TOKEN = 3.5  # rough prompt estimate when keeping a raised budget inside the context
 CONTEXT_MARGIN = 1000  # tokens kept free for the estimate's error
+# model key -> the output budget a cut-off reply needed (process-wide): a reasoning model that ran
+# out once starts every later call with that budget instead of wasting a call first
+LEARNED_BUDGET: dict[str, int] = {}
 
 _FENCE = re.compile(r"```(?:json|JSON)?[ \t]*\n?(.*?)```", re.DOTALL)
 _OPEN_TO_CLOSE = {"{": "}", "[": "]"}
@@ -103,6 +106,15 @@ class LLM:
         prompt = int(sum(len(str(m.get("content") or "")) for m in messages) / CHARS_PER_TOKEN)
         return max(max_tokens, min(max_tokens * 2, context - prompt - CONTEXT_MARGIN))
 
+    @staticmethod
+    def _start_budget(model_key: str, max_tokens: int) -> int:
+        return max(max_tokens, LEARNED_BUDGET.get(model_key, 0))
+
+    def _learn(self, model_key: str, messages: list[dict], budget: int) -> int:
+        raised = self._raised_budget(model_key, messages, budget)
+        LEARNED_BUDGET[model_key] = max(LEARNED_BUDGET.get(model_key, 0), raised)
+        return raised
+
     def _call(self, agent: str, messages: list[dict], task_id: int | None, model_key: str,
               max_tokens: int, temperature: float | None, json_mode: bool = False,
               prompt_name: str | None = None) -> tuple[str, str | None]:
@@ -131,11 +143,12 @@ class LLM:
              model_key: str | None = None, max_tokens: int = 4096,
              temperature: float = 0.2, prompt_name: str | None = None) -> str:
         key = model_key or self._default_key(agent)
+        max_tokens = self._start_budget(key, max_tokens)
         content, finish = self._call(agent, messages, task_id, key, max_tokens, temperature,
                                      prompt_name=prompt_name)
         if content or finish != CUT_OFF:
             return content  # a partial text is still usable
-        budget = self._raised_budget(key, messages, max_tokens)
+        budget = self._learn(key, messages, max_tokens)
         if budget == max_tokens:
             return content
         content, _ = self._call(agent, messages, task_id, key, budget, temperature,
@@ -149,7 +162,7 @@ class LLM:
         msgs = list(messages)
         raw = ""
         errors: list[str] = []
-        budget = max_tokens
+        budget = self._start_budget(key, max_tokens)
         for n in range(2):
             raw, finish = self._call(agent, msgs, task_id, key, budget, 0.2, json_mode=True,
                                      prompt_name=prompt_name)
@@ -160,7 +173,7 @@ class LLM:
             except ValueError as e:
                 errors = [f"Reply is not valid JSON: {e}"]
             if n == 0 and finish == CUT_OFF:
-                budget = self._raised_budget(key, msgs, budget)
+                budget = self._learn(key, msgs, budget)
                 msgs = msgs + [
                     {"role": "assistant", "content": raw},
                     {"role": "user", "content": (

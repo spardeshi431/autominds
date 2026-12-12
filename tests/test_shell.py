@@ -242,3 +242,17 @@ def test_repo_env_reaches_repo_commands_only(shell, tmp_path, monkeypatch):
     show = 'echo "db=${DATABASE_URL:-none}"'
     assert "db=postgresql://u:p@127.0.0.1:5999/app" in shell.run("r1", "t", show, tmp_path).output
     assert "db=none" in shell.run("r1", "t", show, tmp_path, trusted=True).output
+
+
+def test_untrusted_env_passes_only_the_registry_tokens_the_repo_config_reads(tmp_path, monkeypatch):
+    from autominds.workspace.shell import untrusted_env
+    monkeypatch.setenv("KIT_NPM_TOKEN", "registry-secret")
+    monkeypatch.setenv("OTHER_API_KEY", "model-secret")
+    (tmp_path / ".npmrc").write_text("@kit:registry=https://npm.example.com/\n"
+                                     "//npm.example.com/:_authToken=${KIT_NPM_TOKEN}\n"
+                                     "unset=${NOT_SET_ANYWHERE}\n")
+    env = untrusted_env(tmp_path)
+    assert env["KIT_NPM_TOKEN"] == "registry-secret"
+    assert "OTHER_API_KEY" not in env and "NOT_SET_ANYWHERE" not in env
+    assert "KIT_NPM_TOKEN" not in untrusted_env()
+    assert "KIT_NPM_TOKEN" not in untrusted_env(tmp_path / "elsewhere")

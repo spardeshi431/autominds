@@ -36,6 +36,7 @@ from autominds.github.client import GitHubClient
 from autominds.github.connection import load_token
 from autominds.github.git_auth import redact, remote_env_factory
 from autominds.github.pr_sync import PrRef, PrSync, remote_branch_name
+from autominds.handin import hand_in
 from autominds.hands.base import Hands
 from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
@@ -534,11 +535,14 @@ class Orchestrator:
         while True:
             if self._run_row(ctx.run_id).get("push_failing"):
                 self._final_push(ctx, target)  # retry a failed push before the long final stations
+            # the trail is on the remote before final QA and deploy, which may run past the freeze
+            self._hand_in(ctx, target, push=True)
             late = False
             try:
                 late = self._final_stations(ctx, st)
             finally:
                 if not late:
+                    self._hand_in(ctx, target)
                     self._final_push(ctx, target)
             if not late and not self._await_change_requests(ctx):
                 return
@@ -687,6 +691,25 @@ class Orchestrator:
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
                           f"change request {c['id']} deferred: {why}", cr_id=c["id"],
                           phase=phase)
+
+    def _hand_in(self, ctx: RunContext, target: str, push: bool = False) -> None:
+        """FACTORY.md and factory-logs/ committed on the target by the factory (only by a run that
+        merges, never once frozen); with `push`, pushed at once. Never raises."""
+        if not self._opts(ctx.run_id).merges or self._phase(ctx) == "frozen":
+            return
+        try:
+            sha = hand_in(ctx, target)
+            if sha is None:
+                return
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          "hand-in committed: FACTORY.md and factory-logs")
+            if push and self._push_on(ctx) and ctx.git.has_remote():
+                ctx.git.push(target)
+        except Exception as exc:  # noqa: BLE001 - the trail must never cost the run
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                          f"hand-in failed: {type(exc).__name__}: {exc}",
+                          error=f"{type(exc).__name__}: {exc}",
+                          traceback=traceback.format_exc()[-ERROR_TB_CHARS:])
 
     def _final_push(self, ctx: RunContext, target: str) -> None:
         """Always push the target at the end, whatever the phase and even when a station raised:

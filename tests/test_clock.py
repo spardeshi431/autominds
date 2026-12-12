@@ -353,7 +353,12 @@ def test_freeze_between_gate_and_review_parks_task_and_leaves_target(orch_env, m
                         (rid,)) == []
     remote = subprocess.run(["git", "--git-dir", str(env.remote), "log", "--format=%s", "main"],
                             capture_output=True, text=True, check=True).stdout.splitlines()
-    assert remote == ["initial"]
+    # no task work reached the target; only the factory's hand-in (FACTORY.md, factory-logs/)
+    assert [s for s in remote if not s.startswith("docs(factory)")] == ["initial"]
+    touched = subprocess.run(["git", "--git-dir", str(env.remote), "diff", "--name-only",
+                              "main~1", "main"], capture_output=True, text=True,
+                             check=True).stdout.splitlines()
+    assert touched and all(f == "FACTORY.md" or f.startswith("factory-logs/") for f in touched)
     assert env.db.query("SELECT 1 FROM commits WHERE run_id=? AND branch='main'", (rid,)) == []
 
 

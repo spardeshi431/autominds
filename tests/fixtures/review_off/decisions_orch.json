@@ -1,11 +1,19 @@
 [
   [
+    "hand-in committed: FACTORY.md and factory-logs",
+    {}
+  ],
+  [
     "deploy none: not healthy",
     {
       "method": "none",
       "url": null,
       "healthy": false
     }
+  ],
+  [
+    "hand-in committed: FACTORY.md and factory-logs",
+    {}
   ],
   [
     "final push",

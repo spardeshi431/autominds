@@ -92,3 +92,31 @@ def test_brief_gives_the_developer_a_readable_test_command(ctx_factory, factory_
     ctx = ctx_factory()
     ctx.write_artifact("commands.json", json.dumps({"stack": "go", "test": factory_cmd}))
     assert build_brief(ctx, _task(), _spec(), _map()).test_cmd == developer_cmd
+
+
+def _brief(**kw):
+    from autominds.hands.brief import TaskBrief
+    return TaskBrief(run_id="r", task_id=1, title="t", goal="g", acceptance=[], contract=[],
+                     files={}, repo_map_excerpt="", standards_rules=[], skills=[], failure=None,
+                     test_cmd=None, **kw)
+
+
+def test_ui_rules_found_once_per_package(tmp_path):
+    from autominds.hands.brief import ui_rules
+    for rel in ("node_modules/@kit/ui/agents/llms.txt",
+                "apps/web/node_modules/@kit/ui/agents/llms.txt",
+                "apps/web/node_modules/plainkit/agents/llms.txt",
+                "node_modules/@kit/other/README.md"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("rules")
+    assert ui_rules(tmp_path) == ["node_modules/@kit/ui/agents/llms.txt",
+                                  "apps/web/node_modules/plainkit/agents/llms.txt"]
+    assert ui_rules(tmp_path / "missing") == []
+
+
+def test_brief_points_at_ui_kit_rules_only_when_found():
+    from autominds.prompts import render
+    text = render("developer_brief", b=_brief(ui_rules=["node_modules/@kit/ui/agents/llms.txt"]))
+    assert "`node_modules/@kit/ui/agents/llms.txt`" in text and "never restyle them" in text
+    assert "UI kit" not in render("developer_brief", b=_brief())
+    assert "factory-logs/" in text  # the factory's own records are off limits

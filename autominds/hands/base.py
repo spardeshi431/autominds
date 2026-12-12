@@ -76,7 +76,13 @@ def build_cache_env(real_home: Path | None = None) -> dict[str, str]:
         "MAVEN_ARGS": f"-Dmaven.repo.local={home / '.m2' / 'repository'}",
         "GRADLE_USER_HOME": str(home / ".gradle"),
         "PIP_CACHE_DIR": str(home / ".cache" / "pip"),
+        # the package manager versions corepack already fetched (and its default pnpm), no prompt
+        "COREPACK_HOME": str(home / ".cache" / "node" / "corepack"),
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
     }
+    npmrc = home / ".npmrc"
+    if npmrc.is_file():  # private registries (scoped packages) resolve as for the user
+        defaults["NPM_CONFIG_USERCONFIG"] = str(npmrc)
     return {k: os.environ.get(k, v) for k, v in defaults.items()}
 
 

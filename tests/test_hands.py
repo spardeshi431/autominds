@@ -404,7 +404,8 @@ def test_each_hands_run_gets_a_fresh_tag_that_is_never_logged(tmp_path, bus, cfg
     assert not any(t in logged for t in tags)
 
 
-CACHE_VARS = ("MAVEN_USER_HOME", "MAVEN_ARGS", "GRADLE_USER_HOME", "PIP_CACHE_DIR")
+CACHE_VARS = ("MAVEN_USER_HOME", "MAVEN_ARGS", "GRADLE_USER_HOME", "PIP_CACHE_DIR", "COREPACK_HOME",
+              "COREPACK_ENABLE_DOWNLOAD_PROMPT", "NPM_CONFIG_USERCONFIG")
 
 
 def _fake_real_home(tmp_path, monkeypatch):
@@ -426,7 +427,12 @@ def test_build_cache_env_values_and_passthrough(tmp_path, monkeypatch):
         "MAVEN_ARGS": f"-Dmaven.repo.local={real / '.m2' / 'repository'}",
         "GRADLE_USER_HOME": str(real / ".gradle"),
         "PIP_CACHE_DIR": str(real / ".cache" / "pip"),
+        "COREPACK_HOME": str(real / ".cache" / "node" / "corepack"),
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
     }
+    real.mkdir(exist_ok=True)
+    (real / ".npmrc").write_text("@kit:registry=https://npm.example.com/\n")
+    assert build_cache_env(real)["NPM_CONFIG_USERCONFIG"] == str(real / ".npmrc")
     monkeypatch.setenv("HOME", str(real))
     assert build_cache_env()["GRADLE_USER_HOME"] == str(real / ".gradle")
     monkeypatch.setenv("PIP_CACHE_DIR", "/custom/pip")

@@ -633,7 +633,9 @@ def test_full_pr_flow(gh_env):
     assert env.gh.threads[t1.gh_thread_id]["isResolved"] is True
     # merged locally (--no-ff) and the target pushed: the PR head is on main, so GitHub marks it
     assert any("merge --no-ff" in c for c in _cmds(env, rid))
-    main = _git(env.remote, "rev-parse", "refs/heads/main").strip()
+    # the task merge, under the factory's hand-in commit (FACTORY.md, factory-logs/)
+    main = _git(env.remote, "rev-list", "-n", "1", "--invert-grep", "--grep=^docs(factory)",
+                "refs/heads/main").strip()
     assert _git(env.remote, "rev-list", "--parents", "-n", "1", main).split()[2] == commits[1]
     assert env.gh.by_label("close_pr") == []
     report = (env.cfg.factory.runs_dir / rid / "artifacts" / "REPORT.md").read_text()

@@ -146,6 +146,15 @@ class Git:
         self._must(f"commit -m {shlex.quote(message)}")
         return self.head_sha()
 
+    def commit_paths(self, paths: list[str], message: str) -> str | None:
+        """Commit only `paths` (forced past the repo's .gitignore); None when they hold no change."""
+        quoted = " ".join(shlex.quote(p) for p in paths)
+        self._must(f"add -f -A -- {quoted}")
+        if not self._must(f"status --porcelain --untracked-files=no -- {quoted}").strip():
+            return None
+        self._must(f"commit -m {shlex.quote(message)} -- {quoted}")
+        return self.head_sha()
+
     def merge_no_ff(self, branch: str, into: str, message: str) -> str:
         self.checkout(into)
         r = self._run(f"merge --no-ff {shlex.quote(branch)} -m {shlex.quote(message)}")

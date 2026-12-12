@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -39,6 +40,8 @@ class TaskBrief:
     typecheck_cmd: str | None = None
     # the run's database connection (DATABASE_URL, PG*): set in the hands' environment, not shown
     env: dict[str, str] = field(default_factory=dict)
+    # rules for coding agents that a UI kit ships in its package (agents/llms.txt), repo-relative
+    ui_rules: list[str] = field(default_factory=list)
 
     def render(self) -> str:
         return render("developer_brief", b=self).strip() + "\n"
@@ -123,6 +126,27 @@ def _files(ctx: RunContext, task: PlanTask) -> dict[str, str]:
     return out
 
 
+# where an installed package's rules for coding agents live: the package root, scoped or not, in
+# the repo's node_modules or a workspace package's (pnpm links each package's own dependencies)
+UI_RULES_GLOBS = ("node_modules/*/agents/llms.txt", "node_modules/@*/*/agents/llms.txt",
+                  "*/node_modules/@*/*/agents/llms.txt", "*/*/node_modules/@*/*/agents/llms.txt",
+                  "*/node_modules/*/agents/llms.txt", "*/*/node_modules/*/agents/llms.txt")
+UI_RULES_MAX = 3
+
+
+def ui_rules(repo: Path) -> list[str]:
+    """Repo-relative paths of `agents/llms.txt` files shipped by installed packages (a UI kit's
+    rules for agents), one per package."""
+    found: dict[str, str] = {}
+    for pattern in UI_RULES_GLOBS:
+        for path in sorted(repo.glob(pattern)):
+            package = "/".join(path.parts[-4:-2]) if path.parts[-4].startswith("@") \
+                else path.parts[-3]
+            if package not in found and path.is_file():
+                found[package] = path.relative_to(repo).as_posix()
+    return list(found.values())[:UI_RULES_MAX]
+
+
 def _repo_excerpt(task: PlanTask, repo_map: RepoMap) -> str:
     terms = [*_words(task.title), *_words(task.goal), *task.files]
     by_path = {f.path: f for f in repo_map.files}
@@ -146,4 +170,5 @@ def build_brief(ctx: RunContext, task: PlanTask, spec: Spec, repo_map: RepoMap,
         review_items=list(review_items or []),
         typecheck_cmd=(c := _commands(ctx)) and c.typecheck,
         env=dict(getattr(ctx.shell, "repo_env", None) or {}),
+        ui_rules=ui_rules(ctx.workdir) if ctx.workdir.is_dir() else [],
     )

@@ -25,6 +25,11 @@ def _texts() -> dict[str, str]:
     return texts
 
 
+def all_prompt_texts() -> dict[str, str]:
+    """Every prompt template as this process first read it, by file name."""
+    return dict(_texts())
+
+
 def prompt_text(filename: str) -> str:
     """prompts/<filename> as this process first read it."""
     try:

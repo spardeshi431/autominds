@@ -5,11 +5,11 @@ hands: opencode
 push: true
 # after the report, a run with an active clock (event day or per-run times) waits for late
 # change requests until the wind-down, then finishes; false: finish right after the report
-# !!! REHEARSAL ONLY (2026-12-12 night): set back to `true` and restart before the event run,
-# !!! or the mid-run change request is never applied once the report is written.
-await_change_requests: false
+await_change_requests: true
 # false restores the old review behaviour: no review threads and no developer replies
 review_threads: true
+# the throwaway database a run gets when its repo needs Postgres (pulled already: no download at the event)
+postgres_image: "postgres:17-alpine"
 
 deny_patterns:
   - '\bsudo\b'

@@ -60,12 +60,32 @@ def clean_path(path: str | None = None) -> str:
     return os.pathsep.join(p for p in parts if p and os.path.normpath(p) not in drop)
 
 
-def untrusted_env() -> dict[str, str]:
+# a variable the repo's own package-manager config reads, e.g. `_authToken=${NPM_TOKEN}`
+_CONFIG_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_REGISTRY_CONFIGS = (".npmrc", ".yarnrc.yml")
+
+
+def registry_config_vars(cwd: Path | None) -> set[str]:
+    """Names of the variables the repo's registry config (.npmrc, .yarnrc.yml in `cwd`) reads."""
+    names: set[str] = set()
+    for name in _REGISTRY_CONFIGS if cwd is not None else ():
+        try:
+            names.update(_CONFIG_VAR.findall((Path(cwd) / name).read_text(errors="replace")))
+        except OSError:
+            continue
+    return names
+
+
+def untrusted_env(cwd: Path | None = None) -> dict[str, str]:
     """Allow-listed environment for commands from the repo under work: build-tool settings
-    pass, API keys and tokens never do, and the factory's virtualenv is not on PATH."""
+    pass, API keys and tokens never do, and the factory's virtualenv is not on PATH. The one
+    exception: a variable the repo's own registry config reads (a private registry's token)."""
     env = {k: v for k, v in os.environ.items()
            if (k in ENV_NAMES or k.startswith(ENV_PREFIXES)) and not _SECRET_NAME.search(k)
            and k not in _NEVER}
+    for name in registry_config_vars(cwd):
+        if name in os.environ and name not in _NEVER:
+            env[name] = os.environ[name]
     env["PATH"] = clean_path()
     env.setdefault("HOME", os.path.expanduser("~"))
     return env
@@ -175,7 +195,7 @@ class Shell:
             return self._audit(run_id, agent, cmd, cwd, task_id, ABORTED_EXIT, ABORTED_NOTE, 0,
                                timed_out=False, aborted=True)
         timeout = timeout_s if timeout_s is not None else self.default_timeout_s
-        base = dict(os.environ) if trusted else untrusted_env() | self.repo_env
+        base = dict(os.environ) if trusted else untrusted_env(cwd) | self.repo_env
         tag = new_proc_tag() if cancellable else None
         start = time.monotonic()
         proc = subprocess.Popen(

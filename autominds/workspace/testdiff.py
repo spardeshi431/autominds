@@ -133,9 +133,18 @@ def _flag_name(value: str) -> str | None:
     return max(flags, key=len) if flags else None
 
 
+# the factory's own hand-in (FACTORY.md, factory-logs/) quotes the contract: never evidence of code
+GREP_EXCLUDE = " -- . ':(exclude)factory-logs' ':(exclude)FACTORY.md'"
+
+
 def _grep_args(item: ContractItem) -> str | None:
-    """git grep arguments that find the item in code; None when it cannot be checked statically
-    (left to the reviewer and final QA)."""
+    """git grep arguments that find the item in code, the factory's hand-in files left out; None
+    when it cannot be checked statically (left to the reviewer and final QA)."""
+    args = _grep_pattern(item)
+    return None if args is None else args + GREP_EXCLUDE
+
+
+def _grep_pattern(item: ContractItem) -> str | None:
     env = _ENV_VAR.fullmatch(item.value.strip().strip("`"))
     if env and item.kind not in ("route", "file"):
         return f"-w -F -e {shlex.quote(env.group(1))}"

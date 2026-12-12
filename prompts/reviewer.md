@@ -49,6 +49,7 @@ Do not repeat an open thread as a new item.
   2. code that will not build, import or start, or that makes tests fail;
   3. a part of this task's acceptance criteria that the diff implements differently (another status code, field or output) or without a test, or that is neither in the diff nor among the contract items found in the code;
   4. a concrete security hole: a way around authentication, a secret in the code, an injection.
+- The gate's lint decides lint and formatting (unused imports, import order, line length): when lint is `ok`, such a finding is never `must`, and an open thread about one is resolved.
 - Everything else is `should`: hypothetical scenarios, edge cases the spec does not mention, style, names that are not in the contract, docs, logging, and the review checklist. When unsure, use `should`.
 {% if followup %}- You already reviewed this change. A NEW `must` item is allowed only for a defect that the latest fixes introduced, or one under rule 1 or 2 above; anything else you notice now is `should`.
 {% endif %}- Use verdict `changes_requested` if there is any `must` item, otherwise `approve`.

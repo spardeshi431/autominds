@@ -515,7 +515,10 @@ def test_empty_remote_repo(orch_env):
     detail = env.db.one("SELECT detail FROM stations WHERE run_id=? AND name='scout'", (rid,))
     assert json.loads(detail["detail"]) == {"greenfield": True}
     subjects = _git("--git-dir", str(empty), "log", "--format=%s", "main").splitlines()
-    assert subjects[0] == "merge: task-1 task 1"
+    assert subjects[0].startswith("docs(factory): FACTORY.md and factory-logs")  # the hand-in
+    assert next(s for s in subjects if not s.startswith("docs(factory)")) == "merge: task-1 task 1"
+    files = _git("--git-dir", str(empty), "ls-tree", "-r", "--name-only", "main").splitlines()
+    assert "FACTORY.md" in files and "factory-logs/README.md" in files
     assert "chore: initial empty commit" in subjects
 
 

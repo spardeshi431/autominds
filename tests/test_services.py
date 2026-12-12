@@ -18,6 +18,8 @@ def test_postgres_env_and_container_name():
     env = postgres_env(5999)
     assert env["DATABASE_URL"] == "postgresql://autominds:autominds@127.0.0.1:5999/app"
     assert env["PGPORT"] == "5999" and env["PGDATABASE"] == "app"
+    # test suites commonly refuse to reset a database whose name does not end in _test
+    assert env["TEST_DATABASE_URL"] == "postgresql://autominds:autominds@127.0.0.1:5999/app_test"
     assert postgres_container("r-1/x y", "-eval") == "autominds-pg-r-1-x-y-eval"
 
 
@@ -44,6 +46,11 @@ def test_start_query_and_stop_a_real_postgres(shell, tmp_path):
              env["PGUSER"], "-d", env["PGDATABASE"], "-tAc", "select 41 + 1"],
             capture_output=True, text=True)
         assert out.stdout.strip() == "42"
+        test_db = env["TEST_DATABASE_URL"].rsplit("/", 1)[1]
+        made = subprocess.run(
+            ["docker", "exec", postgres_container(run_id), "psql", "-h", "127.0.0.1", "-U",
+             env["PGUSER"], "-d", test_db, "-tAc", "select 1"], capture_output=True, text=True)
+        assert made.stdout.strip() == "1"  # the test database is there for the suite
         # the published port answers on the host
         import socket
         with socket.create_connection(("127.0.0.1", int(env["PGPORT"])), timeout=5):

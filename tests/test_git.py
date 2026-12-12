@@ -204,3 +204,18 @@ def test_ensure_branch_uses_remote_branch(shell, tmp_path):
     remote_dev = subprocess.run(["git", "rev-parse", "develop"], cwd=src, capture_output=True,
                                 text=True, check=True).stdout.strip()
     assert g.head_sha() == remote_dev
+
+
+def test_changed_files_unquotes_unusual_paths(git):
+    # git C-quotes a path with a newline, quote or non-ASCII byte; callers open it on disk
+    _write(git, "keep.txt", "one\n")
+    git.commit_all("base")
+    base = git.head_sha()
+    odd = ["\n/abs/auto-planning-new.test.ts", 'say "hi".test.ts', "café.test.ts"]
+    for name in odd:
+        (git.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (git.repo / name).write_text("x\n")
+    git.stage_all()
+    paths = {c.path for c in git.changed_files(base, None)}
+    assert paths == set(odd)
+    assert all((git.repo / p).is_file() for p in paths)

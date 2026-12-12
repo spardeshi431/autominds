@@ -32,7 +32,8 @@ def postgres_container(run_id: str, suffix: str = "") -> str:
 
 def postgres_env(port: int) -> dict[str, str]:
     url = f"postgresql://{PG_USER}:{PG_PASSWORD}@127.0.0.1:{port}/{PG_DB}"
-    return {"DATABASE_URL": url, "POSTGRES_URL": url, "TEST_DATABASE_URL": url,
+    # test suites commonly reset their database and refuse one whose name does not end in _test
+    return {"DATABASE_URL": url, "POSTGRES_URL": url, "TEST_DATABASE_URL": f"{url}_test",
             "PGHOST": "127.0.0.1", "PGPORT": str(port), "PGUSER": PG_USER,
             "PGPASSWORD": PG_PASSWORD, "PGDATABASE": PG_DB}
 
@@ -68,6 +69,9 @@ def start_postgres(shell: Shell, run_id: str, agent: str, image: str,
     deadline = time.monotonic() + READY_TIMEOUT_S
     while time.monotonic() < deadline:
         if _docker(shell, run_id, agent, probe, timeout_s=30).exit_code == 0:
+            # TEST_DATABASE_URL's database exists for a suite that does not create it (best effort)
+            _docker(shell, run_id, agent, f"docker exec {name} psql -h 127.0.0.1 -U {PG_USER} "
+                    f"-d {PG_DB} -tAc 'CREATE DATABASE {PG_DB}_test'", timeout_s=30)
             return postgres_env(port)
         time.sleep(READY_POLL_S)
     logs = _docker(shell, run_id, agent, f"docker logs --tail 30 {name}").output

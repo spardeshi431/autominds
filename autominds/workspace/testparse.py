@@ -106,20 +106,33 @@ def _pytest(output: str, code: int) -> TestResult | None:
                    c.get("skipped", 0), failing, "pytest", code)
 
 
+# `pnpm -r test` and other workspace runners put "<package> <script>: " before every line
+_WS_PREFIX = r"(?:\S+ \S+: )?"
+
+
+def _summed(summaries: list[str]) -> dict[str, int]:
+    """A workspace run prints one summary per package: add them up."""
+    out: dict[str, int] = {}
+    for line in summaries:
+        for k, v in _counts(line).items():
+            out[k] = out.get(k, 0) + v
+    return out
+
+
 def _jest(output: str, code: int) -> TestResult | None:
-    m = re.search(r"^Tests:\s+(.*)$", output, re.M)
-    if not m:
+    found = re.findall(rf"^{_WS_PREFIX}Tests:\s+(.*)$", output, re.M)
+    if not found:
         return None
-    c = _counts(m.group(1))
+    c = _summed(found)
     return _result(c.get("passed", 0), c.get("failed", 0), 0,
                    c.get("skipped", 0) + c.get("todo", 0), [], "jest", code)
 
 
 def _vitest(output: str, code: int) -> TestResult | None:
-    m = re.search(r"^\s*Tests\s{2,}(.*)$", output, re.M)
-    if not m:
+    found = re.findall(rf"^{_WS_PREFIX}\s*Tests\s{{2,}}(.*)$", output, re.M)
+    if not found:
         return None
-    c = _counts(m.group(1))
+    c = _summed(found)
     return _result(c.get("passed", 0), c.get("failed", 0), 0,
                    c.get("skipped", 0) + c.get("todo", 0), [], "vitest", code)
 

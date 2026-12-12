@@ -1,6 +1,7 @@
 """Git operations, every command audited through Shell.run."""
 from __future__ import annotations
 
+import codecs
 import re
 import shlex
 from collections.abc import Callable
@@ -30,6 +31,14 @@ SCRATCH_EXCLUDES = [".autominds/", ".venv/", "node_modules/", "__pycache__/", "*
                     ".pytest_cache/", ".coverage", "/junit.xml", "/coverage/", "/test-results/",
                     "/.nyc_output/"]
 
+
+
+def _unquote(path: str) -> str:
+    """A path as git prints it: one with a newline, quote, backslash or non-ASCII byte comes
+    C-quoted ("a\\nb", "caf\\303\\251"); return the name on disk."""
+    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
+        return path
+    return codecs.escape_decode(path[1:-1].encode("utf-8"))[0].decode("utf-8", errors="replace")
 
 class GitError(Exception):
     def __init__(self, cmd: str, output: str):
@@ -275,7 +284,7 @@ class Git:
         out = self._must(f"diff --name-status -M {self._range(base, head)}")
         files = []
         for line in out.splitlines():
-            parts = line.split("\t")
+            parts = [_unquote(p) for p in line.split("\t")]
             if len(parts) < 2:
                 continue
             status = parts[0][0]

@@ -173,3 +173,37 @@ def test_readable_output_leaves_other_output_alone():
     from autominds.workspace.testparse import readable_output
     out = "FAILED tests/test_x.py::test_a - assert 1 == 2\n{\"not\": \"go\"}\n1 failed in 0.1s"
     assert readable_output(out) == out
+
+
+# `pnpm -r test` prefixes every line with "<package> <script>: " and prints one summary per package
+PNPM_RECURSIVE_VITEST = (
+    "> tankwise@1.4.0 test /repo\n> pnpm -r test\n\nScope: 2 of 3 workspace projects\n"
+    "apps/api test$ vitest run\napps/web test$ vitest run\n"
+    "apps/web test:  \x1b[32m✓\x1b[39m src/lib/format.test.ts \x1b[2m(\x1b[22m\x1b[2m5 tests\x1b[22m\x1b[2m)\x1b[22m\n"
+    "apps/web test: \x1b[2m Test Files \x1b[22m \x1b[1m\x1b[32m4 passed\x1b[39m\x1b[22m\x1b[90m (4)\x1b[39m\n"
+    "apps/web test: \x1b[2m      Tests \x1b[22m \x1b[1m\x1b[32m9 passed\x1b[39m\x1b[22m\x1b[90m (9)\x1b[39m\n"
+    "apps/web test: Done\n"
+    "apps/api test:  \x1b[32m✓\x1b[39m test/fleet.test.ts \x1b[2m(\x1b[22m\x1b[2m6 tests\x1b[22m\x1b[2m)\x1b[22m\n"
+    "apps/api test: \x1b[2m Test Files \x1b[22m \x1b[1m\x1b[32m6 passed\x1b[39m\x1b[22m\x1b[90m (6)\x1b[39m\n"
+    "apps/api test: \x1b[2m      Tests \x1b[22m \x1b[1m\x1b[32m51 passed\x1b[39m\x1b[22m\x1b[90m (51)\x1b[39m\n"
+    "apps/api test: Done\n"
+)
+
+
+def test_vitest_pnpm_recursive_sums_every_package():
+    r = parse_test_output(PNPM_RECURSIVE_VITEST, 0)
+    assert (r.parsed_from, r.passed, r.failed, r.total) == ("vitest", 60, 0, 60)
+
+
+def test_vitest_pnpm_recursive_counts_failures_in_any_package():
+    out = ("apps/web test:       Tests  1 failed | 8 passed (9)\n"
+           "apps/api test:       Tests  51 passed (51)\n")
+    r = parse_test_output(out, 1)
+    assert (r.parsed_from, r.passed, r.failed) == ("vitest", 59, 1)
+
+
+def test_jest_pnpm_recursive_sums_every_package():
+    out = ("packages/a test: Tests:       2 failed, 3 passed, 5 total\n"
+           "packages/b test: Tests:       4 passed, 4 total\n")
+    r = parse_test_output(out, 1)
+    assert (r.parsed_from, r.passed, r.failed) == ("jest", 7, 2)

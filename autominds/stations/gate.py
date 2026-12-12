@@ -57,8 +57,16 @@ class GateResult(BaseModel):
     typecheck_ok: bool | None = None
 
 
+def _generated(path: str) -> bool:
+    """A file a tool writes whole, not reviewed code: drizzle-kit's migration snapshot and journal
+    (a snapshot is the full schema, thousands of lines for any schema change)."""
+    p = PurePosixPath(path)
+    return p.parent.name == "meta" and (p.name.endswith("_snapshot.json") or p.name == "_journal.json")
+
+
 def _scan_diff(diff: str, github_token: str | None = None) -> tuple[int, list[str]]:
-    """Returns (added+removed lines excluding lock files, secret findings in added lines).
+    """Returns (added+removed lines excluding lock and generated files, secret findings in added
+    lines).
     `github_token`: the connected account's token, found by exact match whatever its shape and
     reported only as a GitHub token."""
     checks = [(name, pat.search) for name, pat in SECRET_PATTERNS.items()]
@@ -71,7 +79,7 @@ def _scan_diff(diff: str, github_token: str | None = None) -> tuple[int, list[st
         elif line.startswith(("+++", "---")):
             continue
         elif line[:1] in "+-" and line:
-            if PurePosixPath(path).name not in LOCK_FILES:
+            if PurePosixPath(path).name not in LOCK_FILES and not _generated(path):
                 lines += 1
             if line[0] == "+":
                 for name, found in checks:

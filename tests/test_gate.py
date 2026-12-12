@@ -358,3 +358,17 @@ def test_database_setup_runs_before_the_tests(gate_env):
     r = gate_env.gate(commands=_commands(setup="echo no-db; false"))
     assert not r.passed and "the database setup failed" in r.reasons
     assert "no-db" in r.failure_text
+
+
+def test_diff_size_ignores_generated_drizzle_snapshots():
+    from autominds.stations.gate import _scan_diff
+
+    def added(path: str, n: int) -> str:
+        return (f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{n} @@\n"
+                + "+x\n" * n)
+
+    diff = (added("apps/api/drizzle/meta/0001_snapshot.json", 2892)
+            + added("apps/api/drizzle/meta/_journal.json", 7)
+            + added("apps/api/drizzle/0001_foamy_havok.sql", 39)
+            + added("apps/api/src/db/schema.ts", 43))
+    assert _scan_diff(diff)[0] == 39 + 43

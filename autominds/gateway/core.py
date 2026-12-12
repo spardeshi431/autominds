@@ -17,8 +17,8 @@ from autominds.events import EventBus, EventType
 from autominds.gateway import usage as U
 
 UPSTREAM_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
-RETRY_DELAYS = (2, 5, 15, 30)  # backoff on one model before falling back to the next
-MAX_WAIT_PER_MODEL_S = 120  # Retry-After included
+RETRY_DELAYS = (5,)  # one retry on the same model (2 failures), then the next model on the ladder
+MAX_WAIT_PER_MODEL_S = 10  # Retry-After included
 RETRY_STATUSES = frozenset({408, 409, 425, 429})  # plus every 5xx
 # OpenRouter routing a client could use to reach a model the gateway did not pick
 ROUTING_FIELDS = frozenset({"models", "route", "provider"})

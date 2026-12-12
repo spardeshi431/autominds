@@ -110,12 +110,12 @@ def test_retry_then_fallback_on_500(gw, db, bus, sleeps):
     respx.post(URL).mock(side_effect=side)
     gw.chat("r1", "developer", None, dict(BODY))
     rows = db.query("SELECT * FROM llm_calls ORDER BY id")
-    # A1-I1: a longer retry budget per model (~52 s of backoff) before the fallback
-    assert [r["status"] for r in rows] == ["error"] * 5 + ["ok"]
-    assert rows[5]["model_key"] == "deepseek-v3.2"
+    # two failures on one model (a single retry after 5 s), then the fallback
+    assert [r["status"] for r in rows] == ["error"] * 2 + ["ok"]
+    assert rows[2]["model_key"] == "deepseek-v3.2"
     types = [e["type"] for e in db.query("SELECT type FROM events")]
-    assert "fallback" in types and types.count("retry") == 4
-    assert sleeps == [2, 5, 15, 30]
+    assert "fallback" in types and types.count("retry") == 1
+    assert sleeps == [5]
 
 
 @respx.mock
@@ -124,7 +124,7 @@ def test_all_models_exhausted_raises_502(gw, db):
     with pytest.raises(GatewayError) as ei:
         gw.chat("r1", "developer", None, dict(BODY))
     assert ei.value.status == 502
-    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 10  # 2 models x 5 attempts
+    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 4  # 2 models x 2 attempts
 
 
 @respx.mock
@@ -266,7 +266,7 @@ def test_retry_after_is_honoured_and_capped(gw, db, sleeps):
         "qwen/qwen3-coder": [httpx.Response(429, headers={"Retry-After": "900"})],
         "deepseek/deepseek-v3.2": [ok()]}))
     gw.chat("r1", "developer", None, dict(BODY))
-    assert sleeps == [120]  # the per-model wait budget, then the fallback
+    assert sleeps == [10]  # the per-model wait budget, then the fallback
 
 
 @pytest.mark.parametrize("status", [408, 409, 425])
@@ -275,7 +275,7 @@ def test_transient_4xx_are_retried(gw, db, sleeps, status):
     respx.post(URL).mock(side_effect=_by_model({
         "qwen/qwen3-coder": [httpx.Response(status, text="later"), ok()]}))
     gw.chat("r1", "developer", None, dict(BODY))
-    assert sleeps == [2]
+    assert sleeps == [5]
     assert db.one("SELECT model_key FROM llm_calls WHERE status='ok'")["model_key"] == "qwen3-coder"
 
 
@@ -288,7 +288,7 @@ def test_200_without_choices_is_a_failed_attempt(gw, db, sleeps, bad):
     data = gw.chat("r1", "developer", None, dict(BODY))
     assert data["choices"][0]["message"]["content"] == "hello"
     assert [r["status"] for r in db.query("SELECT status FROM llm_calls ORDER BY id")] == ["error", "ok"]
-    assert sleeps == [2]
+    assert sleeps == [5]
 
 
 @pytest.mark.parametrize("status", [404, 413, 422])
@@ -311,7 +311,7 @@ def test_stream_whose_first_data_line_is_an_error_is_retried(gw_client, db, slee
     r = gw_client.post("/g/r1/developer/-/v1/chat/completions", json={**BODY, "stream": True})
     assert r.status_code == 200 and "rate limited" not in r.text and '"ok"' in r.text
     assert [x["status"] for x in db.query("SELECT status FROM llm_calls ORDER BY id")] == ["error", "ok"]
-    assert sleeps == [2]
+    assert sleeps == [5]
 
 
 @respx.mock

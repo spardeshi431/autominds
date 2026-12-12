@@ -10,12 +10,16 @@ from autominds.events import EventBus, EventType
 from autominds.hands.base import (ABORTED, HandsResult, build_cache_env, child_env, gateway_base,
                                   run_streaming, was_aborted)
 from autominds.hands.brief import TaskBrief
+from autominds.prompts import PROMPTS_DIR
 from autominds.stations.standards import _read_doc
 
 SUMMARY_CHARS = 300
 SKILL_CHARS = 20_000
 DEFAULT_COMMAND = ["npx", "-y", "opencode-ai@1.19.6"]
 DENIED_BASH = ["git push*", "git commit*", "git checkout*", "git reset*", "sudo *"]
+# every tool definition rides along on every call (~8k chars for these four); a factory task never
+# spawns sub-agents or fetches the web, and todo lists cost a model round trip each
+DISABLED_TOOLS = {"task": False, "todowrite": False, "todoread": False, "webfetch": False}
 
 
 class OpenCodeHands:
@@ -53,6 +57,10 @@ class OpenCodeHands:
                 # the coding agent works inside its repo: no reading the factory, other runs or data/
                 "external_directory": "deny",
             },
+            "tools": DISABLED_TOOLS,
+            # replaces opencode's interactive-chat system prompt (~10k chars, sent on every call)
+            "agent": {"build": {"prompt": (PROMPTS_DIR / "developer_system.md")
+                                .read_text(encoding="utf-8").strip()}},
             "autoupdate": False,
             "share": "disabled",
         }

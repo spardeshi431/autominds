@@ -9,6 +9,7 @@ import pytest
 from autominds.config import load_config
 from autominds.hands import MiniSweHands, OpenCodeHands, make_hands
 from autominds.hands.brief import TaskBrief
+from autominds.prompts import PROMPTS_DIR
 from autominds.stations.standards import SkillDoc
 
 REPO = Path(__file__).resolve().parent.parent
@@ -99,6 +100,17 @@ def test_opencode_permissions_deny_git_commit(tmp_path, bus, cfg, monkeypatch):
     assert perm["external_directory"] == "deny"  # the coding agent stays inside its repo
     for pat in ("git push*", "git commit*", "git checkout*", "git reset*", "sudo *"):
         assert perm["bash"][pat] == "deny"
+
+
+def test_opencode_drops_unused_tools_and_uses_the_lean_factory_prompt(tmp_path, bus, cfg, monkeypatch):
+    """Every tool definition and the default interactive-chat prompt ride along on every developer
+    call: drop the tools a factory task never needs and replace the prompt with a short one."""
+    _run(tmp_path, bus, cfg, monkeypatch)
+    conf = json.loads((tmp_path / "runs/run-1/hands/opencode.json").read_text())
+    assert conf["tools"] == {"task": False, "todowrite": False, "todoread": False, "webfetch": False}
+    prompt = conf["agent"]["build"]["prompt"]
+    assert prompt == (PROMPTS_DIR / "developer_system.md").read_text(encoding="utf-8").strip()
+    assert "never ask" in prompt and len(prompt) < 3000
 
 
 def test_opencode_installs_skills_and_skips_unreadable(tmp_path, bus, cfg, monkeypatch):

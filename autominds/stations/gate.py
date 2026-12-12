@@ -18,7 +18,8 @@ from autominds.stations.scout import MANIFESTS
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import SCRATCH_EXCLUDES, Git
 from autominds.workspace.testdiff import TestChanges, analyze_test_changes, check_contract
-from autominds.workspace.testparse import TestResult, clear_reports, parse_test_output
+from autominds.workspace.testparse import (TestResult, clear_reports, parse_test_output,
+                                           readable_output)
 
 # a same-size rewrite within one second must never run a stale .pyc
 NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -248,7 +249,7 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
                 and tests.failed + tests.errors == 0)
     # a log of passing tests reads as "all good" and buries the real reason, so only show a failing one
     if output and not tests_ok:
-        failure_text += "\n\nTest output (tail):\n" + output[-OUTPUT_TAIL:]
+        failure_text += "\n\nTest output (tail):\n" + readable_output(output)[-OUTPUT_TAIL:]
 
     result = GateResult(
         passed=not reasons, reasons=reasons, tests=tests, new_failures=new_failures,

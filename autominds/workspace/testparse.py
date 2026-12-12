@@ -159,6 +159,28 @@ def _go(output: str, code: int) -> TestResult | None:
     )
 
 
+def readable_output(output: str) -> str:
+    """`go test -json` output as the plain text a developer reads: the `Output` of each output and
+    build-output event, plain lines (compiler errors) kept, other events dropped. Any other output
+    is returned unchanged."""
+    lines, is_go = [], False
+    for line in output.splitlines():
+        stripped = line.strip()
+        ev = None
+        if stripped.startswith("{"):
+            try:
+                ev = json.loads(stripped)
+            except ValueError:
+                ev = None
+        if isinstance(ev, dict) and "Action" in ev:
+            is_go = True
+            if ev.get("Action") in ("output", "build-output") and ev.get("Output"):
+                lines.append(str(ev["Output"]))
+            continue
+        lines.append(line + "\n")
+    return "".join(lines) if is_go else output
+
+
 _UT_RAN = re.compile(r"^Ran (\d+) tests? in [\d.]+s\s*$", re.M)
 _UT_STATUS = re.compile(r"^(?:OK|FAILED)(?: \(([^)]*)\))?\s*$", re.M)
 _UT_HEADER = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)\s]+)\)", re.M)

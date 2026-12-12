@@ -148,3 +148,28 @@ def test_unittest_no_tests_ran_with_failing_exit_falls_back():
     out = "\n" + "-" * 70 + "\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n"
     r = parse_test_output(out, 5)
     assert (r.parsed_from, r.failed) == ("exit_code", 1)
+
+
+def test_readable_output_unwraps_go_test_json():
+    from autominds.workspace.testparse import readable_output
+    out = "\n".join([
+        "# example.com/m [example.com/m.test]",
+        "./x_test.go:9:2: undefined: Missing",
+        '{"Time":"t","Action":"start","Package":"example.com/m"}',
+        '{"ImportPath":"example.com/m","Action":"build-output","Output":"./x.go:3:1: syntax error\\n"}',
+        '{"Time":"t","Action":"run","Package":"example.com/m","Test":"TestAdd"}',
+        '{"Time":"t","Action":"output","Package":"example.com/m","Test":"TestAdd","Output":"    x_test.go:12: got 404, want 200\\n"}',
+        '{"Time":"t","Action":"output","Package":"example.com/m","Test":"TestAdd","Output":"--- FAIL: TestAdd (0.00s)\\n"}',
+        '{"Time":"t","Action":"fail","Package":"example.com/m","Test":"TestAdd","Elapsed":0}',
+    ])
+    text = readable_output(out)
+    assert '"Action"' not in text
+    assert text == ("# example.com/m [example.com/m.test]\n./x_test.go:9:2: undefined: Missing\n"
+                    "./x.go:3:1: syntax error\n    x_test.go:12: got 404, want 200\n"
+                    "--- FAIL: TestAdd (0.00s)\n")
+
+
+def test_readable_output_leaves_other_output_alone():
+    from autominds.workspace.testparse import readable_output
+    out = "FAILED tests/test_x.py::test_a - assert 1 == 2\n{\"not\": \"go\"}\n1 failed in 0.1s"
+    assert readable_output(out) == out

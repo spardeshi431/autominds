@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from autominds.artifacts import AcceptanceCriterion, ContractItem, PlanTask, Spec
 from autominds.hands.brief import build_brief
 from autominds.stations.standards import SkillDoc
@@ -76,3 +78,17 @@ def test_brief_keeps_the_developer_inside_the_repo(ctx_factory):
                    test_cmd=None))
     assert "Work ONLY inside this repository" in text
     assert "do not investigate the factory" in text
+
+
+@pytest.mark.parametrize("factory_cmd, developer_cmd", [
+    ("go test ./... -json", "go test ./..."),
+    ("go test -json -count=1 ./...", "go test -count=1 ./..."),
+    (".venv/bin/python -m pytest -q --junitxml=.autominds/junit.xml",
+     ".venv/bin/python -m pytest -q --junitxml=.autominds/junit.xml"),
+])
+def test_brief_gives_the_developer_a_readable_test_command(ctx_factory, factory_cmd, developer_cmd):
+    """The gate parses `go test -json`; the developer reads the output, and JSON events cost it
+    tokens and hide the failures."""
+    ctx = ctx_factory()
+    ctx.write_artifact("commands.json", json.dumps({"stack": "go", "test": factory_cmd}))
+    assert build_brief(ctx, _task(), _spec(), _map()).test_cmd == developer_cmd

@@ -88,9 +88,15 @@ def _skills(ctx: RunContext, task: PlanTask) -> list[SkillDoc]:
     return [d for d in docs if d.topic.lower() in wanted]
 
 
+_GO_JSON = re.compile(r"(\bgo\s+test\b[^|;&]*?)\s+-json\b")
+
+
 def _test_cmd(ctx: RunContext) -> str | None:
+    """The test command as the developer should run it: the gate parses `go test -json`, but a
+    developer reading JSON events spends tokens and misses the failures."""
     raw = _read_optional(ctx, "commands.json")
-    return Commands.model_validate_json(raw).test if raw else None
+    cmd = Commands.model_validate_json(raw).test if raw else None
+    return _GO_JSON.sub(r"\1", cmd) if cmd else cmd
 
 
 def _files(ctx: RunContext, task: PlanTask) -> dict[str, str]:

@@ -397,3 +397,25 @@ def test_unknown_key_with_fallback_disabled_is_an_error(gw, db):
     assert ei.value.status == 400
     assert db.query("SELECT 1 FROM events WHERE type='fallback'") == []
     assert not route.called
+
+
+@respx.mock
+def test_max_tokens_is_kept_inside_the_model_context(gw):
+    """opencode asks 32000 output tokens; with the prompt that overflows a 32k context and a
+    vLLM-style server rejects the call."""
+    route = respx.post(URL).mock(return_value=ok())
+    big = {"model": "qwen3-coder", "max_tokens": 32000,
+           "messages": [{"role": "user", "content": "x" * 30000}]}
+    gw.chat("r1", "developer", 1, big)
+    sent = json.loads(route.calls.last.request.content)["max_tokens"]
+    assert 8000 < sent <= 32768 - 10000
+    gw.chat("r1", "developer", 1, {**BODY, "max_tokens": 4096})
+    assert json.loads(route.calls.last.request.content)["max_tokens"] == 4096
+
+
+@respx.mock
+def test_max_tokens_never_drops_below_a_floor(gw):
+    route = respx.post(URL).mock(return_value=ok())
+    gw.chat("r1", "developer", 1, {"model": "qwen3-coder", "max_completion_tokens": 9000,
+                                   "messages": [{"role": "user", "content": "x" * 120000}]})
+    assert json.loads(route.calls.last.request.content)["max_completion_tokens"] == 1024

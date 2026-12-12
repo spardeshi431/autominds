@@ -51,6 +51,9 @@ def test_opencode_config_outside_repo_and_isolated_env(tmp_path, bus, cfg, monke
     assert prov["options"] == {"baseURL": "http://127.0.0.1:8100/g/run-1/developer/2/v1",
                                "apiKey": "local"}
     assert "qwen3-coder" in prov["models"]
+    # opencode compacts before the model's context fills and asks a sane output budget
+    ctx = cfg.models.models["qwen3-coder"].context
+    assert prov["models"]["qwen3-coder"]["limit"] == {"context": ctx, "output": min(8192, ctx // 4)}
     assert conf["autoupdate"] is False and conf["share"] == "disabled"
     dump = json.loads((tmp_path / "runs/run-1/hands/dump.json").read_text())
     env = dump["env"]

@@ -22,6 +22,22 @@ MAX_WAIT_PER_MODEL_S = 120  # Retry-After included
 RETRY_STATUSES = frozenset({408, 409, 425, 429})  # plus every 5xx
 # OpenRouter routing a client could use to reach a model the gateway did not pick
 ROUTING_FIELDS = frozenset({"models", "route", "provider"})
+OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
+PROMPT_CHARS_PER_TOKEN = 3  # conservative: JSON-encoded messages and tools, code-heavy
+CONTEXT_MARGIN = 256
+MIN_OUTPUT_TOKENS = 1024
+
+
+def clamp_output(payload: dict, context: int) -> None:
+    """Keep prompt + requested output inside the model's context: a vLLM-style server rejects a
+    request that does not fit (opencode asks 32000 output tokens by default)."""
+    prompt = (len(json.dumps(payload.get("messages", []), ensure_ascii=False))
+              + len(json.dumps(payload.get("tools", []), ensure_ascii=False))) // PROMPT_CHARS_PER_TOKEN
+    room = max(MIN_OUTPUT_TOKENS, context - prompt - CONTEXT_MARGIN)
+    for field in OUTPUT_FIELDS:
+        want = payload.get(field)
+        if isinstance(want, int) and want > room:
+            payload[field] = room
 
 AGENT_ROLE = {r: r for r in (
     "scout", "standards", "analyst", "planner", "developer", "reviewer", "qa", "reporter", "probe",
@@ -264,6 +280,7 @@ class Gateway:
                 self._refuse(run_id, agent, task_id, key, body, stream, e, 403, prompt_name)
             payload = {k: v for k, v in body.items() if k not in ROUTING_FIELDS}
             payload["model"] = model.model_id
+            clamp_output(payload, model.context)
             if provider.usage_accounting:
                 payload["usage"] = {"include": True}
             if stream:  # usage arrives in the final chunk only when asked for

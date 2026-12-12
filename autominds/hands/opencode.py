@@ -19,6 +19,7 @@ DEFAULT_COMMAND = ["npx", "-y", "opencode-ai@1.19.6"]
 DENIED_BASH = ["git push*", "git commit*", "git checkout*", "git reset*", "sudo *"]
 # every tool definition rides along on every call (~8k chars for these four); a factory task never
 # spawns sub-agents or fetches the web, and todo lists cost a model round trip each
+OUTPUT_TOKENS = 8192
 DISABLED_TOOLS = {"task": False, "todowrite": False, "todoread": False, "webfetch": False}
 
 
@@ -40,7 +41,9 @@ class OpenCodeHands:
                 self.models.resolve(key)
             except (ModelNotAllowed, UnknownModel):
                 continue
-            allowed[key] = {"name": key}
+            ctx = self.models.models[key].context
+            # without a limit opencode never compacts and asks 32000 output tokens per call
+            allowed[key] = {"name": key, "limit": {"context": ctx, "output": min(OUTPUT_TOKENS, ctx // 4)}}
         return allowed
 
     def _write_config(self, hands_dir: Path, base_url: str) -> Path:

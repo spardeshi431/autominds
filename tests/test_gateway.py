@@ -409,8 +409,26 @@ def test_max_tokens_is_kept_inside_the_model_context(gw):
     gw.chat("r1", "developer", 1, big)
     sent = json.loads(route.calls.last.request.content)["max_tokens"]
     assert 8000 < sent <= 32768 - 10000
-    gw.chat("r1", "developer", 1, {**BODY, "max_tokens": 4096})
+    gw.chat("r1", "reviewer", 1, {**BODY, "max_tokens": 4096})
     assert json.loads(route.calls.last.request.content)["max_tokens"] == 4096
+
+
+@respx.mock
+def test_a_coding_step_gets_the_room_the_context_has_left(gw):
+    """fastapi-orders: nemotron spent opencode's whole 8192-token step thinking through an edit,
+    wrote no tool call, and the session ended with nothing done, twice; the 32k context had
+    ~18k tokens to spare. The coding agent's steps get that room, up to a ceiling."""
+    from autominds.gateway.core import HANDS_OUTPUT_CEILING
+    route = respx.post(URL).mock(return_value=ok())
+    gw.chat("r1", "developer", 1, {**BODY, "max_tokens": 8192})
+    assert json.loads(route.calls.last.request.content)["max_tokens"] == HANDS_OUTPUT_CEILING
+    mid = {"model": "qwen3-coder", "max_tokens": 8192,
+           "messages": [{"role": "user", "content": "x" * 54000}]}  # ~18k tokens of prompt
+    gw.chat("r1", "developer", 1, mid)
+    sent = json.loads(route.calls.last.request.content)["max_tokens"]
+    assert 8192 < sent <= 32768 - 18000
+    gw.chat("r1", "planner", 1, {**BODY, "max_tokens": 8192})  # its own budget logic decides
+    assert json.loads(route.calls.last.request.content)["max_tokens"] == 8192
 
 
 @respx.mock

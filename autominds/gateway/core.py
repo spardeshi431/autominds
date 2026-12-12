@@ -28,12 +28,31 @@ CONTEXT_MARGIN = 256
 MIN_OUTPUT_TOKENS = 1024
 
 
+HANDS_OUTPUT_CEILING = 16384
+
+
+def _prompt_tokens(payload: dict) -> int:
+    return (len(json.dumps(payload.get("messages", []), ensure_ascii=False))
+            + len(json.dumps(payload.get("tools", []), ensure_ascii=False))) // PROMPT_CHARS_PER_TOKEN
+
+
+def widen_output(payload: dict, context: int, ceiling: int = HANDS_OUTPUT_CEILING) -> None:
+    """The coding agent asks the same output size every step (opencode's limit.output). A
+    reasoning model can think through a whole edit before writing it, and a step cut off with no
+    tool call ends the session with nothing done. Give the step the room the context has left, up
+    to `ceiling`: opencode still compacts on its own figure, and a model that stops early costs
+    nothing more."""
+    room = min(ceiling, context - _prompt_tokens(payload) - CONTEXT_MARGIN)
+    for field in OUTPUT_FIELDS:
+        want = payload.get(field)
+        if isinstance(want, int) and want < room:
+            payload[field] = room
+
+
 def clamp_output(payload: dict, context: int) -> None:
     """Keep prompt + requested output inside the model's context: a vLLM-style server rejects a
     request that does not fit (opencode asks 32000 output tokens by default)."""
-    prompt = (len(json.dumps(payload.get("messages", []), ensure_ascii=False))
-              + len(json.dumps(payload.get("tools", []), ensure_ascii=False))) // PROMPT_CHARS_PER_TOKEN
-    room = max(MIN_OUTPUT_TOKENS, context - prompt - CONTEXT_MARGIN)
+    room = max(MIN_OUTPUT_TOKENS, context - _prompt_tokens(payload) - CONTEXT_MARGIN)
     for field in OUTPUT_FIELDS:
         want = payload.get(field)
         if isinstance(want, int) and want > room:
@@ -281,6 +300,8 @@ class Gateway:
                 self._refuse(run_id, agent, task_id, key, body, stream, e, 403, prompt_name)
             payload = {k: v for k, v in body.items() if k not in ROUTING_FIELDS}
             payload["model"] = model.model_id
+            if AGENT_ROLE.get(agent) == "developer":
+                widen_output(payload, model.context)
             clamp_output(payload, model.context)
             if provider.usage_accounting:
                 payload["usage"] = {"include": True}

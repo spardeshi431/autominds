@@ -332,3 +332,29 @@ def test_missing_file_item_says_it_needs_that_exact_path():
     assert _describe(ContractItem(id="C-6", kind="file", value="Makefile")) == \
         "C-6 [file] Makefile (no file at exactly this path)"
     assert _describe(ContractItem(id="C-1", kind="symbol", value="divide")) == "C-1 [symbol] divide"
+
+
+def test_type_check_failure_fails_with_its_output(gate_env):
+    _add_mul(gate_env)
+    r = gate_env.gate(commands=_commands(typecheck="echo 'src/a.ts(3,1): error TS2322'; false"))
+    assert not r.passed and "the type check failed" in r.reasons and r.typecheck_ok is False
+    assert "Type check output (tail):" in r.failure_text and "TS2322" in r.failure_text
+    r = gate_env.gate(commands=_commands(typecheck="true"))
+    assert r.passed and r.typecheck_ok is True
+
+
+def test_build_failure_shows_its_output(gate_env):
+    _add_mul(gate_env)
+    r = gate_env.gate(commands=_commands(build="echo cannot-compile; false"))
+    assert "Build output (tail):" in r.failure_text and "cannot-compile" in r.failure_text
+
+
+def test_database_setup_runs_before_the_tests(gate_env):
+    _add_mul(gate_env)
+    r = gate_env.gate(commands=_commands(setup="echo migrated > .autominds/setup.txt"))
+    assert r.passed, r.reasons
+    cmds = [row["cmd"] for row in gate_env.ctx.db.query("SELECT cmd FROM tool_commands ORDER BY id")]
+    assert cmds.index("echo migrated > .autominds/setup.txt") < len(cmds) - 1 - cmds[::-1].index(TEST_CMD)
+    r = gate_env.gate(commands=_commands(setup="echo no-db; false"))
+    assert not r.passed and "the database setup failed" in r.reasons
+    assert "no-db" in r.failure_text

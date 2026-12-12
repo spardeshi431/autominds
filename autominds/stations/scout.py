@@ -13,6 +13,7 @@ from autominds.stations.base import RunContext
 from autominds.workspace.detect import Commands, detect_commands, is_greenfield
 from autominds.workspace.git import SCRATCH_EXCLUDES
 from autominds.workspace.repomap import SKIP_DIRS, RepoMap, build_repo_map
+from autominds.workspace.services import ServiceError, start_postgres
 from autominds.workspace.testparse import (
     TestResult,
     clear_reports,
@@ -24,7 +25,8 @@ AGENT = "scout"
 README_CHARS = 4000
 MANIFEST_CHARS = 1500
 MANIFESTS = ("package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml",
-             "build.gradle", "go.mod", "Makefile", "Dockerfile")
+             "build.gradle", "go.mod", "Makefile", "Dockerfile", "pnpm-workspace.yaml")
+OUTPUT_TAIL = 2000
 TREE_DEPTH = 3
 TREE_MAX = 200
 
@@ -100,6 +102,79 @@ def _install(ctx: RunContext, commands: Commands, task_id: int | None = None) ->
                      task_id=task_id, command=commands.install, output=r.output[-2000:])
 
 
+def start_services(ctx: RunContext, commands: Commands, task_id: int | None = None) -> bool:
+    """Start what the repo's commands need (a Postgres) unless this process already has; its
+    connection settings then reach every repo command of the run. A failure is reported and the
+    run goes on: the tests that need the database will say so."""
+    if "postgres" not in commands.services or "DATABASE_URL" in ctx.shell.repo_env:
+        return False
+    ctx.agent(AGENT, "working", "starting postgres", task_id)
+    try:
+        env = start_postgres(ctx.shell, ctx.run_id, AGENT, ctx.cfg.factory.postgres_image)
+    except ServiceError as exc:
+        ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
+                     f"postgres needed but not started: {exc}", task_id=task_id)
+        return False
+    ctx.shell.repo_env.update(env)
+    ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT,
+                 f"postgres started for the run on port {env['PGPORT']}", task_id=task_id,
+                 port=int(env["PGPORT"]), image=ctx.cfg.factory.postgres_image)
+    return True
+
+
+def resume_services(ctx: RunContext, commands: Commands) -> None:
+    """A resumed run (a new process) gets a fresh database with its schema applied."""
+    if "postgres" not in commands.services or "DATABASE_URL" in ctx.shell.repo_env:
+        return
+    try:
+        if start_services(ctx, commands) and commands.setup:
+            r = ctx.shell.run(ctx.run_id, AGENT, commands.setup, ctx.workdir,
+                              timeout_s=ctx.cfg.factory.limits.command_timeout_s)
+            if r.exit_code != 0:
+                ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
+                             f"database setup failed on resume (exit {r.exit_code})",
+                             command=commands.setup, output=r.output[-OUTPUT_TAIL:])
+    finally:
+        ctx.agent(AGENT, "idle", "")
+
+
+def _setup(ctx: RunContext, commands: Commands, task_id: int | None = None) -> None:
+    """Bring the database schema up; a setup that fails before any change is dropped (the gate
+    must not blame a task for it)."""
+    if not commands.setup:
+        return
+    ctx.agent(AGENT, "working", "setting up the database", task_id)
+    r = ctx.shell.run(ctx.run_id, AGENT, commands.setup, ctx.workdir, task_id=task_id,
+                      timeout_s=ctx.cfg.factory.limits.command_timeout_s)
+    if r.exit_code != 0:
+        ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
+                     f"database setup failed before any change (exit {r.exit_code}); "
+                     "not run by the gate", task_id=task_id, command=commands.setup,
+                     output=r.output[-OUTPUT_TAIL:])
+        commands.setup = None
+
+
+def _baseline_typecheck(ctx: RunContext, commands: Commands, task_id: int | None = None) -> None:
+    """The gate holds tasks to the type check only when it passes before any change."""
+    if not commands.typecheck:
+        return
+    ctx.agent(AGENT, "working", "running the type check", task_id)
+    r = ctx.shell.run(ctx.run_id, AGENT, commands.typecheck, ctx.workdir, task_id=task_id,
+                      timeout_s=ctx.cfg.factory.limits.command_timeout_s)
+    if r.exit_code != 0:
+        ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT,
+                     f"type check fails before any change (exit {r.exit_code}); not gated",
+                     task_id=task_id, command=commands.typecheck, output=r.output[-OUTPUT_TAIL:])
+        commands.typecheck = None
+
+
+def _keep_detected(commands: Commands, detected: Commands) -> Commands:
+    """The model's commands keep what detection found that the model does not answer."""
+    if not commands.services:
+        commands.services = detected.services
+    return commands
+
+
 def redetect_commands(ctx: RunContext, task_id: int | None = None) -> Commands | None:
     """Detect the commands again on the current working tree (a greenfield scaffold, or a repo
     whose first detection found no test command): detection, then the model fallback. When a
@@ -109,10 +184,14 @@ def redetect_commands(ctx: RunContext, task_id: int | None = None) -> Commands |
     try:
         commands = detect_commands(ctx.workdir)
         if commands.test is None and not is_greenfield(ctx.workdir):
-            commands = _ask_commands(ctx, commands, _readme(ctx.workdir), _tree(ctx.workdir))
+            commands = _keep_detected(
+                _ask_commands(ctx, commands, _readme(ctx.workdir), _tree(ctx.workdir)), commands)
         if not commands.test:
             return None
+        start_services(ctx, commands, task_id)
         _install(ctx, commands, task_id)
+        _setup(ctx, commands, task_id)
+        _baseline_typecheck(ctx, commands, task_id)
         ctx.write_artifact("commands.json", commands)
         ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT,
                      f"commands re-detected: {commands.stack}", task_id=task_id,
@@ -139,11 +218,14 @@ def run_scout(ctx: RunContext, repo_url: str | None, target: str | None = None) 
     ctx.agent(AGENT, "working", "detecting commands")
     commands = detect_commands(ctx.workdir)
     if commands.test is None and not greenfield:
-        commands = _ask_commands(ctx, commands, readme, tree)
+        commands = _keep_detected(_ask_commands(ctx, commands, readme, tree), commands)
 
     baseline: TestResult | None = None
     if not greenfield:
+        start_services(ctx, commands)
         _install(ctx, commands)
+        _setup(ctx, commands)
+        _baseline_typecheck(ctx, commands)
         if commands.test:
             ctx.agent(AGENT, "working", "running baseline tests")
             clear_reports(ctx.workdir, commands.test_report)

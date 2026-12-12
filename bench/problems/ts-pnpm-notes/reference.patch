@@ -1,0 +1,186 @@
+diff --git a/migrations/002_tags.sql b/migrations/002_tags.sql
+new file mode 100644
+index 0000000..1909821
+--- /dev/null
++++ b/migrations/002_tags.sql
+@@ -0,0 +1,6 @@
++CREATE TABLE IF NOT EXISTS note_tags (
++  note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
++  tag TEXT NOT NULL,
++  PRIMARY KEY (note_id, tag)
++);
++CREATE INDEX IF NOT EXISTS note_tags_tag ON note_tags(tag);
+diff --git a/src/notes.ts b/src/notes.ts
+index 88dec8a..c552736 100644
+--- a/src/notes.ts
++++ b/src/notes.ts
+@@ -5,6 +5,7 @@ export interface Note {
+   title: string;
+   body: string;
+   createdAt: Date;
++  tags: string[];
+ }
+ 
+ interface NoteRow {
+@@ -12,28 +13,42 @@ interface NoteRow {
+   title: string;
+   body: string;
+   created_at: Date;
++  tags: string[] | null;
+ }
+ 
+-function toNote(row: NoteRow): Note {
+-  return { id: row.id, title: row.title, body: row.body, createdAt: row.created_at };
++// a note with its tags, sorted
++export const NOTE_SELECT = `
++  SELECT n.*, COALESCE(
++    (SELECT array_agg(t.tag ORDER BY t.tag) FROM note_tags t WHERE t.note_id = n.id),
++    '{}') AS tags
++  FROM notes n`;
++
++export function toNote(row: NoteRow): Note {
++  return {
++    id: row.id,
++    title: row.title,
++    body: row.body,
++    createdAt: row.created_at,
++    tags: row.tags ?? [],
++  };
+ }
+ 
+ export async function createNote(title: string, body = ""): Promise<Note> {
+   if (!title.trim()) throw new Error("title is required");
+   const { rows } = await getPool().query<NoteRow>(
+-    "INSERT INTO notes(title, body) VALUES ($1, $2) RETURNING *",
++    "INSERT INTO notes(title, body) VALUES ($1, $2) RETURNING *, '{}'::text[] AS tags",
+     [title.trim(), body],
+   );
+   return toNote(rows[0]);
+ }
+ 
+ export async function getNote(id: number): Promise<Note | null> {
+-  const { rows } = await getPool().query<NoteRow>("SELECT * FROM notes WHERE id = $1", [id]);
++  const { rows } = await getPool().query<NoteRow>(`${NOTE_SELECT} WHERE n.id = $1`, [id]);
+   return rows[0] ? toNote(rows[0]) : null;
+ }
+ 
+ export async function listNotes(): Promise<Note[]> {
+-  const { rows } = await getPool().query<NoteRow>("SELECT * FROM notes ORDER BY id");
++  const { rows } = await getPool().query<NoteRow>(`${NOTE_SELECT} ORDER BY n.id`);
+   return rows.map(toNote);
+ }
+ 
+diff --git a/src/tags.test.ts b/src/tags.test.ts
+new file mode 100644
+index 0000000..dbf46f9
+--- /dev/null
++++ b/src/tags.test.ts
+@@ -0,0 +1,47 @@
++import { afterAll, beforeEach, describe, expect, it } from "vitest";
++import { closePool, getPool } from "./db.js";
++import { createNote, getNote } from "./notes.js";
++import { addTag, notesByTag, removeTag, tagCounts } from "./tags.js";
++
++beforeEach(async () => {
++  await getPool().query("TRUNCATE notes RESTART IDENTITY CASCADE");
++});
++
++afterAll(async () => {
++  await closePool();
++});
++
++describe("tags", () => {
++  it("normalises, dedupes and sorts tags", async () => {
++    const n = await createNote("a");
++    await addTag(n.id, " B ");
++    expect(await addTag(n.id, "a")).toEqual(["a", "b"]);
++    expect(await addTag(n.id, "b")).toEqual(["a", "b"]);
++    expect((await getNote(n.id))?.tags).toEqual(["a", "b"]);
++  });
++
++  it("validates the tag and the note", async () => {
++    const n = await createNote("a");
++    await expect(addTag(n.id, " ")).rejects.toThrow("tag is required");
++    await expect(addTag(n.id + 1, "x")).rejects.toThrow("note not found");
++  });
++
++  it("removes tags and finds notes by tag", async () => {
++    const a = await createNote("a");
++    const b = await createNote("b");
++    await addTag(b.id, "x");
++    await addTag(a.id, "x");
++    expect((await notesByTag("X")).map((n) => n.id)).toEqual([a.id, b.id]);
++    expect(await removeTag(a.id, "x")).toBe(true);
++    expect(await removeTag(a.id, "x")).toBe(false);
++  });
++
++  it("caps tags per note and counts them", async () => {
++    const n = await createNote("a");
++    for (let i = 0; i < 10; i++) await addTag(n.id, `t${i}`);
++    await expect(addTag(n.id, "t10")).rejects.toThrow("too many tags");
++    const m = await createNote("b");
++    await addTag(m.id, "t5");
++    expect((await tagCounts())[0]).toEqual({ tag: "t5", count: 2 });
++  });
++});
+diff --git a/src/tags.ts b/src/tags.ts
+new file mode 100644
+index 0000000..8f5b5de
+--- /dev/null
++++ b/src/tags.ts
+@@ -0,0 +1,55 @@
++import { getPool } from "./db.js";
++import { NOTE_SELECT, type Note, toNote } from "./notes.js";
++
++export const MAX_TAGS = 10;
++
++function normalise(tag: string): string {
++  return tag.trim().toLowerCase();
++}
++
++async function tagsOf(noteId: number): Promise<string[]> {
++  const { rows } = await getPool().query<{ tag: string }>(
++    "SELECT tag FROM note_tags WHERE note_id = $1 ORDER BY tag",
++    [noteId],
++  );
++  return rows.map((r) => r.tag);
++}
++
++export async function addTag(noteId: number, tag: string): Promise<string[]> {
++  const name = normalise(tag);
++  if (!name) throw new Error("tag is required");
++  const note = await getPool().query("SELECT 1 FROM notes WHERE id = $1", [noteId]);
++  if (!note.rowCount) throw new Error("note not found");
++  const current = await tagsOf(noteId);
++  if (current.includes(name)) return current;
++  if (current.length >= MAX_TAGS) throw new Error(`too many tags: at most ${MAX_TAGS} per note`);
++  await getPool().query(
++    "INSERT INTO note_tags(note_id, tag) VALUES ($1, $2) ON CONFLICT DO NOTHING",
++    [noteId, name],
++  );
++  return tagsOf(noteId);
++}
++
++export async function removeTag(noteId: number, tag: string): Promise<boolean> {
++  const { rowCount } = await getPool().query(
++    "DELETE FROM note_tags WHERE note_id = $1 AND tag = $2",
++    [noteId, normalise(tag)],
++  );
++  return (rowCount ?? 0) > 0;
++}
++
++export async function notesByTag(tag: string): Promise<Note[]> {
++  const { rows } = await getPool().query(
++    `${NOTE_SELECT} WHERE EXISTS (SELECT 1 FROM note_tags t WHERE t.note_id = n.id AND t.tag = $1)
++     ORDER BY n.id`,
++    [normalise(tag)],
++  );
++  return rows.map(toNote);
++}
++
++export async function tagCounts(): Promise<{ tag: string; count: number }[]> {
++  const { rows } = await getPool().query<{ tag: string; count: number }>(
++    "SELECT tag, COUNT(*)::int AS count FROM note_tags GROUP BY tag ORDER BY count DESC, tag",
++  );
++  return rows;
++}

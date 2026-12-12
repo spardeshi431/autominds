@@ -312,3 +312,47 @@ def test_cli_models_test_uses_only_the_named_model(tmp_path, monkeypatch):
     res = CliRunner().invoke(cli.app, ["models", "test", "qwen3-coder"])
     assert res.exit_code == 0, res.output
     assert seen == {"fallback": False, "retry": False} and "model=qwen3-coder" in res.output
+
+
+def test_bench_gives_the_run_and_the_hidden_tests_their_own_postgres(orch_env, monkeypatch):
+    from autominds import bench, orchestrator
+    from autominds.stations import scout
+    from autominds.workspace.detect import detect_commands
+
+    env = orch_env
+    started, stopped = [], []
+
+    def fake_start(shell, run_id, agent, image, suffix=""):
+        started.append(suffix)
+        return {"DATABASE_URL": f"postgresql://u:p@127.0.0.1:5999/app{suffix}"}
+
+    def fake_stop(shell, run_id, agent, suffix=""):
+        stopped.append(suffix)
+
+    def detect(repo):
+        c = detect_commands(repo)
+        c.services, c.setup = ["postgres"], 'echo "setup sees $DATABASE_URL"'
+        return c
+
+    monkeypatch.setattr(scout, "detect_commands", detect)
+    monkeypatch.setattr(scout, "start_postgres", fake_start)
+    monkeypatch.setattr(bench, "start_postgres", fake_start)
+    monkeypatch.setattr(bench, "stop_postgres", fake_stop)
+    monkeypatch.setattr(orchestrator, "stop_postgres", fake_stop)
+    plan = _plan(_task(1))
+    env.llm.script.update({"scout": ["ctx"], "analyst": [_spec(plan)], "planner": [plan],
+                           "reviewer": [APPROVE]})
+    env.hands.script.update({(1, 0): MUL})
+    pdir = _problem_dir(env.tmp, with_cr=False)
+    (pdir / "hidden_tests" / "test_db.py").write_text(
+        "import os\n\n\ndef test_db():\n"
+        "    assert os.environ['DATABASE_URL'].endswith('/app-eval')\n")
+    result = run_problem(_state(env), load_problem(pdir))
+
+    assert (result.hidden_passed, result.hidden_total) == (2, 2)
+    assert started == ["", "-eval"]  # the run's, then the hidden tests' own
+    assert stopped[0] == "" and set(stopped) == {"", "-eval"}
+    assert env.hands.calls[0]["brief"].env["DATABASE_URL"].endswith("/app")
+    setups = [r["output_tail"] for r in env.db.query(
+        "SELECT output_tail FROM tool_commands WHERE cmd LIKE 'echo \"setup sees%'")]
+    assert setups and all("postgresql://u:p@127.0.0.1:5999/app" in o for o in setups)

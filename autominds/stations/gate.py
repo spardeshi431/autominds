@@ -37,6 +37,7 @@ SECRET_PATTERNS = {
 OUTPUT_TAIL = 6000
 FAILING_SHOWN = 20
 LINT_OUTPUT_TAIL = 3000
+CHECK_OUTPUT_TAIL = 3000  # a failed build, type check or database setup: what the developer sees
 
 
 class GateResult(BaseModel):
@@ -53,6 +54,7 @@ class GateResult(BaseModel):
     build_ok: bool | None
     failure_text: str = Field(default="")
     lint_output: str = ""
+    typecheck_ok: bool | None = None
 
 
 def _scan_diff(diff: str, github_token: str | None = None) -> tuple[int, list[str]]:
@@ -161,15 +163,24 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
             ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT, "install command denied",
                          task_id=task.id, command="install")
 
-    build_ok = None
-    if commands.build:
-        res = sh(commands.build, "build")
+    logs: list[str] = []  # outputs of the failed checks, for the developer
+
+    def check(cmd: str | None, what: str) -> bool | None:
+        """Run one must-pass check; None when there is none or it was denied."""
+        if not cmd:
+            return None
+        res = sh(cmd, what)
         if res is None:
-            reasons.append("command denied: build")
-        else:
-            build_ok = res.exit_code == 0
-            if not build_ok:
-                reasons.append("the build failed")
+            reasons.append(f"command denied: {what}")
+            return None
+        if res.exit_code != 0:
+            reasons.append(f"the {what} failed")
+            logs.append(f"{what.capitalize()} output (tail):\n"
+                        + readable_output(res.output)[-CHECK_OUTPUT_TAIL:])
+        return res.exit_code == 0
+
+    build_ok = check(commands.build, "build")
+    typecheck_ok = check(commands.typecheck, "type check")
     lint_res = sh(commands.lint, "lint") if commands.lint else None
     lint_ok = None if lint_res is None else lint_res.exit_code == 0
 
@@ -178,6 +189,7 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
     if not commands.test:
         reasons.append("there is no test command")
     else:
+        check(commands.setup, "database setup")  # a new migration must be applied before the tests
         clear_reports(ctx.workdir, commands.test_report)
         res = sh(commands.test, "test")
         if res is None:
@@ -248,6 +260,8 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         reasons.append(f"secrets found: {', '.join(secrets)}")
 
     failure_text = "\n".join(reasons)
+    if logs:
+        failure_text += "\n\n" + "\n\n".join(logs)
     if tests is not None and tests.failing:
         failure_text += "\n\nFailing tests:\n" + "\n".join(tests.failing[:FAILING_SHOWN])
     tests_ok = (tests is not None and tests.exit_code == 0 and not tests.failing
@@ -260,7 +274,7 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         passed=not reasons, reasons=reasons, tests=tests, new_failures=new_failures,
         tests_added=tests_added, test_changes=changes, contract_missing=contract_missing,
         diff_lines=diff_lines, secrets=secrets, lint_ok=lint_ok, build_ok=build_ok,
-        failure_text=failure_text,
+        typecheck_ok=typecheck_ok, failure_text=failure_text,
         lint_output=lint_res.output[-LINT_OUTPUT_TAIL:] if lint_res else "")
     if tests is not None:
         ctx.db.insert("test_runs", run_id=ctx.run_id, task_id=task.id, phase="gate",

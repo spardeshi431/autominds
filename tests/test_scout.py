@@ -123,3 +123,71 @@ def test_scout_baseline_runs_on_the_target_branch(ctx_factory, fake_detect, tmp_
     release = subprocess.run(["git", "rev-parse", "release"], cwd=url, capture_output=True,
                              text=True, check=True).stdout.strip()
     assert json.loads(ctx.read_artifact("start.json")) == {"sha": release, "branch": "release"}
+
+
+def test_scout_drops_checks_that_fail_before_any_change(ctx_factory, monkeypatch, tmp_path):
+    def detect(repo: Path) -> Commands:
+        return Commands(stack="python", test=f"{sys.executable} -m pytest -q",
+                        typecheck="echo broken-types; false", setup="echo no-db; false")
+
+    monkeypatch.setattr(scout, "detect_commands", detect)
+    url = make_git_repo(FIXTURES / "pyrepo", tmp_path / "src")
+    ctx = ctx_factory({"scout": ["ctx"]})
+    res = run_scout(ctx, url)
+    assert res.commands.typecheck is None and res.commands.setup is None
+    saved = Commands.model_validate_json(ctx.read_artifact("commands.json"))
+    assert saved.typecheck is None and saved.setup is None
+    texts = [e["summary"] for e in ctx.db.query("SELECT summary FROM events")]
+    assert any("type check fails before any change" in t for t in texts)
+    assert any("database setup failed before any change" in t for t in texts)
+
+
+def test_scout_keeps_checks_that_pass(ctx_factory, monkeypatch, tmp_path):
+    def detect(repo: Path) -> Commands:
+        return Commands(stack="python", test=f"{sys.executable} -m pytest -q",
+                        typecheck="true", setup="true")
+
+    monkeypatch.setattr(scout, "detect_commands", detect)
+    url = make_git_repo(FIXTURES / "pyrepo", tmp_path / "src")
+    res = run_scout(ctx_factory({"scout": ["ctx"]}), url)
+    assert res.commands.typecheck == "true" and res.commands.setup == "true"
+
+
+def test_scout_starts_postgres_before_install(ctx_factory, monkeypatch, tmp_path):
+    def detect(repo: Path) -> Commands:
+        return Commands(stack="python", install='test -n "$DATABASE_URL"',
+                        test=f"{sys.executable} -m pytest -q", services=["postgres"])
+
+    started = []
+
+    def fake_start(shell, run_id, agent, image, suffix=""):
+        started.append(image)
+        return {"DATABASE_URL": "postgresql://u:p@127.0.0.1:5999/app", "PGPORT": "5999"}
+
+    monkeypatch.setattr(scout, "detect_commands", detect)
+    monkeypatch.setattr(scout, "start_postgres", fake_start)
+    url = make_git_repo(FIXTURES / "pyrepo", tmp_path / "src")
+    ctx = ctx_factory({"scout": ["ctx"]})
+    run_scout(ctx, url)
+    assert started == [ctx.cfg.factory.postgres_image]
+    install = ctx.db.one("SELECT exit_code FROM tool_commands WHERE cmd LIKE 'test -n%'")
+    assert install["exit_code"] == 0  # the install already saw the database
+    scout.resume_services(ctx, Commands(stack="python", services=["postgres"]))
+    assert len(started) == 1  # already running in this process
+
+
+def test_scout_goes_on_when_postgres_cannot_start(ctx_factory, monkeypatch, tmp_path):
+    def detect(repo: Path) -> Commands:
+        return Commands(stack="python", test=f"{sys.executable} -m pytest -q",
+                        services=["postgres"])
+
+    def fail(*a, **k):
+        raise scout.ServiceError("docker is not installed")
+
+    monkeypatch.setattr(scout, "detect_commands", detect)
+    monkeypatch.setattr(scout, "start_postgres", fail)
+    url = make_git_repo(FIXTURES / "pyrepo", tmp_path / "src")
+    ctx = ctx_factory({"scout": ["ctx"]})
+    res = run_scout(ctx, url)
+    assert res.baseline.passed == 2 and ctx.shell.repo_env == {}
+    assert ctx.db.one("SELECT 1 FROM events WHERE summary LIKE 'postgres needed but not started%'")

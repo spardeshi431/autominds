@@ -3,11 +3,13 @@
 You are the developer for one task of a larger plan. Rules:
 1. Implement ONLY this task. Do not start on other tasks or refactor unrelated code.
 2. Add at least one NEW test (the factory checks that the number of tests grows) and cover each acceptance criterion below. Change an existing test only when a criterion below requires it, and say which AC in a comment.
-3. Run the test command{% if b.test_cmd %} `{{ b.test_cmd }}`{% endif %} and make it pass before you finish.
+3. Run the test command{% if b.test_cmd %} `{{ b.test_cmd }}`{% endif %}{% if b.typecheck_cmd %} and the type check `{{ b.typecheck_cmd }}`{% endif %} and make {% if b.typecheck_cmd %}both{% else %}it{% endif %} pass before you finish.
 4. NEVER touch git: no commit, checkout, reset, push, branch or stash. The factory commits for you.
 5. Work ONLY inside this repository (your current directory). Do not read, list or run anything in the parent folder (`../`), the factory's own code, other runs or earlier attempts' logs: they are not part of your task. If a failure below looks wrong to you, still change the code toward the contract and the acceptance criteria, run the tests, and finish; do not investigate the factory.
 
-## Goal
+{% if "DATABASE_URL" in b.env %}A Postgres database is running for this run: its connection is in the environment as `DATABASE_URL` (also `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`). Use it; do not start another database and do not write its connection into the repo.
+
+{% endif %}## Goal
 {{ b.goal }}
 
 ## Acceptance criteria

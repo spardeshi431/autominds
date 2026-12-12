@@ -36,6 +36,9 @@ class TaskBrief:
     test_cmd: str | None
     failure: str | None
     review_items: list[str] = field(default_factory=list)
+    typecheck_cmd: str | None = None
+    # the run's database connection (DATABASE_URL, PG*): set in the hands' environment, not shown
+    env: dict[str, str] = field(default_factory=dict)
 
     def render(self) -> str:
         return render("developer_brief", b=self).strip() + "\n"
@@ -91,11 +94,16 @@ def _skills(ctx: RunContext, task: PlanTask) -> list[SkillDoc]:
 _GO_JSON = re.compile(r"(\bgo\s+test\b[^|;&]*?)\s+-json\b")
 
 
+def _commands(ctx: RunContext) -> Commands | None:
+    raw = _read_optional(ctx, "commands.json")
+    return Commands.model_validate_json(raw) if raw else None
+
+
 def _test_cmd(ctx: RunContext) -> str | None:
     """The test command as the developer should run it: the gate parses `go test -json`, but a
     developer reading JSON events spends tokens and misses the failures."""
-    raw = _read_optional(ctx, "commands.json")
-    cmd = Commands.model_validate_json(raw).test if raw else None
+    commands = _commands(ctx)
+    cmd = commands.test if commands else None
     return _GO_JSON.sub(r"\1", cmd) if cmd else cmd
 
 
@@ -136,4 +144,6 @@ def build_brief(ctx: RunContext, task: PlanTask, spec: Spec, repo_map: RepoMap,
         standards_rules=_standards(ctx), skills=_skills(ctx, task), test_cmd=_test_cmd(ctx),
         failure=failure[-MAX_FAILURE_CHARS:] if failure else None,
         review_items=list(review_items or []),
+        typecheck_cmd=(c := _commands(ctx)) and c.typecheck,
+        env=dict(getattr(ctx.shell, "repo_env", None) or {}),
     )

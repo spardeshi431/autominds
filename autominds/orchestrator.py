@@ -55,12 +55,14 @@ from autominds.stations.planner import _task_row, replan, run_planner
 from autominds.stations.qa import Acceptance, run_final_qa
 from autominds.stations.reporter import run_report
 from autominds.stations.reviewer import review_diff, run_reviewer
-from autominds.stations.scout import ScoutResult, redetect_commands, run_scout
+from autominds.stations.scout import (ScoutResult, redetect_commands, resume_services,
+                                       run_scout)
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
 from autominds.status_reporter import StatusReporter
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import Git, GitError
 from autominds.workspace.repomap import RepoMap, build_repo_map
+from autominds.workspace.services import stop_postgres
 from autominds.workspace.shell import Shell
 from autominds.workspace.testdiff import is_test_file
 from autominds.workspace.testparse import TestResult
@@ -365,6 +367,7 @@ class Orchestrator:
 
     def _run(self, run_id: str, resuming: bool) -> None:
         status, error, tb = "failed", "run thread ended without finishing", ""
+        ctx: RunContext | None = None
         intake: IntakeRunner | None = None
         reporter: StatusReporter | None = None
         try:
@@ -393,6 +396,8 @@ class Orchestrator:
         finally:
             if intake is not None:
                 intake.stop()
+            if ctx is not None:
+                self._stop_services(ctx)
             for agent in self.db.query("SELECT agent FROM agent_state WHERE run_id=?", (run_id,)):
                 self.bus.set_agent(run_id, agent["agent"], "idle")
             with self._lock:
@@ -435,6 +440,25 @@ class Orchestrator:
             self._boundary(ctx)  # raises _Stop when a pause or abort arrived meanwhile
             self._recover_db(ctx)
             row, resuming = self._run_row(ctx.run_id), True
+
+    def _stop_services(self, ctx: RunContext) -> None:
+        """The run's database goes when its thread ends (a resume starts a fresh one), unless the
+        deployed app still uses it."""
+        if "DATABASE_URL" not in ctx.shell.repo_env:
+            return
+        try:
+            deploy = json.loads(ctx.read_artifact("deploy.json"))
+        except (FileNotFoundError, ValueError):
+            deploy = {}
+        if deploy.get("healthy") and deploy.get("method") == "run_cmd":
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          "postgres kept running for the deployed app")
+            return
+        try:
+            stop_postgres(ctx.shell, ctx.run_id, ACTOR)
+        except Exception as exc:  # noqa: BLE001 - the run's end state matters more
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"postgres not stopped: {exc}")
+        ctx.shell.repo_env.clear()
 
     def _finish(self, run_id: str, status: str, error: str | None = None, tb: str = "") -> None:
         self.db.update("runs", {"id": run_id}, status=status, error=error)
@@ -480,6 +504,7 @@ class Orchestrator:
         if resuming:
             self._recover_workspace(ctx)  # a stale index.lock from the crash, then reset --hard
             ctx.git.checkout(target)
+        resume_services(ctx, scout.commands)  # a no-op when the scout just started them
         standards = self._station(ctx, "standards", lambda: run_standards(ctx, self._docs(ctx)),
                                   load=lambda: self._load_standards(ctx))
         context_md = ctx.read_artifact("context.md")[:CONTEXT_CHARS]

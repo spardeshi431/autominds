@@ -23,12 +23,14 @@ from autominds.stations.base import RunContext
 from autominds.stations.deployer import stop_deploy
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import Git
+from autominds.workspace.services import ServiceError, start_postgres, stop_postgres
 from autominds.workspace.shell import Shell
 from autominds.workspace.testparse import TestResult, clear_reports, parse_test_output
 
 AGENT = "bench"
 HIDDEN_TIMEOUT_S = 900
 INSTALL_TIMEOUT_S = 900
+EVAL_DB = "-eval"  # the hidden tests' database, apart from the run's
 WAIT_SLACK_S = 600
 ABORT_WAIT_S = 30
 IDENT = ["-c", "user.name=AutoMinds Bench", "-c", "user.email=bench@local"]
@@ -160,15 +162,29 @@ def _evaluate_hidden(app_state, problem: Problem, run_id: str, remote: Path, bra
             _note(app_state, run_id, f"hidden evaluation skipped: {e}")
             return 0, 0, None
         try:
-            install = Commands.model_validate_json(ctx.read_artifact("commands.json")).install
+            commands = Commands.model_validate_json(ctx.read_artifact("commands.json"))
         except (FileNotFoundError, ValueError):
-            install = None
+            commands = Commands(stack="unknown")
+        install = commands.install
+        env: dict[str, str] = {}
+        if "postgres" in commands.services:  # the hidden tests get a database of their own
+            try:
+                env.update(start_postgres(shell, run_id, AGENT, cfg.factory.postgres_image,
+                                          suffix=EVAL_DB))
+            except ServiceError as e:
+                _note(app_state, run_id, f"postgres for the hidden tests not started: {e}")
         if install:
             res = shell.run(run_id, AGENT, install, clone, timeout_s=INSTALL_TIMEOUT_S, trusted=True)
             if res.exit_code != 0:
                 _note(app_state, run_id, f"install failed (exit {res.exit_code}): {install}",
                       output_tail=res.output[-1000:])
-        env, healthy = {}, True
+        if commands.setup and env:
+            res = shell.run(run_id, AGENT, commands.setup, clone, timeout_s=INSTALL_TIMEOUT_S,
+                            env=env, trusted=True)
+            if res.exit_code != 0:
+                _note(app_state, run_id, f"database setup failed (exit {res.exit_code})",
+                      output_tail=res.output[-1000:])
+        healthy = True
         if problem.needs_deploy:
             try:
                 deploy = json.loads(ctx.read_artifact("deploy.json"))
@@ -191,6 +207,8 @@ def _evaluate_hidden(app_state, problem: Problem, run_id: str, remote: Path, bra
         return (parsed.passed if healthy else 0), parsed.total, parsed
     finally:
         stop_deploy(ctx)
+        stop_postgres(shell, run_id, AGENT, suffix=EVAL_DB)
+        stop_postgres(shell, run_id, AGENT)  # the run's own, kept while its deploy ran
 
 
 def run_problem(app_state, problem: Problem, profile: str = "default") -> BenchResult:

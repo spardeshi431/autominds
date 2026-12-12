@@ -42,7 +42,7 @@ class MiniSweHands:
         argv = [self.python, "-m", "autominds.hands.miniswe_runner", str(brief_path), str(traj)]
         env = child_env({"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
                          "XDG_DATA_HOME": str(home / ".local" / "share"),
-                         **build_cache_env()})
+                         **build_cache_env(), **brief.env})
         self.bus.set_agent(run_id, "developer", "working", step="mini-swe-agent running",
                            task_id=n, model_key=model_key)
         lines: list[str] = []

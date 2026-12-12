@@ -46,7 +46,7 @@ limits:
 
 clock:
   checkpoint_at: "13:30"
-  freeze_at: "15:30"
+  freeze_at: "23:30"
   tz: Asia/Kolkata
   wind_down_min: 30
   final_min: 10

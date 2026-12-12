@@ -17,7 +17,9 @@ Do manual checks in a tmp copy, never inside `repo/`.
 
 The Maven wrapper (`mvnw` uses `wget` if installed, otherwise `curl`) downloads Maven 3.9.9 on first run; needs network.
 
-A problem with no change request sets both `change_request_file` and `change_request_after_min` to `null` (and has no change_request.md), e.g. java-inventory.
+A problem with no change request sets both `change_request_file` and `change_request_after_min` to `null` (and has no change_request.md).
+
+`reference.patch` (where present) is a known-good solution of problem + change request: `git apply` it to a committed copy of `repo/` to re-check the hidden tests.
 
 ## mvnw download and wget/TLS
 `mvnw` prefers `wget` when installed. On machines where `wget` fails TLS verification (unknown CA, e.g. behind a proxy) the first `./mvnw` fails with "wget: Failed to fetch". Either fix wget's CA config, or pre-warm `~/.m2/wrapper` once by running `./mvnw -v` with a wget-to-curl shim on PATH (curl verifies TLS properly):
@@ -34,4 +36,4 @@ A problem with no change request sets both `change_request_file` and `change_req
 After pre-warming, plain `./mvnw` finds the cached Maven and does not download again.
 
 ## Running the bench
-`uv run autominds bench [--problems GLOB] [--profile NAME] [--models PATH]` runs matching problems sequentially (default glob `bench/problems/*`), copying each repo into an isolated git repo with a bare remote under `runs/bench-src/`, injecting the change request mid-run, and scoring the hidden tests in a fresh clone. `--profile` is only a label stored on the `bench_results` rows; `--models PATH` loads an alternate `models.yaml` for that session. Needs `OPENROUTER_API_KEY`.
+`uv run autominds bench [--problems GLOB]` [--profile NAME] [--models PATH]` (GLOB may be absolute, so a bench lane in its own worktree can run another checkout's problems) runs matching problems sequentially (default glob `bench/problems/*`), copying each repo into an isolated git repo with a bare remote under `runs/bench-src/`, injecting the change request mid-run, and scoring the hidden tests in a fresh clone. `--profile` is only a label stored on the `bench_results` rows; `--models PATH` loads an alternate `models.yaml` for that session. Needs `OPENROUTER_API_KEY`.

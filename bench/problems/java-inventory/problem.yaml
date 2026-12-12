@@ -1,8 +1,8 @@
 name: java-inventory
 repo_dir: repo
 problem_file: problem.md
-change_request_file: null
-change_request_after_min: null
+change_request_file: change_request.md
+change_request_after_min: 25
 time_budget_min: 90
 hidden_tests_dir: hidden_tests
 hidden_copy_to: src/test/java/com/example/inventory

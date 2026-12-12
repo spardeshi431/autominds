@@ -1,6 +1,7 @@
 """`autominds` command line: serve, start (watchdog), run, resume, models test, status test."""
 from __future__ import annotations
 
+import glob
 import json
 import sys
 import threading
@@ -215,7 +216,7 @@ def bench(problems: str = typer.Option("bench/problems/*", "--problems", help="G
     from autominds.bench import load_problem, run_problem
     from autominds.config import ModelsConfig
 
-    dirs = sorted(p for p in Path().glob(problems) if (p / "problem.yaml").is_file())
+    dirs = sorted(p for p in map(Path, glob.glob(problems)) if (p / "problem.yaml").is_file())
     if not dirs:
         typer.echo(f"no problems match {problems!r}", err=True)
         raise typer.Exit(2)

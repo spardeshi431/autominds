@@ -209,6 +209,29 @@ def test_cli_bench_prints_row_and_profile(tmp_path, monkeypatch):
     assert "1.5" in res.output
 
 
+def test_cli_bench_accepts_an_absolute_problem_glob(tmp_path, monkeypatch):
+    """A bench lane in its own worktree points at the problems of the main checkout."""
+    from typer.testing import CliRunner
+
+    from autominds import bench as bench_mod
+    from autominds import cli
+    _cli_env(tmp_path, monkeypatch)
+    _problem_dir(tmp_path)
+    seen = []
+
+    def fake_run(state, problem, profile):
+        seen.append(problem.name)
+        return bench_mod.BenchResult(problem=problem.name, profile=profile, run_id="r", status="done",
+                                     hidden_passed=1, hidden_total=1, tokens=1, cost_usd=0,
+                                     duration_s=1)
+
+    monkeypatch.setattr(bench_mod, "run_problem", fake_run)
+    res = CliRunner().invoke(cli.app, ["bench", "--problems", str(tmp_path / "pro*"),
+                                       "--port", "18767"])
+    assert res.exit_code == 0, res.output
+    assert seen == ["tiny-calc"]
+
+
 def test_bench_cr_timer_logs_when_the_run_has_ended(orch_env):
     from autominds.bench import _inject_change_request
     env = orch_env

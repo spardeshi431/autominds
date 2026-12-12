@@ -1,0 +1,76 @@
+diff --git a/src/main/java/com/example/inventory/Item.java b/src/main/java/com/example/inventory/Item.java
+index 467138f..f87ca6f 100644
+--- a/src/main/java/com/example/inventory/Item.java
++++ b/src/main/java/com/example/inventory/Item.java
+@@ -1,3 +1,3 @@
+ package com.example.inventory;
+ 
+-public record Item(long id, String name, int quantity) {}
++public record Item(long id, String name, int quantity, boolean discontinued) {}
+diff --git a/src/main/java/com/example/inventory/ItemController.java b/src/main/java/com/example/inventory/ItemController.java
+index 64843f4..29d4457 100644
+--- a/src/main/java/com/example/inventory/ItemController.java
++++ b/src/main/java/com/example/inventory/ItemController.java
+@@ -16,6 +16,8 @@ public class ItemController {
+ 
+     public record QuantityChange(Integer quantity) {}
+ 
++    public record DiscontinuedChange(Boolean discontinued) {}
++
+     private final Map<Long, Item> items = new ConcurrentHashMap<>();
+     private final AtomicLong ids = new AtomicLong(1);
+ 
+@@ -24,7 +26,7 @@ public class ItemController {
+         if (body.name() == null || body.name().isBlank() || body.quantity() == null || body.quantity() < 0) {
+             return ResponseEntity.badRequest().build();
+         }
+-        Item item = new Item(ids.getAndIncrement(), body.name(), body.quantity());
++        Item item = new Item(ids.getAndIncrement(), body.name(), body.quantity(), false);
+         items.put(item.id(), item);
+         return ResponseEntity.status(HttpStatus.CREATED).body(item);
+     }
+@@ -36,6 +38,35 @@ public class ItemController {
+         return all;
+     }
+ 
++    @GetMapping("/low-stock")
++    public ResponseEntity<List<Item>> lowStock(@RequestParam(required = false) String threshold) {
++        int limit = 5;
++        if (threshold != null) {
++            try {
++                limit = Integer.parseInt(threshold);
++            } catch (NumberFormatException e) {
++                return ResponseEntity.badRequest().build();
++            }
++            if (limit < 0) return ResponseEntity.badRequest().build();
++        }
++        final int t = limit;
++        List<Item> low = new ArrayList<>(items.values().stream()
++                .filter(i -> i.quantity() < t && !i.discontinued()).toList());
++        low.sort((a, b) -> a.quantity() != b.quantity() ? Integer.compare(a.quantity(), b.quantity())
++                : Long.compare(a.id(), b.id()));
++        return ResponseEntity.ok(low);
++    }
++
++    @PatchMapping("/{id}/discontinued")
++    public ResponseEntity<Item> setDiscontinued(@PathVariable long id, @RequestBody DiscontinuedChange body) {
++        Item old = items.get(id);
++        if (old == null) return ResponseEntity.notFound().build();
++        if (body.discontinued() == null) return ResponseEntity.badRequest().build();
++        Item updated = new Item(id, old.name(), old.quantity(), body.discontinued());
++        items.put(id, updated);
++        return ResponseEntity.ok(updated);
++    }
++
+     @GetMapping("/{id}")
+     public ResponseEntity<Item> get(@PathVariable long id) {
+         Item item = items.get(id);
+@@ -47,7 +78,7 @@ public class ItemController {
+         Item old = items.get(id);
+         if (old == null) return ResponseEntity.notFound().build();
+         if (body.quantity() == null || body.quantity() < 0) return ResponseEntity.badRequest().build();
+-        Item updated = new Item(id, old.name(), body.quantity());
++        Item updated = new Item(id, old.name(), body.quantity(), old.discontinued());
+         items.put(id, updated);
+         return ResponseEntity.ok(updated);
+     }

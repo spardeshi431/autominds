@@ -84,6 +84,10 @@ def test_analyst_prompts_ask_for_testable_acs(name, kw):
     from autominds.prompts import render
     text = render(name, **kw)
     assert "exact status code" in text and "No project-wide criteria" in text
+    # node-notes-app: "existing tests pass under CI=1 npx vitest run" became an AC, and its
+    # coverage task wrote a test asserting process.env.CI
+    assert '"existing tests pass", "other endpoints keep working"' in text
+    assert "the gate runs the whole test suite after every task" in text
 
 
 def test_analyst_drops_contract_names_that_exist_only_in_test_files(ctx_factory):

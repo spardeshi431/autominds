@@ -213,3 +213,30 @@ def test_review_diff_falls_back_when_too_wide():
     git = _DiffGit("w" * (DIFF_LIMIT + 1))
     assert review_diff(git, "abc") == "+x\n"
     assert git.calls == [("abc", None, 20), ("abc", None, None)]
+
+
+def _tests(passed, failed, source="pytest"):
+    from autominds.workspace.testparse import TestResult
+    return TestResult(passed=passed, failed=failed, errors=0, skipped=0, total=passed + failed,
+                      failing=[], parsed_from=source, exit_code=0 if not failed else 1)
+
+
+def test_reviewer_prompt_carries_the_gates_evidence_for_code_outside_the_diff(ctx_factory):
+    ctx = ctx_factory()
+    ctx.llm.script["reviewer"] = [Review(verdict="approve", summary="ok")]
+    gate = _gate().model_copy(update={"tests": _tests(14, 0)})
+    run_reviewer(ctx, _task(), _spec(), "+x\n", gate, "", "qwen3-coder", 1)
+    p = ctx.llm.calls[0]["messages"][0]["content"]
+    assert "- tests: 14 passed, 0 failing of 14 (the whole suite" in p
+    assert "- contract items found in the code: C-1" in p
+    assert "Something absent from the diff is not missing" in p
+
+
+def test_reviewer_prompt_leaves_out_evidence_the_gate_does_not_have(ctx_factory):
+    ctx = ctx_factory()
+    ctx.llm.script["reviewer"] = [Review(verdict="approve", summary="ok")]
+    gate = _gate().model_copy(update={"tests": _tests(0, 1, "exit_code"),
+                                      "contract_missing": ["C-1"]})
+    run_reviewer(ctx, _task(), _spec(), "+x\n", gate, "", "qwen3-coder", 1)
+    p = ctx.llm.calls[0]["messages"][0]["content"]
+    assert "\n- tests:" not in p and "\n- contract items found in the code" not in p

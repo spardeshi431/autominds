@@ -22,7 +22,9 @@ These tasks come after this one. Do not ask for their work here.
 {% endif %}
 ## Gate result
 - lint: {{ lint }}
-
+{% if tests_line %}- tests: {{ tests_line }}
+{% endif %}{% if verified %}- contract items found in the code: {{ verified }}
+{% endif %}
 {% if modified_existing %}## Existing tests modified in this change
 {% for f in modified_existing %}- {{ f }}
 {% endfor %}
@@ -40,10 +42,11 @@ Do not repeat an open thread as a new item.
 {% endfor %}{% endfor %}
 {% endif %}## Rules
 - Judge only what this task's goal covers. Work that belongs to a later task is not missing here.
+- The diff shows only this change; the rest of the repository already exists (the starting code and earlier tasks), and the gate ran the whole test suite on it. Something absent from the diff is not missing: never ask for a file or symbol to appear in the diff, and never request changes only because the change is small or adds only tests.
 - A `must` item is only one of:
   1. a contract item above that is missing, misspelled, or shaped differently from the contract;
   2. code that will not build, import or start, or that makes tests fail;
-  3. a part of this task's acceptance criteria that the diff does not implement, implements differently (another status code, field or output), or implements without a test;
+  3. a part of this task's acceptance criteria that the diff implements differently (another status code, field or output) or without a test, or that is neither in the diff nor among the contract items found in the code;
   4. a concrete security hole: a way around authentication, a secret in the code, an injection.
 - Everything else is `should`: hypothetical scenarios, edge cases the spec does not mention, style, names that are not in the contract, docs, logging, and the review checklist. When unsure, use `should`.
 {% if followup %}- You already reviewed this change. A NEW `must` item is allowed only for a defect that the latest fixes introduced, or one under rule 1 or 2 above; anything else you notice now is `should`.

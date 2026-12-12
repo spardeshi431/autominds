@@ -85,6 +85,16 @@ def _ac_line(ac_id: str, text: str, shared: list[int]) -> str:
     return line
 
 
+def _tests_line(gate: GateResult) -> str:
+    """The gate's run of the whole suite: the reviewer sees only the diff, so without this it
+    cannot know that code outside the diff exists and works."""
+    t = gate.tests
+    if t is None or t.parsed_from == "exit_code":
+        return ""
+    return (f"{t.passed} passed, {t.failed + t.errors} failing of {t.total} "
+            "(the whole suite, earlier tasks' tests included)")
+
+
 def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: GateResult,
                  checklist: str, developer_model_key: str, round_no: int,
                  open_threads: list[Thread] | None = None,
@@ -112,7 +122,10 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
                       for i in task.contract_items if i in contract_by_id],
             lint="not run" if gate.lint_ok is None else
             f"{'ok' if gate.lint_ok else 'failed'}\n{gate.lint_output}".rstrip(),
-            threads=threads, open_threads=open_threads or [])
+            threads=threads, open_threads=open_threads or [],
+            tests_line=_tests_line(gate),
+            verified=", ".join(i for i in task.contract_items
+                               if i in contract_by_id and i not in gate.contract_missing))
         error: str | None = None
         try:
             review = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],

@@ -22,6 +22,7 @@ from autominds.app import (
     lock_held_message,
 )
 from autominds.auth import AuthConfigError, network_warning
+from autominds.awake import keep_awake
 from autominds.config import AppConfig, load_config
 from autominds.db import DB
 from autominds.events import EventBus
@@ -73,7 +74,18 @@ def _build_app(cfg: AppConfig, **kw):
         raise typer.Exit(EXIT_LOCKED) from None  # 3: the watchdog does not restart a config error
 
 
+AWAKE_NOTE = ("keeping this machine awake while AutoMinds runs (closing the lid will not suspend "
+              "it); set AUTOMINDS_ALLOW_SLEEP=1 to allow sleep")
+
+
+def _keep_awake() -> None:
+    """Held until this process exits (see autominds.awake)."""
+    if keep_awake("AutoMinds factory running") is not None:
+        typer.echo(AWAKE_NOTE, err=True)
+
+
 def _start_server(cfg: AppConfig, lock, use_portal_models: bool = True):
+    _keep_awake()
     fastapi_app = _build_app(cfg, recover=False, lock=lock, use_portal_models=use_portal_models)
     server = uvicorn.Server(uvicorn.Config(fastapi_app, host="127.0.0.1", port=cfg.factory.port,
                                            log_level="warning"))
@@ -138,6 +150,7 @@ def start(port: int = typer.Option(None, "--port"),
     cmd = [sys.executable, "-m", "autominds.cli", "serve", "--host", host]
     if port is not None:
         cmd += ["--port", str(port)]
+    _keep_awake()
     raise typer.Exit(Watchdog(cmd).run())
 
 

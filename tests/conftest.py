@@ -89,3 +89,9 @@ def ctx_factory(tmp_path):
 
 
 from tests.orch_helpers import orch_env  # noqa: E402,F401
+
+
+@pytest.fixture(autouse=True)
+def _tests_never_hold_a_sleep_lock(monkeypatch):
+    """CLI tests start servers; they must not take the real systemd sleep/lid lock."""
+    monkeypatch.setenv("AUTOMINDS_ALLOW_SLEEP", "1")

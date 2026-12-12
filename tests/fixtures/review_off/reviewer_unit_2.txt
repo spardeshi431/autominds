@@ -19,7 +19,7 @@ g
 
 
 ## Rules
-- Judge only what this task's goal covers. Work that belongs to a later task is not missing here.
+- Judge only what this task's goal covers. Work that belongs to a later task is not missing here, and work done early for a later task is not a defect: never ask to remove working code or its tests because a later task covers them.
 - The diff shows only this change; the rest of the repository already exists (the starting code and earlier tasks), and the gate ran the whole test suite on it. Something absent from the diff is not missing: never ask for a file or symbol to appear in the diff, and never request changes only because the change is small or adds only tests.
 - A `must` item is only one of:
   1. a contract item above that is missing, misspelled, or shaped differently from the contract;

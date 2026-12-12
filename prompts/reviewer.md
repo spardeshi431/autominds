@@ -28,7 +28,7 @@ These tasks come after this one. Do not ask for their work here.
 {% if modified_existing %}## Existing tests modified in this change
 {% for f in modified_existing %}- {{ f }}
 {% endfor %}
-For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the id of the active AC or of the contract item above that requires the change (a changed signature has to update the tests that call it), or set `approved` false with a reason. A modified existing test with no approval will be rejected.
+For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the id of the active AC or of the contract item above that requires the change (a changed signature has to update the tests that call it). Set `approved` false only when the change weakens or removes an existing check that no AC or contract item asks to change, and give the reason; new tests added to an existing file are approved, whichever task they cover. A modified existing test with no approval will be rejected.
 
 {% endif %}
 {% if open_threads %}## Open review threads
@@ -41,7 +41,7 @@ Do not repeat an open thread as a new item.
 {% for r in t.replies %}  - {{ r.author }}, round {{ r.round }}{% if r.status %} ({{ r.status }}){% endif %}: {{ r.text }}
 {% endfor %}{% endfor %}
 {% endif %}## Rules
-- Judge only what this task's goal covers. Work that belongs to a later task is not missing here.
+- Judge only what this task's goal covers. Work that belongs to a later task is not missing here, and work done early for a later task is not a defect: never ask to remove working code or its tests because a later task covers them.
 - The diff shows only this change; the rest of the repository already exists (the starting code and earlier tasks), and the gate ran the whole test suite on it. Something absent from the diff is not missing: never ask for a file or symbol to appear in the diff, and never request changes only because the change is small or adds only tests.
 - A `must` item is only one of:
   1. a contract item above that is missing, misspelled, or shaped differently from the contract;

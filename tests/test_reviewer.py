@@ -263,3 +263,14 @@ def test_reviewer_prompt_says_a_contract_item_may_be_cited(ctx_factory):
     _run(ctx, Review(verdict="approve", summary="ok", test_modifications=[
         TestModApproval(file="tests/test_calc.py", approved=True, ac="AC-1")]), ["tests/test_calc.py"])
     assert "the id of the active AC or of the contract item above" in ctx.llm.calls[0]["messages"][0]["content"]
+
+
+def test_reviewer_prompt_keeps_later_work_done_early(ctx_factory):
+    """ts-nest-tasks: a round-2 `must` made the developer delete a working, tested PATCH path
+    because a later task covered it, and rejected the test files for the same reason."""
+    ctx = ctx_factory()
+    _run(ctx, Review(verdict="approve", summary="ok", test_modifications=[
+        TestModApproval(file="tests/test_calc.py", approved=True, ac="AC-1")]), ["tests/test_calc.py"])
+    p = ctx.llm.calls[0]["messages"][0]["content"]
+    assert "never ask to remove working code or its tests because a later task covers them" in p
+    assert "Set `approved` false only when the change weakens or removes an existing check" in p

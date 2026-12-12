@@ -26,7 +26,7 @@ def test_deploy_run_cmd_healthy(ctx_factory, monkeypatch):
     try:
         res = run_deploy(ctx, Commands(stack="python", run=f"{sys.executable} server.py", port=port))
         assert res.method == "run_cmd" and res.healthy and res.url == f"http://127.0.0.1:{port}"
-        data = json.loads(ctx.read_artifact("deploy.json"))
+        data = json.loads(ctx.read_artifact("deployment.json"))
         assert data["pid"] and data["healthy"]
         row = ctx.db.one("SELECT * FROM tool_commands WHERE run_id=? AND agent='deployer'", (ctx.run_id,))
         assert "server.py" in row["cmd"]
@@ -70,7 +70,7 @@ def test_deploy_none_when_nothing_runnable(ctx_factory):
     ctx = ctx_factory(repo="pyrepo")
     res = run_deploy(ctx, Commands(stack="python"))
     assert (res.method, res.url, res.healthy) == ("none", None, False)
-    assert json.loads(ctx.read_artifact("deploy.json"))["method"] == "none"
+    assert json.loads(ctx.read_artifact("deployment.json"))["method"] == "none"
     stop_deploy(ctx)
 
 
@@ -140,7 +140,7 @@ def test_deployed_process_gets_no_api_keys(ctx_factory, monkeypatch):
 def test_stop_deploy_ignores_reused_pid(ctx_factory):
     import os
     ctx = ctx_factory(repo="pyrepo")
-    ctx.write_artifact("deploy.json", json.dumps({
+    ctx.write_artifact("deployment.json", json.dumps({
         "method": "run_cmd", "url": None, "healthy": True, "detail": "", "pid": os.getpid(),
         "starttime": 1}))
     stop_deploy(ctx)  # would SIGTERM this very test process if the guard failed
@@ -155,7 +155,7 @@ def test_stop_deploy_kills_matching_process_after_handle_loss(ctx_factory, monke
                                    port=_free_port()))
     proc = deployer._PROCS.pop(ctx.run_id)  # as after a factory restart
     try:
-        assert json.loads(ctx.read_artifact("deploy.json"))["starttime"]
+        assert json.loads(ctx.read_artifact("deployment.json"))["starttime"]
         stop_deploy(ctx)
         proc.wait(5)
         assert res.healthy and proc.returncode is not None

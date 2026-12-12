@@ -1,4 +1,6 @@
-"""Scout: clone, detect commands, record the baseline test run, map the repo, write context.md."""
+"""Scout: clone, detect commands, record the baseline test run, map the repo, read the repo's
+own documents (agent instructions, README, requirements, specs, docs) and write a structured
+context.md plus the repo's verbatim rules (repo_rules.md / repo_rules.json)."""
 from __future__ import annotations
 
 import json
@@ -12,6 +14,16 @@ from autominds.prompts import render
 from autominds.stations.base import RunContext
 from autominds.workspace.detect import Commands, detect_commands, is_greenfield
 from autominds.workspace.git import SCRATCH_EXCLUDES
+from autominds.workspace.repodocs import (
+    RepoDoc,
+    Rule,
+    build_context,
+    docs_summary,
+    extract_rules,
+    features_section,
+    find_docs,
+    rules_markdown,
+)
 from autominds.workspace.repomap import SKIP_DIRS, RepoMap, build_repo_map
 from autominds.workspace.testparse import (
     TestResult,
@@ -21,7 +33,9 @@ from autominds.workspace.testparse import (
 )
 
 AGENT = "scout"
-README_CHARS = 4000
+README_CHARS = 20_000  # the whole README of almost every repo
+AGENT_DOC_CHARS = 8_000  # agent-instruction files, shown to the summary model in full
+OVERVIEW_CHARS = 4_000
 MANIFEST_CHARS = 1500
 MANIFESTS = ("package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml",
              "build.gradle", "go.mod", "Makefile", "Dockerfile")
@@ -88,16 +102,54 @@ def _ask_commands(ctx: RunContext, detected: Commands, readme: str, tree: str) -
     return commands
 
 
-def _install(ctx: RunContext, commands: Commands, task_id: int | None = None) -> None:
-    if not commands.install:
-        return
-    ctx.agent(AGENT, "working", "installing dependencies", task_id)
-    r = ctx.shell.run(ctx.run_id, AGENT, commands.install, ctx.workdir, task_id=task_id,
-                      timeout_s=ctx.cfg.factory.limits.command_timeout_s)
-    if r.exit_code != 0:
-        ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
-                     f"install failed (exit {r.exit_code}); continuing",
-                     task_id=task_id, command=commands.install, output=r.output[-2000:])
+def _install(ctx: RunContext, commands: Commands, task_id: int | None = None,
+             only_components: bool = False) -> None:
+    """The primary stack's install, then each component's (a frontend next to a backend)."""
+    installs = [c.install for c in commands.components if c.install]
+    if commands.install and not only_components:
+        installs.insert(0, commands.install)
+    for install in installs:
+        ctx.agent(AGENT, "working", "installing dependencies", task_id)
+        r = ctx.shell.run(ctx.run_id, AGENT, install, ctx.workdir, task_id=task_id,
+                          timeout_s=ctx.cfg.factory.limits.command_timeout_s)
+        if r.exit_code != 0:
+            ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
+                         f"install failed (exit {r.exit_code}); continuing",
+                         task_id=task_id, command=install, output=r.output[-2000:])
+
+
+def refresh_commands(ctx: RunContext, current: Commands,
+                     task_id: int | None = None) -> Commands | None:
+    """After a task: detection again, no model call. Fills what the current commands lack (a
+    run command for a new `serve` subcommand, a lint, a build) and adds new components (a
+    frontend the plan created). Returns the updated commands, written to commands.json, or None
+    when nothing changed."""
+    found = detect_commands(ctx.workdir)
+    if found.stack.split(" ")[0] != current.stack.split(" ")[0]:
+        found.run = found.lint = found.build = None  # the model chose other tooling: keep it
+    updated = current.model_copy(deep=True)
+    changed = []
+    for key in ("run", "lint", "build"):
+        if getattr(updated, key) is None and getattr(found, key):
+            setattr(updated, key, getattr(found, key))
+            changed.append(key)
+    if "run" in changed and found.port:
+        updated.port = found.port
+    have = {(c.stack, c.dir) for c in updated.components}
+    new = [c for c in found.components if (c.stack, c.dir) not in have]
+    if new:
+        updated.components += new
+        changed.append("components")
+    if not changed:
+        return None
+    if new:
+        _install(ctx, Commands(stack=updated.stack, components=new), task_id, only_components=True)
+    ctx.write_artifact("commands.json", updated)
+    ctx.bus.emit(ctx.run_id, EventType.DECISION, AGENT,
+                 f"commands updated: {', '.join(changed)}", task_id=task_id, changed=changed,
+                 run=updated.run, lint=updated.lint,
+                 components=[c.dir for c in updated.components])
+    return updated
 
 
 def redetect_commands(ctx: RunContext, task_id: int | None = None) -> Commands | None:
@@ -121,6 +173,20 @@ def redetect_commands(ctx: RunContext, task_id: int | None = None) -> Commands |
         return commands
     finally:
         ctx.agent(AGENT, "idle", "", task_id)
+
+
+def _overview(ctx: RunContext, readme: str, tree: str, repo_map: RepoMap, commands: Commands,
+              docs: list[tuple[RepoDoc, str]], rules: list[Rule]) -> str:
+    """The one model call of the scout: purpose, architecture, key modules and conventions."""
+    agent_docs = "\n\n".join(f"### {d.path}\n{t[:AGENT_DOC_CHARS]}" for d, t in docs
+                             if d.kind == "agent") or "(none)"
+    prompt = render("scout_summary", readme=readme, tree=tree, repo_map=repo_map.render(),
+                    commands=commands.model_dump_json(indent=2, exclude_none=True),
+                    agent_docs=agent_docs, docs=docs_summary(docs),
+                    features=features_section(repo_map), rules=len(rules))
+    summary = ctx.llm.text(agent=AGENT, messages=[{"role": "user", "content": prompt}],
+                           prompt_name="scout_summary")
+    return summary.strip()[:OVERVIEW_CHARS]
 
 
 def run_scout(ctx: RunContext, repo_url: str | None, target: str | None = None) -> ScoutResult:
@@ -160,13 +226,17 @@ def run_scout(ctx: RunContext, repo_url: str | None, target: str | None = None) 
 
     ctx.agent(AGENT, "working", "mapping repository")
     repo_map = build_repo_map(ctx.workdir)
+    ctx.agent(AGENT, "working", "reading the repo's documents")
+    docs = find_docs(ctx.workdir)
+    rules = extract_rules(docs)
+    ctx.write_artifact("repo_rules.md", rules_markdown(rules))
+    ctx.write_artifact("repo_rules.json",
+                       json.dumps([r.model_dump() for r in rules], indent=2))
+    ctx.write_artifact("repo_docs.json", json.dumps([d.model_dump() for d, _ in docs], indent=2))
     ctx.agent(AGENT, "working", "writing context")
-    prompt = render("scout_summary", readme=readme, tree=tree, repo_map=repo_map.render(),
-                    commands=commands.model_dump_json(indent=2))
-    summary = ctx.llm.text(agent=AGENT, messages=[{"role": "user", "content": prompt}],
-                           prompt_name="scout_summary")
-
-    ctx.write_artifact("context.md", summary)
+    overview = _overview(ctx, readme, tree, repo_map, commands, docs, rules)
+    ctx.write_artifact("context.md", build_context(commands, repo_map, rules, docs, overview,
+                                                   greenfield))
     ctx.write_artifact("commands.json", commands)
     ctx.write_artifact("baseline.json", baseline if baseline else "null")
     ctx.write_artifact("repo_map.json", repo_map)

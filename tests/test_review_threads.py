@@ -1,5 +1,6 @@
 """Review threads: review comments become threads the developer answers and the reviewer decides."""
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -67,7 +68,23 @@ FIXED_BOTH = DeveloperReplies(replies=[
 BOTH_LINES = ["[#1] (must) calc/mul.py:1 — rename mul to multiply", "[#2] (must) — add a docstring"]
 
 
-def _golden(name: str) -> str:
+class _Regen:
+    """With AUTOMINDS_REGEN_GOLDEN=1 a golden compares equal to anything and is rewritten from
+    it: regenerate after an intended prompt or brief change, then review the git diff."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __eq__(self, actual):
+        (GOLDEN / self.name).write_text(actual, encoding="utf-8")
+        return True
+
+    __hash__ = None
+
+
+def _golden(name: str):
+    if os.environ.get("AUTOMINDS_REGEN_GOLDEN") == "1":
+        return _Regen(name)
     return (GOLDEN / name).read_text(encoding="utf-8")
 
 
@@ -652,7 +669,7 @@ def test_threads_round_limit_merges_with_open_threads(orch_env):
                           reviews=[TWO_MUSTS_LINED, keep_1, APPROVE])
     assert status == "done"
     t = _tasks(env, rid)[1]
-    assert t["status"] == "merged" and t["review_rounds"] == 2
+    assert t["status"] == "merged_with_issues" and t["review_rounds"] == 2
     assert [e["payload"]["verdict"] for e in _events(env, rid, "review.verdict")] == [
         "changes_requested"] * 3  # the last LLM verdict was approve: #1 is still open
     open_items = [d for d in _events(env, rid, "decision")

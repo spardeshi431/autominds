@@ -295,6 +295,14 @@ class ProbeResult(BaseModel):
     latency_ms: int | None = None
     tokens: int | None = None
     ts: str | None = None
+    run_id: str | None = None
+    error: str | None = None  # e.g. "unavailable: daily request quota spent (HTTP 429)"
+    context: int | None = None  # the model's context window (from the provider when it says)
+
+
+class ApplySuggestion(BaseModel):
+    # "auto": also re-pick the ladders at every run start and after every probe
+    selection: Literal["manual", "auto"] | None = None
 
 
 class BenchResult(BaseModel):
@@ -435,3 +443,68 @@ class StageTask(BaseModel):
 class RunStages(BaseModel):
     stations: list[StageStation]
     tasks: list[StageTask]
+
+
+# ---- delivery: git status, push and deploy requests, environments
+
+class GitCommit(BaseModel):
+    sha: str
+    subject: str
+    author: str
+    date: str
+
+
+class LastPush(BaseModel):
+    ts: str
+    branch: str | None = None
+    remote: str | None = None
+    by: str | None = None  # the delivery's approver, when the push was a delivery
+
+
+class GitStatus(BaseModel):
+    branch: str
+    head_sha: str | None = None
+    current_branch: str | None = None
+    remote: str | None = None
+    remote_url: str | None = None  # credentials stripped
+    remote_sha: str | None = None
+    ahead: int = 0
+    behind: int = 0
+    dirty: bool = False
+    push_failing: bool = False
+    push_approved: bool = False  # the run may push its target by itself from now on
+    commits: list[GitCommit] = []
+    last_push: LastPush | None = None
+
+
+class Delivery(BaseModel):
+    id: int
+    run_id: str
+    kind: Literal["push", "deploy"]
+    environment: str | None = None
+    status: str
+    requested_at: str | None = None
+    requested_by: str | None = None
+    decided_at: str | None = None
+    decided_by: str | None = None
+    detail: dict[str, Any] = {}
+    result: dict[str, Any] = {}
+
+
+class DeliveryCreate(BaseModel):
+    kind: Literal["push", "deploy"]
+    environment: str | None = None
+
+
+class DeliveryDecision(BaseModel):
+    """An approval must say `confirm: true`: a click in the confirm dialog, never a default."""
+    confirm: Literal[True]
+
+
+class Environment(BaseModel):
+    name: str
+    kind: Literal["local", "command"]
+    description: str = ""
+    url: str | None = None
+    health_url: str | None = None
+    can_stop: bool = False

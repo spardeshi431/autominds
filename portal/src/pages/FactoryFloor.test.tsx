@@ -8,6 +8,9 @@ import type { Event, RunDetail, RunMetrics } from "../types";
 vi.mock("../api", async (orig) => ({
   ...(await orig<typeof import("../api")>()),
   getRun: vi.fn(),
+  getGitStatus: vi.fn(async () => { throw new Error("no repo"); }),
+  getDeliveries: vi.fn(async () => []),
+  getEnvironments: vi.fn(async () => []),
   getQuestions: vi.fn(),
   answerQuestion: vi.fn(),
   postChangeRequest: vi.fn(),
@@ -277,7 +280,7 @@ test("options summary shows only for non-default options", async () => {
   cleanup();
   vi.mocked(api.getRun).mockResolvedValue({ ...detail, options: { stop_after: "review", push: false, deploy: true, final_qa: true } });
   renderFloor();
-  expect(await screen.findByText("Runs until: Review — no merge · Push off")).toBeInTheDocument();
+  expect(await screen.findByText("Runs until: Review — no merge")).toBeInTheDocument();
 });
 
 test("a reviewed task shows the reviewed badge", async () => {

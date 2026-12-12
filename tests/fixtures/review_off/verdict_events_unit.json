@@ -22,12 +22,20 @@
         "text": "test file tests/test_calc.py was modified without an approved AC citation",
         "test_mod": true
       }
-    ]
+    ],
+    "requested_model": "glm-4.7",
+    "developer_model": "qwen3-coder",
+    "self_review": false,
+    "unavailable": false
   },
   {
     "verdict": "approve",
     "round": 2,
     "model": "glm-4.7",
-    "items": []
+    "items": [],
+    "requested_model": "glm-4.7",
+    "developer_model": "qwen3-coder",
+    "self_review": false,
+    "unavailable": false
   }
 ]

@@ -110,12 +110,12 @@ def test_retry_then_fallback_on_500(gw, db, bus, sleeps):
     respx.post(URL).mock(side_effect=side)
     gw.chat("r1", "developer", None, dict(BODY))
     rows = db.query("SELECT * FROM llm_calls ORDER BY id")
-    # A1-I1: a longer retry budget per model (~52 s of backoff) before the fallback
-    assert [r["status"] for r in rows] == ["error"] * 5 + ["ok"]
-    assert rows[5]["model_key"] == "deepseek-v3.2"
+    # two tries on a model while another is left, then the fallback (no minute-long backoff)
+    assert [r["status"] for r in rows] == ["error"] * 2 + ["ok"]
+    assert rows[2]["model_key"] == "deepseek-v3.2"
     types = [e["type"] for e in db.query("SELECT type FROM events")]
-    assert "fallback" in types and types.count("retry") == 4
-    assert sleeps == [2, 5, 15, 30]
+    assert "fallback" in types and types.count("retry") == 1
+    assert sleeps == [2]
 
 
 @respx.mock
@@ -124,7 +124,8 @@ def test_all_models_exhausted_raises_502(gw, db):
     with pytest.raises(GatewayError) as ei:
         gw.chat("r1", "developer", None, dict(BODY))
     assert ei.value.status == 502
-    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 10  # 2 models x 5 attempts
+    # 2 tries on the first model, the last one gets the rest of the 20 s backoff budget
+    assert db.one("SELECT count(*) n FROM llm_calls")["n"] == 6
 
 
 @respx.mock
@@ -266,7 +267,7 @@ def test_retry_after_is_honoured_and_capped(gw, db, sleeps):
         "qwen/qwen3-coder": [httpx.Response(429, headers={"Retry-After": "900"})],
         "deepseek/deepseek-v3.2": [ok()]}))
     gw.chat("r1", "developer", None, dict(BODY))
-    assert sleeps == [120]  # the per-model wait budget, then the fallback
+    assert sleeps == []  # a wait beyond the call's budget: fall back at once instead
 
 
 @pytest.mark.parametrize("status", [408, 409, 425])
@@ -433,7 +434,7 @@ def test_every_model_out_of_quota_answers_402_at_once(gw_client, gw, db, sleeps)
 @respx.mock
 def test_quota_cooldown_ends_and_a_success_clears_it(db, bus):
     clock = [0.0]
-    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=lambda s: None, now=lambda: clock[0])
+    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=lambda s: None, clock=lambda: clock[0])
     route = respx.post(URL)
     route.side_effect = [httpx.Response(429, json=QUOTA_BODY), ok()]
     gw.chat("r1", "developer", 1, dict(BODY))
@@ -470,3 +471,182 @@ def test_retry_wait_ends_when_the_run_is_stopped(db, bus):
     finally:
         STOPS.clear("r-wait")
     assert err.value.status == 403 and time.monotonic() - t0 < 5
+
+
+def _daily_429(reset_ms=None):
+    headers = {"X-RateLimit-Limit": "50", "X-RateLimit-Remaining": "0"}
+    if reset_ms is not None:
+        headers["X-RateLimit-Reset"] = str(reset_ms)
+    return httpx.Response(429, json={"error": {
+        "message": "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock more.",
+        "code": 429, "metadata": {"headers": headers}}})
+
+
+@respx.mock
+def test_spent_daily_quota_falls_back_at_once_and_is_skipped_until_reset(db, bus, sleeps):
+    now = [1_797_000_000.0]
+    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=sleeps.append, clock=lambda: now[0])
+    reset_ms = int((now[0] + 7200) * 1000)
+    route = respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [_daily_429(reset_ms)], "deepseek/deepseek-v3.2": [ok()]}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert sleeps == []  # no backoff against a daily cap
+    assert gw.quota_spent["qwen3-coder"] == pytest.approx(now[0] + 7200)
+
+    gw.chat("r1", "developer", None, dict(BODY))  # qwen is skipped without a request
+    models = [json.loads(c.request.content)["model"] for c in route.calls]
+    assert models == ["qwen/qwen3-coder", "deepseek/deepseek-v3.2", "deepseek/deepseek-v3.2"]
+    ev = db.query("SELECT summary, payload_json FROM events WHERE type='fallback' ORDER BY id")
+    assert "request quota spent until" in ev[-1]["summary"]
+    assert json.loads(ev[-1]["payload_json"])["reason"] == "quota spent"
+
+    now[0] += 7201  # after the reset the model is tried again
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert json.loads(route.calls[-2].request.content)["model"] == "qwen/qwen3-coder"
+
+
+@respx.mock
+def test_spent_quota_without_reset_header_uses_the_cooldown(db, bus, sleeps):
+    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=sleeps.append, clock=lambda: 500.0)
+    respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [_daily_429()], "deepseek/deepseek-v3.2": [ok()]}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert gw.quota_spent == {"qwen3-coder": 500.0 + 3600}
+
+
+@respx.mock
+def test_when_every_quota_is_spent_a_call_is_refused_but_a_model_test_asks_again(db, bus, sleeps):
+    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=sleeps.append, clock=lambda: 10.0)
+    gw.quota_spent = {"qwen3-coder": 99.0, "deepseek-v3.2": 99.0}
+    route = respx.post(URL).mock(return_value=ok())
+    with pytest.raises(GatewayError) as err:  # the run pauses on this; no upstream call is made
+        gw.chat("r1", "developer", None, dict(BODY))
+    assert err.value.status == 402 and route.call_count == 0
+    gw.chat("r1", "developer", None, dict(BODY, model="qwen3-coder"), fallback=False)  # a test
+    assert "qwen3-coder" not in gw.quota_spent  # a success clears the mark
+
+
+@respx.mock
+def test_burst_429_is_still_retried(gw, db, sleeps):
+    respx.post(URL).mock(side_effect=_by_model({"qwen/qwen3-coder": [
+        httpx.Response(429, json={"error": {"message": "Rate limit exceeded: per-minute"}}),
+        ok()]}))
+    gw.chat("r1", "developer", None, dict(BODY))
+    assert sleeps == [2] and gw.quota_spent == {}
+
+
+# ---- sticky unavailability, call budget, live demotion, cache hints --------------------------
+
+CFG3 = {**CFG, "models": {**CFG["models"], "glm": {
+    "provider": "openrouter", "model_id": "z-ai/glm", "open_weight": True, "family": "glm"}},
+    "roles": {"developer": ["qwen3-coder", "deepseek-v3.2", "glm"]}}
+
+
+@respx.mock
+def test_model_not_served_is_skipped_by_later_calls_without_a_request(db, bus, sleeps):
+    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=sleeps.append, clock=lambda: 1000.0)
+    route = respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [httpx.Response(404, json={"error": {"message": "No endpoints"}})],
+        "deepseek/deepseek-v3.2": [ok()]}))
+    for _ in range(3):
+        gw.chat("r1", "developer", None, dict(BODY))
+    sent = [json.loads(c.request.content)["model"] for c in route.calls]
+    assert sent == ["qwen/qwen3-coder"] + ["deepseek/deepseek-v3.2"] * 3
+    assert sleeps == []
+    assert "not served by the provider" in gw.unavailable()["qwen3-coder"]
+    skips = [e["summary"] for e in db.query("SELECT summary FROM events WHERE type='fallback'")
+             if "not served" in e["summary"]]
+    assert len(skips) == 1  # announced once per run, not on every call
+
+
+@respx.mock
+def test_shared_free_quota_marks_every_free_model_of_the_provider(db, bus, sleeps):
+    cfg = {**CFG, "models": {
+        "a": {"provider": "openrouter", "model_id": "x/a:free", "open_weight": True, "family": "x"},
+        "b": {"provider": "openrouter", "model_id": "y/b:free", "open_weight": True, "family": "y"},
+        "paid": {"provider": "openrouter", "model_id": "z/paid", "open_weight": True,
+                 "family": "z"}},
+        "roles": {"developer": ["a", "b", "paid"]}}
+    gw = Gateway(ModelsConfig(**cfg), db, bus, sleep=sleeps.append, clock=lambda: 1000.0)
+    route = respx.post(URL).mock(side_effect=_by_model({
+        "x/a:free": [_daily_429()], "y/b:free": [_daily_429()], "z/paid": [ok()]}))
+    gw.chat("r1", "developer", None, {**BODY, "model": "a"})
+    # b shares a's daily cap: it is skipped at once, the paid model answers
+    assert [json.loads(c.request.content)["model"] for c in route.calls] == ["x/a:free", "z/paid"]
+    assert set(gw.quota_spent) == {"a", "b"}
+
+
+@respx.mock
+def test_one_call_tries_at_most_two_models(db, bus, sleeps):
+    gw = Gateway(ModelsConfig(**CFG3), db, bus, sleep=sleeps.append)
+    route = respx.post(URL).mock(return_value=httpx.Response(503))
+    with pytest.raises(GatewayError):
+        gw.chat("r1", "developer", None, dict(BODY))
+    sent = {json.loads(c.request.content)["model"] for c in route.calls}
+    assert sent == {"qwen/qwen3-coder", "deepseek/deepseek-v3.2"}
+    assert sum(sleeps) <= 20
+
+
+@respx.mock
+def test_the_last_model_retries_within_the_call_budget(db, bus, sleeps):
+    cfg = {**CFG, "roles": {"developer": ["qwen3-coder"]}}
+    gw = Gateway(ModelsConfig(**cfg), db, bus, sleep=sleeps.append)
+    respx.post(URL).mock(return_value=httpx.Response(429, headers={"Retry-After": "15"}))
+    with pytest.raises(GatewayError):
+        gw.chat("r1", "developer", None, dict(BODY))
+    assert sleeps == [15, 5]  # Retry-After honoured, then the 20 s budget is spent
+
+
+@respx.mock
+def test_failing_model_is_demoted_for_the_run_only(db, bus, sleeps):
+    gw = Gateway(ModelsConfig(**CFG), db, bus, sleep=sleeps.append)
+    route = respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [httpx.Response(400, json={"error": {"message": "bad"}})],
+        "deepseek/deepseek-v3.2": [ok()]}))
+    for _ in range(4):
+        gw.chat("r1", "developer", None, dict(BODY))
+    assert gw.demoted("r1") == ["qwen3-coder"]
+    assert gw.ladder("r1", "developer") == ["deepseek-v3.2", "qwen3-coder"]
+    ev = db.one("SELECT summary, payload_json FROM events WHERE type='decision'")
+    assert "qwen3-coder demoted for this run: 4 of 4 calls failed" == ev["summary"]
+    n = len(route.calls)
+    gw.chat("r1", "developer", None, dict(BODY))  # the demoted model is no longer tried first
+    assert [json.loads(c.request.content)["model"] for c in route.calls[n:]] == [
+        "deepseek/deepseek-v3.2"]
+    gw.chat("r2", "developer", None, dict(BODY))  # another run starts afresh
+    assert json.loads(route.calls[n + 1].request.content)["model"] == "qwen/qwen3-coder"
+    assert gw.health("r1")["qwen3-coder"] == {"ok": 0, "failed": 4}
+
+
+@respx.mock
+def test_served_reports_the_model_that_answered_and_latency_is_recorded(gw, db):
+    respx.post(URL).mock(side_effect=_by_model({
+        "qwen/qwen3-coder": [httpx.Response(404, json={"error": {"message": "gone"}})],
+        "deepseek/deepseek-v3.2": [ok()]}))
+    served: dict = {}
+    gw.chat("r1", "developer", None, dict(BODY), served=served)
+    assert served == {"model_key": "deepseek-v3.2"}
+    rows = db.query("SELECT status, latency_ms FROM llm_calls ORDER BY id")
+    assert [r["status"] for r in rows] == ["error", "ok"]
+    assert all(isinstance(r["latency_ms"], int) and r["latency_ms"] >= 0 for r in rows)
+
+
+@respx.mock
+def test_cache_hint_only_for_models_that_need_one(db, bus):
+    cfg = {**CFG, "competition_mode": False, "models": {**CFG["models"], "claude": {
+        "provider": "openrouter", "model_id": "anthropic/claude-x", "open_weight": False,
+        "family": "claude"}}}
+    gw = Gateway(ModelsConfig(**cfg), db, bus)
+    route = respx.post(URL).mock(return_value=ok())
+    long_system = {"role": "system", "content": "rules " * 1000}
+    body = {"messages": [long_system, {"role": "user", "content": "hi"}]}
+    gw.chat("r1", "developer", None, {**body, "model": "claude"}, fallback=False)
+    sent = json.loads(route.calls[0].request.content)["messages"]
+    assert sent[0]["content"] == [{"type": "text", "text": long_system["content"],
+                                   "cache_control": {"type": "ephemeral"}}]
+    assert sent[1] == {"role": "user", "content": "hi"}
+    gw.chat("r1", "developer", None, {**body, "model": "qwen3-coder"}, fallback=False)
+    assert json.loads(route.calls[1].request.content)["messages"][0] == long_system
+    short = {"messages": [{"role": "system", "content": "short"}], "model": "claude"}
+    gw.chat("r1", "developer", None, short, fallback=False)
+    assert json.loads(route.calls[2].request.content)["messages"][0]["content"] == "short"

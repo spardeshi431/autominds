@@ -135,8 +135,14 @@ def _mocha(output: str, code: int) -> TestResult | None:
     return _result(passing or 0, failing or 0, 0, pending or 0, [], "mocha", code)
 
 
+GO_PACKAGE_FAILED = " [package failed]"
+
+
 def _go(output: str, code: int) -> TestResult | None:
+    """Per-test results from `go test -json`. A package that fails with no failing test of its
+    own (a build or setup error: its tests never ran) is one error, `<pkg> [package failed]`."""
     final: dict[tuple[str, str], str] = {}
+    pkg_failed: list[str] = []
     for line in output.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -145,17 +151,24 @@ def _go(output: str, code: int) -> TestResult | None:
             ev = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(ev, dict) or not ev.get("Test"):
+        if not isinstance(ev, dict):
+            continue
+        if not ev.get("Test"):
+            pkg = ev.get("Package") or ""
+            if ev.get("Action") == "fail" and pkg and pkg not in pkg_failed:
+                pkg_failed.append(pkg)
             continue
         if ev.get("Action") in ("pass", "fail", "skip"):
             final[(ev.get("Package", ""), ev["Test"])] = ev["Action"]
-    if not final:
+    with_failing_test = {p for (p, _), a in final.items() if a == "fail"}
+    broken = [f"{p}{GO_PACKAGE_FAILED}" for p in pkg_failed if p not in with_failing_test]
+    if not final and not broken:
         return None
     acts = list(final.items())
     failing = [t for (_, t), a in acts if a == "fail"]
     return _result(
-        sum(a == "pass" for _, a in acts), len(failing), 0,
-        sum(a == "skip" for _, a in acts), failing, "go", code,
+        sum(a == "pass" for _, a in acts), len(failing), len(broken),
+        sum(a == "skip" for _, a in acts), failing + broken, "go", code,
     )
 
 

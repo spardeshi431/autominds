@@ -30,6 +30,7 @@ from autominds.artifacts import Plan, PlanTask, Review, Spec
 from autominds.clock import FreezeClock
 from autominds.config import AppConfig, ClockCfg
 from autominds.db import DB, now_iso
+from autominds.delivery import DeliveryService, push_approved
 from autominds.events import EventBus, EventType
 from autominds.gateway.core import QUOTA_STATUS, Gateway, GatewayError
 from autominds.github.client import GitHubClient
@@ -46,15 +47,17 @@ from autominds.runoptions import SKIPPABLE, RunOptions
 from autominds.stations.analyst import _write as write_spec
 from autominds.stations.analyst import run_analyst, update_spec
 from autominds.stations.base import RunContext
-from autominds.stations.gate import GateResult, run_gate
+from autominds.metrics import (BUDGET_DECISION, BUDGET_SKIPPED, MERGED_WITH_ISSUES,
+                               TEST_MODS_APPROVED)
+from autominds.stations.gate import GateResult, lint_baseline, run_gate
 from autominds.stations.merge import commit_task, run_merge
-from autominds.stations.deployer import run_deploy
+from autominds.stations.deployer import SmokeResult, run_smoke
 from autominds.stations.developer_reply import run_developer_reply
-from autominds.stations.planner import _task_row, replan, run_planner
+from autominds.stations.planner import _task_row, cr_record, replan, run_planner
 from autominds.stations.qa import Acceptance, run_final_qa
 from autominds.stations.reporter import run_report
 from autominds.stations.reviewer import review_diff, run_reviewer
-from autominds.stations.scout import ScoutResult, redetect_commands, run_scout
+from autominds.stations.scout import ScoutResult, redetect_commands, refresh_commands, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
 from autominds.status_reporter import StatusReporter
 from autominds.stops import STOPS
@@ -69,7 +72,7 @@ ACTOR = "orchestrator"
 # the role ladder each station calls through the gateway; an empty one would fail mid-run
 STATION_ROLES = ("scout", "standards", "analyst", "planner", "developer", "reviewer", "qa",
                  "reporter")
-CONTEXT_CHARS = 6000
+CONTEXT_CHARS = 14_000  # the scout caps context.md at 12k; its rules section is never cut
 TRACEBACK_CHARS = 4000
 IN_FLIGHT = ("developing", "gating", "reviewing")
 RUNNABLE = ("pending", *IN_FLIGHT)
@@ -97,7 +100,11 @@ CR_TRIES = 3  # tries to apply one change request before it is marked failed
 AUTO_RETRY_WAIT_S = 60
 # a task's finished states: `reviewed` is review mode's (its work on a stacked branch, unmerged),
 # and a dependency in either state is satisfied
-DONE = ("merged", "reviewed")
+# `merged_with_issues`: merged while review items were still open (counts as merged)
+DONE = ("merged", "reviewed", MERGED_WITH_ISSUES)
+BUDGET_GRACE = 1.1  # past the token budget by this factor: no new task starts
+TEST_MODS_REJECTED = "do not modify existing tests; satisfy them"
+TEST_MOD_DIFF_CHARS = 3000  # of the test diff shown to the human
 SKIPPED_BY_OPTION = "run option"
 # review on GitHub (RunOptions.github_review)
 GH_NOT_CONNECTED = "GitHub review off: not connected"
@@ -234,6 +241,9 @@ class Orchestrator:
         ClockCfg(freeze_at=freeze_at, checkpoint_at=checkpoint_at)  # a bad HH:MM raises ValueError
         self.check_ladders()
         options = options or RunOptions()
+        if options.delivery == "deploy" and options.environment not in self.cfg.factory.environments:
+            raise ValueError(f"unknown deploy environment {options.environment!r}; configure it "
+                             "under `environments` in factory.yaml")
         run_id = f"r-{self.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
         inputs = self._run_dir(run_id) / "inputs"
         inputs.mkdir(parents=True, exist_ok=True)
@@ -341,8 +351,9 @@ class Orchestrator:
         return options
 
     def _push_on(self, ctx: RunContext) -> bool:
-        """This run pushes the target (its options over `factory.push`)."""
-        return self._opts(ctx.run_id).effective_push(self.cfg)
+        """This run may push its target by itself (after a merge, at the checkpoint, at the end):
+        only a run that merges, and only once a human approved a push of it in the portal."""
+        return self._opts(ctx.run_id).merges and push_approved(self.db, ctx.run_id)
 
     def _launch(self, run_id: str, allowed: tuple[str, ...], resuming: bool) -> threading.Thread:
         with self._lock:
@@ -483,8 +494,8 @@ class Orchestrator:
         context_md = ctx.read_artifact("context.md")[:CONTEXT_CHARS]
         spec = self._station(ctx, "analyst", lambda: self._analyse(ctx, row["problem"], context_md),
                              load=lambda: Spec.model_validate_json(ctx.read_artifact("spec.json")))
-        self._finish_applying(ctx, spec_version=1)  # the analyst station is recorded done
         if stop_after == "spec":
+            self._finish_applying(ctx, spec_version=1)  # the analyst station is recorded done
             self._stop_early(ctx)
             return
         planned: dict[str, Spec] = {}
@@ -495,8 +506,10 @@ class Orchestrator:
 
         plan = self._station(ctx, "planner", plan_fn,
                              load=lambda: Plan.model_validate_json(ctx.read_artifact("plan.json")))
-        if "spec" in planned:  # the planner ran here, on a spec holding these requests
-            self._finish_applying(ctx, above=1)
+        # a request is applied once tasks for it exist: the analyst's (spec v1) ones with the
+        # first plan; later ones only when the planner ran here, on a spec holding them
+        self._finish_applying(ctx, spec_version=None if "spec" in planned else 1,
+                              plan_version=plan.version)
         spec = planned.get("spec", spec)
         if stop_after == "plan":
             self._stop_early(ctx)
@@ -513,6 +526,8 @@ class Orchestrator:
             finally:
                 if not late:
                     self._final_push(ctx, target)
+            if not late:
+                self._request_delivery(ctx)
             if not late and not self._await_change_requests(ctx):
                 return
             # a change request arrived after the task loop: apply it, then rerun the final stations
@@ -548,7 +563,8 @@ class Orchestrator:
                 self._late_change_check(ctx)
                 try:
                     self._station(ctx, "deploy",
-                                  lambda: self._deploy(ctx, st.scout.commands, target))
+                                  lambda: self._deploy(ctx, st.scout.commands, target),
+                                  detail=lambda r: r.station_detail())
                 except (_Stop, _LateChange):
                     raise
                 except Exception as exc:  # noqa: BLE001 - the report must still be written
@@ -678,17 +694,41 @@ class Orchestrator:
         except Exception as exc:  # noqa: BLE001 - must not mask the stations' own exception
             self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"final push failed: {exc}")
 
+    def _request_delivery(self, ctx: RunContext) -> None:
+        """After the report: the push or deployment the run's delivery option asks for, created
+        `awaiting_approval` (once per report). Nothing is pushed or deployed until a human
+        approves it in the portal. A push already approved needs no new request: the final push
+        took care of it. Never raises."""
+        options = self._opts(ctx.run_id)
+        if options.delivery == "local" or not options.merges:
+            return
+        try:
+            if options.delivery == "push" and push_approved(self.db, ctx.run_id):
+                return
+            report = self._done_row(ctx.run_id, "report", None)
+            row = DeliveryService(self.cfg, self.db, self.bus).request_after_run(
+                ctx.run_id, options.delivery, options.environment,
+                since=report["ended_at"] if report else None)
+            if row is not None:
+                self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                              f"{options.delivery} requested; it waits for an approval in the "
+                              "portal", delivery_id=row["id"])
+        except Exception as exc:  # noqa: BLE001 - the run's work is done; a request is extra
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
+                          f"delivery request failed: {type(exc).__name__}: {exc}")
+
     # ---------------------------------------------------------------- coverage task
 
     def _coverage_row(self, ctx: RunContext) -> dict | None:
         return ctx.db.one("SELECT * FROM tasks WHERE run_id=? AND title LIKE ? ORDER BY id LIMIT 1",
                           (ctx.run_id, COVERAGE_TITLE + "%"))
 
-    def _deploy(self, ctx: RunContext, commands: Commands, target: str) -> Any:
-        """Deploy the shipped code: a resume or a failed task can leave another branch checked out."""
+    def _deploy(self, ctx: RunContext, commands: Commands, target: str) -> SmokeResult:
+        """The `deploy` station is a smoke run of the shipped code (start, probe, stop): it
+        deploys nothing. A resume or a failed task can leave another branch checked out."""
         ctx.git.reset_hard()
         ctx.git.checkout(target)
-        return run_deploy(ctx, commands)
+        return run_smoke(ctx, commands)
 
     def _reconcile_coverage(self, ctx: RunContext, st: _RunState) -> dict | None:
         """Heal a crash between the plan write and the tasks row: the coverage task must exist in
@@ -781,10 +821,14 @@ class Orchestrator:
 
     def _cr_applied(self, ctx: RunContext, cr_id: int, spec_version: int,
                     plan_version: int | None) -> None:
+        """Mark it applied and record what it changed (in the event and in
+        change_requests.json), so final QA can verify exactly those ACs."""
         ctx.db.update("change_requests", {"id": cr_id}, status="applied", applied_at=now_iso())
+        record = cr_record(ctx, cr_id, spec_version, plan_version)
         self.bus.emit(ctx.run_id, EventType.CHANGE_REQUEST_APPLIED, ACTOR,
                       f"change request {cr_id} applied", cr_id=cr_id, spec_version=spec_version,
-                      plan_version=plan_version)
+                      plan_version=plan_version, acs=record["acs"],
+                      removed_acs=record["removed_acs"], contract=record["contract"])
 
     def _cr_failed(self, ctx: RunContext, cr_id: int, exc: Exception) -> None:
         """One failed try to apply a change request: back to `pending` for the next pass, and
@@ -852,10 +896,14 @@ class Orchestrator:
         return True
 
     def _redetect(self, ctx: RunContext, st: _RunState, task_id: int | None) -> None:
-        """No test command yet: detect again on the working tree. Never raises; without a test
-        command the gate fails and says so."""
+        """No test command yet: detect again on the working tree (the gate fails without one).
+        With one: a cheap refresh that picks up what a task added (a run command for a new
+        `serve` subcommand, a lint, a frontend component). Never raises."""
         try:
-            commands = redetect_commands(ctx, task_id)
+            if st.scout.commands.test:
+                commands = refresh_commands(ctx, st.scout.commands, task_id)
+            else:
+                commands = redetect_commands(ctx, task_id)
         except Exception as exc:  # noqa: BLE001 - the gate reports the missing test command
             self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
                           f"command re-detection failed: {type(exc).__name__}: {exc}",
@@ -1070,8 +1118,8 @@ class Orchestrator:
         """Push the target; the `checkpoint` event (the resume guard) is emitted only on success.
         A run that does not push (review mode, `push` off) records the checkpoint unpushed."""
         if not self._push_on(ctx):
-            self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, "checkpoint: push disabled",
-                          pushed=False, reason="push disabled")
+            self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, "checkpoint: push not approved",
+                          pushed=False, reason="push not approved")
             return
         target = self._run_row(ctx.run_id)["target_branch"] or "main"
         if not ctx.git.push(target):
@@ -1106,8 +1154,11 @@ class Orchestrator:
             raise _Freeze()
 
     def _budget_check(self, ctx: RunContext) -> None:
+        """`run_token_budget` (0 or None: unlimited): at 100% no escalation and no coverage task;
+        past the 10% grace no new task starts (`_do_task` skips the rest, the final stations
+        still run). Each step is one decision event."""
         budget = self.cfg.factory.limits.run_token_budget
-        if budget <= 0:
+        if not budget or budget <= 0:
             return
         used = ctx.db.one("SELECT COALESCE(SUM(COALESCE(prompt_tokens, 0) + "
                           "COALESCE(completion_tokens, 0)), 0) AS n FROM llm_calls WHERE run_id=?",
@@ -1117,6 +1168,27 @@ class Orchestrator:
         if used >= budget:
             self.budget_exhausted[ctx.run_id] = True
             self._decide_once(ctx, "budget exhausted", tokens=used, budget=budget)
+        if used >= BUDGET_GRACE * budget:
+            self._decide_once(ctx, BUDGET_DECISION, tokens=used, budget=budget)
+
+    def _budget_stopped(self, ctx: RunContext) -> bool:
+        return ctx.db.one("SELECT 1 FROM events WHERE run_id=? AND type=? AND summary=?",
+                          (ctx.run_id, str(EventType.DECISION), BUDGET_DECISION)) is not None
+
+    def _skip_for_budget(self, ctx: RunContext) -> None:
+        """Past the budget's grace: every task not started (or blocked, awaiting its retry) is
+        skipped; they stay in the plan, so they count against completion."""
+        for row in self._task_rows(ctx).values():
+            if row["status"] not in ("pending", "blocked"):
+                continue
+            reason = BUDGET_SKIPPED + (f"; was blocked: {row['blocked_reason']}"
+                                       if row["status"] == "blocked" and row["blocked_reason"]
+                                       else "")
+            ctx.db.update("tasks", {"run_id": ctx.run_id, "id": row["id"]}, status="skipped",
+                          blocked_reason=reason)
+            self.bus.emit(ctx.run_id, EventType.TASK_STATUS, ACTOR, f"task {row['id']}: skipped",
+                          task_id=row["id"], status="skipped", attempts=row["attempts"],
+                          reason=BUDGET_SKIPPED)
 
     def _decide_once(self, ctx: RunContext, summary: str, **payload) -> None:
         if ctx.db.one("SELECT 1 FROM events WHERE run_id=? AND type=? AND summary=?",
@@ -1319,6 +1391,9 @@ class Orchestrator:
         row = ctx.db.one("SELECT * FROM tasks WHERE run_id=? AND id=?", (ctx.run_id, task.id))
         if row["status"] in IN_FLIGHT and self._merged_already(ctx, st, task):
             return
+        if row["status"] not in IN_FLIGHT and self._budget_stopped(ctx):
+            self._skip_for_budget(ctx)  # an in-flight task (a resume) is finished first
+            return
         attempts, rounds = row["attempts"] or 0, row["review_rounds"] or 0
         starting_retry = row["status"] == "blocked"
         retry = starting_retry or (row["status"] in IN_FLIGHT and self._retried(ctx, task.id))
@@ -1405,17 +1480,21 @@ class Orchestrator:
         self._block(ctx, st, tr, _first_line(tr.failure))
 
     def _attempt(self, ctx: RunContext, st: _RunState, tr: _TaskRun) -> str:
-        """One hands -> gate -> reviewer -> merge pass. Returns "merged", "review" or "failed";
-        in review mode "reviewed" instead of "merged" (the work stays on the task branch)."""
+        """One hands -> gate -> reviewer -> merge pass. Returns "merged", "merged_with_issues"
+        (review items still open), "review" or "failed"; in review mode "reviewed" instead of
+        "merged" (the work stays on the task branch)."""
         limits = self.cfg.factory.limits
         task = tr.task
         merges = self._opts(ctx.run_id).merges
         self._freeze_check(ctx)
-        if tr.base_ref is None:
+        fresh = tr.base_ref is None
+        if fresh:
             tr.base_ref = self._fresh_branch(ctx, tr.branch, self._task_start(ctx, st))
             if not tr.keep_threads:  # a fresh branch starts with no open threads (never an
                 tr.thread_attempt = max(tr.attempts, tr.thread_attempt)  # older key: a retry's)
             tr.keep_threads = False
+        # lint where the task starts (the checkout is clean only on a fresh branch; cached per sha)
+        base_lint_ok = lint_baseline(ctx, st.scout.commands, tr.base_ref, task.id, run=fresh)
         self._status(ctx, tr, "developing", base_sha=ctx.git.resolve(tr.base_ref))
         store = ThreadStore(ctx.db, ctx.run_id) if self.cfg.factory.review_threads else None
         review_items = tr.review_items if store is None else [
@@ -1442,7 +1521,7 @@ class Orchestrator:
         gate = self._station(
             ctx, "gate",
             partial(run_gate, ctx, task, st.spec, st.scout.commands, tr.base_ref, st.before,
-                    st.scout.baseline),
+                    st.scout.baseline, base_lint_ok),
             task.id, skip_done=False)
         if not gate.passed:
             tr.failure = gate.failure_text
@@ -1481,6 +1560,11 @@ class Orchestrator:
                 tr.review_items = self._review_items(store, tr, review)
                 tr.failure = "unapproved test modifications:\n" + "\n".join(test_mods)
                 return "failed"
+        if not self._test_mods_approved(ctx, tr, gate):
+            tr.failure = (f"{TEST_MODS_REJECTED}: the change modified existing tests "
+                          f"({', '.join(gate.test_changes.modified_existing)}) and a human did not "
+                          "approve it. Restore them and change the code instead.")
+            return "failed"
 
         self._freeze_check(ctx)
         if merges:
@@ -1499,12 +1583,48 @@ class Orchestrator:
         if review.verdict == "changes_requested":
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
                           f"{outcome} with open review items", task_id=task.id, items=open_items)
+            if merges:  # merged for the flow and dependencies, never counted as clean
+                outcome = MERGED_WITH_ISSUES
         if gate.tests is not None:
             st.before = gate.tests
         if not st.scout.commands.test:  # greenfield: keep trying until the stack is known
             self._redetect(ctx, st, task.id)
         self._refresh_repo_map(ctx, st)
         return outcome
+
+    def _test_mods_approved(self, ctx: RunContext, tr: _TaskRun, gate: GateResult) -> bool:
+        """Existing tests guard the repo's invariants: a change to them merges only with a
+        human's yes. No human, a timeout or a no rejects the attempt; a yes for the same files
+        holds for the rest of the task."""
+        files = sorted(gate.test_changes.modified_existing)
+        if not files:
+            return True
+        task = tr.task
+        for ev in ctx.db.query("SELECT payload_json FROM events WHERE run_id=? AND type=? AND "
+                               "task_id=? AND summary LIKE ?",
+                               (ctx.run_id, str(EventType.DECISION), task.id,
+                                TEST_MODS_APPROVED + "%")):
+            if set(files) <= set(json.loads(ev["payload_json"] or "{}").get("files") or []):
+                return True
+        paths = " ".join(shlex.quote(f) for f in files)
+        base = shlex.quote(tr.base_ref or "HEAD")
+        stat = ctx.shell.run(ctx.run_id, ACTOR, f"git diff --cached --stat {base} -- {paths}",
+                             ctx.workdir, task_id=task.id, trusted=True).output.strip()
+        diff = ctx.shell.run(ctx.run_id, ACTOR, f"git diff --cached --unified=1 {base} -- {paths}",
+                             ctx.workdir, task_id=task.id, trusted=True).output
+        question = (f"Task {task.id} ({task.title}) modifies existing tests: {', '.join(files)}. "
+                    "Existing tests guard the repo's behaviour and rules; changing them can hide "
+                    "a regression or weaken an invariant. Merge these test changes? (yes/no; no "
+                    "answer means no)\n\n" + stat + "\n\n" + diff[:TEST_MOD_DIFF_CHARS])
+        answer = "no"
+        if ctx.human is not None:
+            answer = ctx.human.ask(ctx.run_id, "reviewer", question, ["yes", "no"], "no")
+        approved = answer.strip().lower() in ("yes", "y", "approve", "approved")
+        summary = (f"{TEST_MODS_APPROVED}: task {task.id}" if approved
+                   else f"existing test modifications rejected: task {task.id}")
+        self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, summary, task_id=task.id,
+                      files=files, answer=answer, human=ctx.human is not None)
+        return approved
 
     # ---------------------------------------------------------------- review threads
     # (factory.review_threads; off, none of these run and the review flow is the old one)

@@ -343,3 +343,9 @@ span.form-error { display: inline-block; }
 .review-open { color: var(--coditas-red); }
 .review-resolved { color: var(--tone-ok); }
 .review-wont_fix { color: var(--coditas-grey-1); }
+
+/* delivery panel: git status as a compact key/value list */
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-4); margin: 0 0 var(--space-3); }
+.kv dt { color: var(--coditas-grey-1); font-weight: 600; }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.issues { margin: var(--space-2) 0; padding-left: var(--space-5); }

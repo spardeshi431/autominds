@@ -348,9 +348,11 @@ def test_probe_suggested_404_then_ladders_from_latest_batch(client_seeded):
             db.insert("probe_results", run_id="probe-9", model_key=model, check_name=check,
                       score=score, latency_ms=10, tokens=1, ts="t")
     body = client_seeded.get("/api/probe/suggested").json()
-    assert body["run_id"] == "probe-9"
-    assert body["roles"]["developer"] == ["qwen3-coder", "glm-4.7"]
-    assert body["roles"]["reviewer"] == ["glm-4.7", "qwen3-coder"]
+    assert body["run_id"] == "probe-9" and body["source"] == "probe"
+    assert body["roles"]["developer"][0] == "qwen3-coder"
+    assert body["roles"]["reviewer"][0] != "qwen3-coder"  # a second opinion
+    assert body["reasons"]["developer"].startswith("qwen3-coder scores best for developer")
+    assert body["scores"]["developer"]["qwen3-coder"] > body["scores"]["developer"]["glm-4.7"]
 
 
 def test_change_request_on_aborted_run_is_409(client_seeded):

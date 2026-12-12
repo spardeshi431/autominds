@@ -20,7 +20,7 @@ from autominds.db import now_iso
 from autominds.events import EventType
 from autominds.intake import submit_change_request
 from autominds.stations.base import RunContext
-from autominds.stations.deployer import stop_deploy
+from autominds.stations.deployer import run_deploy, stop_deploy
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import Git
 from autominds.workspace.shell import Shell
@@ -160,9 +160,10 @@ def _evaluate_hidden(app_state, problem: Problem, run_id: str, remote: Path, bra
             _note(app_state, run_id, f"hidden evaluation skipped: {e}")
             return 0, 0, None
         try:
-            install = Commands.model_validate_json(ctx.read_artifact("commands.json")).install
+            commands = Commands.model_validate_json(ctx.read_artifact("commands.json"))
         except (FileNotFoundError, ValueError):
-            install = None
+            commands = None
+        install = commands.install if commands else None
         if install:
             res = shell.run(run_id, AGENT, install, clone, timeout_s=INSTALL_TIMEOUT_S, trusted=True)
             if res.exit_code != 0:
@@ -170,9 +171,12 @@ def _evaluate_hidden(app_state, problem: Problem, run_id: str, remote: Path, bra
                       output_tail=res.output[-1000:])
         env, healthy = {}, True
         if problem.needs_deploy:
+            # the run's own `deploy` station is a smoke run that stops the app again: the bench
+            # (a local rehearsal, never a delivery) starts it here for the hidden tests
             try:
-                deploy = json.loads(ctx.read_artifact("deploy.json"))
-            except (FileNotFoundError, ValueError):
+                deploy = run_deploy(ctx, commands).model_dump() if commands else {}
+            except Exception as e:  # noqa: BLE001 - scored as an unhealthy deploy
+                _note(app_state, run_id, f"deploy for hidden tests failed: {e}")
                 deploy = {}
             healthy = bool(deploy.get("healthy") and deploy.get("url"))
             if healthy:
@@ -204,6 +208,12 @@ def run_problem(app_state, problem: Problem, profile: str = "default") -> BenchR
     run_id = orch.create_run(problem.problem_file.read_text(encoding="utf-8"), str(remote), branch,
                              freeze_at=_freeze_at(app_state, problem.time_budget_min),
                              checkpoint_at=None)
+    # the bench's remote is its own throwaway bare repo (the hidden tests clone it): a standing
+    # push approval for this rehearsal run, recorded like a person's (never used for real repos)
+    db.insert("deliveries", run_id=run_id, kind="push", status="approved", requested_at=now_iso(),
+              requested_by="bench", decided_at=now_iso(), decided_by="bench (local rehearsal)",
+              detail_json=json.dumps({"reason": "bench remote is a local bare repo"}),
+              result_json="{}")
     timer = None
     if problem.change_request_file and problem.change_request_after_min is not None:
         text = problem.change_request_file.read_text(encoding="utf-8")

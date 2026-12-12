@@ -116,7 +116,7 @@ def load_overlay(data_dir: Path, base: ModelsConfig) -> ModelsConfig | None:
 
 def stage_overlay(data_dir: Path, models: ModelsConfig) -> Path:
     """Write the overlay to a temp file; `commit_overlay` makes it live."""
-    data = models.model_dump(mode="json", include={"providers", "models", "roles"})
+    data = models.model_dump(mode="json", include={"providers", "models", "roles", "selection"})
     path = overlay_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")

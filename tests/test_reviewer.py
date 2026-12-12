@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from autominds.artifacts import (AcceptanceCriterion, ContractItem, Plan, PlanTask, Review, ReviewItem, Spec,
@@ -87,19 +89,74 @@ def test_reviewer_must_item_forces_changes(ctx_factory):
     assert r.verdict == "changes_requested"
 
 
-def test_reviewer_llm_failure_does_not_crash(ctx_factory):
+def test_reviewer_llm_failure_is_never_an_approval(ctx_factory):
+    """An unusable reply is retried once on the next reviewer model, then changes_requested."""
     ctx = ctx_factory()
+    tried = []
 
     def boom(*a, **k):
+        tried.append(k["model_key"])
         raise LLMOutputError("bad", errors=["not json"])
     ctx.llm.json = boom
     r = run_reviewer(ctx, _task(), _spec(), "+x", _gate(["tests/test_calc.py"]), "", "qwen3-coder", 1)
     assert r.verdict == "changes_requested" and r.summary == "reviewer unavailable: not json"
-    ctx.llm.json = boom
     r = run_reviewer(ctx, _task(), _spec(), "+x", _gate(), "", "qwen3-coder", 2)
-    assert r.verdict == "approve" and r.summary == "reviewer unavailable: not json"
+    assert r.verdict == "changes_requested" and r.unavailable
+    assert [i.text for i in r.items] == ["review unavailable: not json"]
+    assert tried == ["glm-4.7", "deepseek-v3.2"] * 2
+    verdict = json.loads(ctx.db.query("SELECT payload_json FROM events WHERE type='review.verdict' "
+                                      "ORDER BY id DESC")[0]["payload_json"])
+    assert verdict["unavailable"] is True and verdict["verdict"] == "changes_requested"
     types = [e["type"] for e in ctx.db.query("SELECT type FROM events")]
-    assert "error" in types and "review.verdict" in types
+    assert types.count("error") == 4
+
+
+def test_reviewer_retry_on_next_model_succeeds(ctx_factory):
+    ctx = ctx_factory()
+    ctx.llm.script["reviewer"] = [LLMOutputError("bad", errors=["empty"]),
+                                  Review(verdict="approve", summary="fine")]
+    r = run_reviewer(ctx, _task(), _spec(), "+x", _gate(), "", "qwen3-coder", 1)
+    assert r.verdict == "approve" and not r.unavailable
+    assert [c["model_key"] for c in ctx.llm.calls] == ["glm-4.7", "deepseek-v3.2"]
+    assert r.model == "deepseek-v3.2" and r.requested_model == "deepseek-v3.2"
+
+
+def test_reviewer_records_the_model_that_answered(ctx_factory):
+    """The gateway may fall back: the artifact names the model in llm_calls, not the request."""
+    ctx = ctx_factory()
+
+    def answer(**k):
+        ctx.db.insert("llm_calls", run_id=ctx.run_id, agent="reviewer", task_id=1,
+                      model_key="qwen3-coder", status="ok")
+        return Review(verdict="approve", summary="ok")
+    ctx.llm.json = answer
+    r = run_reviewer(ctx, _task(), _spec(), "+x", _gate(), "", "qwen3-coder", 1)
+    assert r.model == "qwen3-coder" and r.requested_model == "glm-4.7" and r.self_review
+    saved = json.loads(ctx.read_artifact("review_1_1.json"))
+    assert saved["model"] == "qwen3-coder" and saved["self_review"] is True
+    assert ctx.db.one("SELECT 1 AS x FROM events WHERE type='decision' AND summary LIKE "
+                      "'self-review%'")
+
+
+def test_reviewer_avoids_the_family_that_actually_wrote_the_code(ctx_factory):
+    """The developer's calls fell back to a glm model: the reviewer must not be glm either."""
+    ctx = ctx_factory()
+    ctx.db.insert("llm_calls", run_id=ctx.run_id, agent="developer", task_id=1,
+                  model_key="glm-4.7", status="ok")
+    r = _run(ctx, Review(verdict="approve", summary="ok"))
+    assert ctx.llm.calls[0]["model_key"] == "deepseek-v3.2"
+    assert r.model == "deepseek-v3.2" and not r.self_review
+
+
+def test_reviewer_prompt_carries_repo_rules(ctx_factory):
+    ctx = ctx_factory()
+    ctx.workdir.mkdir(parents=True, exist_ok=True)
+    (ctx.workdir / "CLAUDE.md").write_text("Never add network code.\n" + "x" * 5000)
+    _run(ctx, Review(verdict="approve", summary=""))
+    prompt = ctx.llm.calls[0]["messages"][0]["content"]
+    assert "Never add network code." in prompt and "x" * 3001 not in prompt
+    assert "weakens, skips or rewrites an existing test" in prompt
+    assert '"no network code" is broken even when a test was changed' in prompt
 
 
 def test_pick_reviewer_model_prefers_other_family(ctx_factory):

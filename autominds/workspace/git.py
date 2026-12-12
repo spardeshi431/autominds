@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from autominds.events import EventType
+from autominds.workspace import gitread
 from autominds.workspace.shell import CmdResult, Shell
 
 GIT = 'git -c user.name="AutoMinds Factory" -c user.email=autominds@local'
@@ -33,6 +36,14 @@ class GitError(Exception):
         super().__init__(f"git command failed: {cmd}\n{output[-2000:]}")
         self.cmd = cmd
         self.output = output
+
+
+@dataclass
+class PushResult:
+    ok: bool
+    remote: str | None
+    output: str
+    sha: str | None = None  # the pushed commit
 
 
 @dataclass
@@ -212,21 +223,40 @@ class Git:
         return False
 
     def push(self, branch: str) -> bool:
+        return self.push_result(branch).ok
+
+    def push_result(self, branch: str) -> PushResult:
+        """`git push <remote> <branch>` (origin, else the first remote), authenticated like every
+        push, with its events and the run's `push_failing` flag. Never raises."""
+        remote = None
         try:
             remotes = self._remotes()
             if not remotes:
-                return self._push_failed(branch, "no remote configured")
+                self._push_failed(branch, "no remote configured")
+                return PushResult(False, None, "no remote configured")
             remote = "origin" if "origin" in remotes else remotes[0]
             r = self._run(f"push {shlex.quote(remote)} {shlex.quote(branch)}",
                           timeout_s=PUSH_TIMEOUT_S, env=self._push_env(remote))
-        except Exception as e:  # push must never crash a run (includes CommandDenied)
-            return self._push_failed(branch, f"{type(e).__name__}: {e}")
+        except Exception as e:  # noqa: BLE001 - push must never crash a run (CommandDenied too)
+            self._push_failed(branch, f"{type(e).__name__}: {e}")
+            return PushResult(False, remote, f"{type(e).__name__}: {e}")
         if r.exit_code != 0:
-            return self._push_failed(branch, r.output)
+            self._push_failed(branch, r.output)
+            return PushResult(False, remote, r.output[-2000:])
         self.shell.db.update("runs", {"id": self.run_id}, push_failing=0)
         self.shell.bus.emit(self.run_id, EventType.GIT_PUSH, self.agent,
                             f"pushed {branch} to {remote}", branch=branch, remote=remote)
-        return True
+        return PushResult(True, remote, r.output[-2000:])
+
+    def snapshot(self, path: Path, ref: str) -> None:
+        """A detached worktree of `ref` at `path` (replacing an earlier one): a stable copy of
+        the shipped code while the run keeps working in its own checkout."""
+        path = Path(path)
+        self._run(f"worktree remove --force {shlex.quote(str(path))}")
+        if path.exists():
+            shutil.rmtree(path)
+        self._run("worktree prune")
+        self._must(f"worktree add --force --detach {shlex.quote(str(path))} {shlex.quote(ref)}")
 
     def push_ref(self, local_branch: str, remote_branch: str) -> tuple[bool, str]:
         """Fast-forward push of `local:refs/heads/remote` (never forced). Leaves `runs.push_failing`
@@ -282,3 +312,85 @@ class Git:
     def reset_hard(self, ref: str = "HEAD") -> None:
         self._must(f"reset --hard {shlex.quote(ref)}")
         self._must("clean -fd")
+
+
+# ---------------------------------------------------------------- read-only status (portal)
+
+_USERINFO = re.compile(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", re.IGNORECASE)
+
+
+def strip_credentials(url: str | None) -> str | None:
+    """A remote url without user:token@ (scp-style git@host:path keeps its user)."""
+    if not url:
+        return url
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return _USERINFO.sub(r"\1", url)
+    if parts.scheme and parts.netloc and "@" in parts.netloc:
+        return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]))
+    return url
+
+
+@dataclass
+class CommitInfo:
+    sha: str
+    subject: str
+    author: str
+    date: str
+
+
+@dataclass
+class GitStatus:
+    branch: str
+    head_sha: str | None = None
+    current_branch: str | None = None  # what the workspace has checked out now
+    remote: str | None = None
+    remote_url: str | None = None  # credentials stripped
+    remote_sha: str | None = None  # the remote-tracking ref: the last fetched or pushed commit
+    ahead: int = 0  # commits on `branch` not on the remote (all of them when it has none)
+    behind: int = 0
+    dirty: bool = False
+    commits: list[CommitInfo] = field(default_factory=list)
+
+
+COMMITS_MAX = 200
+
+
+def _git(repo: Path, *args: str) -> str | None:
+    try:
+        out, _ = gitread.run(repo, list(args))
+    except gitread.GitReadError:
+        return None
+    return out.strip()
+
+
+def read_status(repo: Path, branch: str, base: str | None = None) -> GitStatus:
+    """Branch, head, remote and ahead/behind of `branch` in a run's workspace, and the commits
+    since `base` (the run's start). Read-only and unaudited: never fetches, never changes state."""
+    repo = Path(repo)
+    st = GitStatus(branch=branch)
+    st.head_sha = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
+    st.current_branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    st.dirty = bool(_git(repo, "status", "--porcelain", "--untracked-files=no"))
+    remotes = (_git(repo, "remote") or "").split()
+    if remotes:
+        st.remote = "origin" if "origin" in remotes else remotes[0]
+        st.remote_url = strip_credentials(_git(repo, "remote", "get-url", st.remote))
+        st.remote_sha = _git(repo, "rev-parse", "--verify", "--quiet",
+                             f"refs/remotes/{st.remote}/{branch}^{{commit}}") or None
+    if st.head_sha:
+        if st.remote_sha:
+            counts = (_git(repo, "rev-list", "--left-right", "--count",
+                           f"{st.remote_sha}...{st.head_sha}") or "0 0").split()
+            st.behind, st.ahead = int(counts[0]), int(counts[1])
+        else:
+            st.ahead = int(_git(repo, "rev-list", "--count", st.head_sha) or 0)
+        span = f"{base}..{st.head_sha}" if base else st.head_sha
+        log = _git(repo, "log", f"--max-count={COMMITS_MAX}", "--format=%H%x1f%s%x1f%an%x1f%aI",
+                   "--end-of-options", span) or ""
+        for line in log.splitlines():
+            parts = line.split("\x1f")
+            if len(parts) == 4:
+                st.commits.append(CommitInfo(*parts))
+    return st

@@ -1,10 +1,11 @@
 [
   [
-    "deploy none: not healthy",
+    "smoke run none: not applicable",
     {
       "method": "none",
       "url": null,
-      "healthy": false
+      "healthy": false,
+      "applicable": false
     }
   ],
   [

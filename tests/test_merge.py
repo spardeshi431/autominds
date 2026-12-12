@@ -42,17 +42,15 @@ def test_merge_creates_no_ff_merge_and_commit_rows(ctx_factory):
 
 def test_merge_without_remote_continues(ctx_factory, db):
     ctx = ctx_factory(repo="pyrepo")
-    ctx.cfg.factory.push = True
     task = _setup(ctx)
-    run_merge(ctx, task, "main")
+    run_merge(ctx, task, "main", push=True)
     assert ctx.db.query("SELECT push_failing FROM runs")[0]["push_failing"] == 1
     assert ctx.db.query("SELECT pushed FROM commits WHERE branch='main'")[0]["pushed"] == 0
 
 
 def test_merge_push_disabled_does_not_push(ctx_factory):
     ctx = ctx_factory(repo="pyrepo")
-    ctx.cfg.factory.push = False
-    run_merge(ctx, _setup(ctx), "main")
+    run_merge(ctx, _setup(ctx), "main")  # no approved push: the merge stays local
     assert ctx.db.query("SELECT push_failing FROM runs")[0]["push_failing"] in (0, None)
 
 
@@ -72,7 +70,6 @@ def test_merge_without_any_remote_does_not_mark_push_failing(ctx_factory):
     all; that is not a failing push."""
     ctx = ctx_factory()
     ctx.git.clone(None)
-    ctx.cfg.factory.push = True
-    run_merge(ctx, _setup(ctx), "main")
+    run_merge(ctx, _setup(ctx), "main", push=True)
     assert ctx.db.query("SELECT push_failing FROM runs")[0]["push_failing"] in (0, None)
     assert not ctx.db.query("SELECT 1 FROM events WHERE type='git.push_failed'")

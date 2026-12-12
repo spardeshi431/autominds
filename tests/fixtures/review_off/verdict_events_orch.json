@@ -16,12 +16,20 @@
         "text": "add a docstring",
         "test_mod": false
       }
-    ]
+    ],
+    "requested_model": "glm-4.7",
+    "developer_model": "qwen3-coder",
+    "self_review": false,
+    "unavailable": false
   },
   {
     "verdict": "approve",
     "round": 2,
     "model": "glm-4.7",
-    "items": []
+    "items": [],
+    "requested_model": "glm-4.7",
+    "developer_model": "qwen3-coder",
+    "self_review": false,
+    "unavailable": false
   }
 ]

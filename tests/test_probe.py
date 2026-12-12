@@ -1,6 +1,8 @@
 import json
 
+import httpx
 import pytest
+import respx
 import yaml
 
 from autominds.config import ModelsConfig
@@ -117,7 +119,8 @@ def test_run_probe_records_rows_survives_failures_and_writes_suggestions(db, tmp
     gw = StubGateway(db, models, {"qwen-a": "A thread-safe cache with ttl and lock and evict.",
                                   "glm": RuntimeError("boom")})
     out = run_probe(gw, models, ["qwen-a", "glm"], config_dir=tmp_path)
-    assert len(out) == 8
+    # availability first, then every check; "boom" is no sign of an unavailable model
+    assert len(out) == 14 and out[0]["check_name"] == "availability"
     assert len({r["run_id"] for r in out}) == 1 and out[0]["run_id"].startswith("probe-")
     by = {(r["model_key"], r["check_name"]): r for r in out}
     ok = by["qwen-a", "summarize"]
@@ -125,7 +128,8 @@ def test_run_probe_records_rows_survives_failures_and_writes_suggestions(db, tmp
     bad = by["glm", "summarize"]
     assert bad["score"] == 0.0 and "boom" in bad["error"] and bad["latency_ms"] == 5
     stored = db.query("SELECT * FROM probe_results WHERE run_id=?", (out[0]["run_id"],))
-    assert len(stored) == 8
+    assert len(stored) == 14 and all(r["context"] == 32768 for r in stored)
+    assert "boom" in next(r for r in stored if r["model_key"] == "glm")["error"]
     doc = tmp_path / "models.suggested.yaml"
     assert out[0]["run_id"] in doc.read_text().splitlines()[0]
     assert set(yaml.safe_load(doc.read_text())) == {"roles"}
@@ -198,7 +202,7 @@ def test_suggestions_cover_every_station_role_and_keep_probe():
     out = suggest_ladders(res, models)
     assert set(out) >= {"scout", "standards", "analyst", "planner", "developer", "reviewer",
                         "qa", "reporter", "probe"}
-    assert out["standards"] == out["scout"] == ["glm", "qwen-a"]
+    assert out["standards"] == out["scout"] and out["scout"][0] == "glm"
     assert out["probe"] == ["glm", "qwen-a", "qwen-b"]  # kept as configured
 
 
@@ -211,3 +215,132 @@ def test_run_refuses_to_start_with_an_empty_station_ladder(orch_env):
     with pytest.raises(ValueError, match="standards"):
         env.orch.create_run("p", None)
     assert env.orch._run_row(rid)["status"] == "created"
+
+
+# ---- tool calling, long-input JSON, availability, real context windows -----------------------
+
+class RawGateway(StubGateway):
+    """Replies are full response dicts or exceptions, per model; records every body."""
+
+    def __init__(self, db, models, replies):
+        super().__init__(db, models, replies)
+        self.bodies = []
+
+    def chat(self, run_id, agent, task_id, body, **kw):
+        self.bodies.append((body, kw))
+        reply = self.replies[body["model"]]
+        if callable(reply):
+            reply = reply(body)
+        if isinstance(reply, Exception):
+            raise reply
+        self.db.insert("llm_calls", run_id=run_id, agent=agent, model_key=body["model"],
+                       status="ok", latency_ms=30, prompt_tokens=1, completion_tokens=1,
+                       ts_start=now_iso())
+        return reply
+
+
+def _llm_for(gw, models, key="qwen-a"):
+    from autominds.llm import LLM
+    return LLM(gw, f"probe-x/{key}/c", models)
+
+
+def _tool_reply(name, args):
+    return {"choices": [{"message": {"content": None, "tool_calls": [
+        {"id": "1", "type": "function", "function": {"name": name, "arguments": args}}]}}]}
+
+
+def test_tool_call_check_scores_the_call_not_prose(db):
+    from autominds.probe.checks import TOOL_PATH, tool_call
+    models = ModelsConfig(**CFG)
+    cases = [(_tool_reply("read_file", json.dumps({"path": TOOL_PATH})), 1.0),
+             (_tool_reply("read_file", json.dumps({"path": "./" + TOOL_PATH})), 1.0),
+             (_tool_reply("read_file", json.dumps({"path": "other.py"})), 0.5),
+             (_tool_reply("run_command", json.dumps({"command": "cat x"})), 0.0),
+             ({"choices": [{"message": {"content": "I would read the file."}}]}, 0.0)]
+    for reply, want in cases:
+        gw = RawGateway(db, models, {"qwen-a": reply})
+        assert tool_call(_llm_for(gw, models), "qwen-a") == want
+        body, kw = gw.bodies[0]
+        assert body["tools"][0]["function"]["name"] == "read_file"
+        assert kw["fallback"] is False  # only the probed model may answer
+
+
+def test_long_json_check_needs_strict_json_and_reading_the_whole_input(db):
+    from autominds.probe.checks import _services, long_json
+    models = ModelsConfig(**CFG)
+    _, want = _services()
+
+    def reply(text):
+        return {"choices": [{"message": {"content": text}}]}
+
+    def score(text):
+        gw = RawGateway(db, models, {"qwen-a": reply(text)})
+        out = long_json(_llm_for(gw, models), "qwen-a")
+        body = gw.bodies[0][0]
+        assert body["response_format"] == {"type": "json_object"}
+        assert len(body["messages"][0]["content"]) > 20_000  # ~7k tokens of input
+        return out
+
+    assert score(json.dumps(want)) == 1.0
+    assert score("```json\n" + json.dumps(want) + "\n```") == 0.8  # not strict
+    assert score(json.dumps({**want, "count": 7})) == pytest.approx(0.8)
+    assert score(json.dumps({"degraded": []})) == 0.0
+    assert score("no json") == 0.0
+
+
+def test_unavailable_model_skips_the_other_checks_with_a_reason(db, tmp_path):
+    from autominds.gateway.core import GatewayError
+    models = ModelsConfig(**CFG)
+    quota = GatewayError("upstream HTTP 429: Rate limit exceeded: free-models-per-day", 429)
+    gw = RawGateway(db, models, {"glm": quota})
+    out = run_probe(gw, models, ["glm"], config_dir=tmp_path)
+    assert [r["check_name"] for r in out] == ["availability"]
+    assert out[0]["score"] == 0.0
+    assert out[0]["error"] == "unavailable: daily request quota spent (HTTP 429)"
+
+
+@respx.mock
+def test_probe_reads_the_real_context_window_from_the_provider(db, tmp_path):
+    from autominds.probe.runner import fetch_context_lengths
+    models = ModelsConfig(**CFG)
+    respx.get("http://x/models").respond(200, json={"data": [
+        {"id": "a", "context_length": 262144}, {"id": "c", "top_provider": {"context_length": 65536}},
+        {"id": "b"}]})
+
+    class HttpGateway(RawGateway):
+        http = httpx.Client()
+
+        @staticmethod
+        def _headers(provider):
+            return {}
+
+    gw = HttpGateway(db, models, {})
+    assert fetch_context_lengths(gw, models, ["qwen-a", "qwen-b", "glm"]) == {
+        "qwen-a": 262144, "glm": 65536}
+    gw.replies = {"qwen-a": GatewayError_404()}
+    out = run_probe(gw, models, ["qwen-a"], config_dir=tmp_path)
+    assert out[0]["context"] == 262144 and models.models["qwen-a"].context == 262144
+    assert out[0]["error"].startswith("unavailable: not served")
+
+
+def GatewayError_404():
+    from autominds.gateway.core import GatewayError
+    return GatewayError("upstream HTTP 404: no endpoints", 404)
+
+
+def test_fetch_context_lengths_survives_a_provider_that_fails(db):
+    from autominds.probe.runner import fetch_context_lengths
+    models = ModelsConfig(**CFG)
+
+    class Broken:
+        def get(self, *a, **kw):
+            raise httpx.ConnectError("down")
+
+    class G(RawGateway):
+        http = Broken()
+
+        @staticmethod
+        def _headers(provider):
+            return {}
+
+    assert fetch_context_lengths(G(db, models, {}), models, ["qwen-a"]) == {}

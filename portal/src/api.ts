@@ -1,6 +1,6 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
-  LlmCallSummary, ReviewThread, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
+  LlmCallSummary, ReviewThread, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail, Delivery, Environment, GitStatus,
   AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
   GithubStatus, DeviceStart, DevicePoll, GithubRepo, ForkResult,
 } from "./types";
@@ -119,6 +119,18 @@ export const postChangeRequest = (id: string, text: string) =>
   http<ChangeRequestCreated>(`/api/runs/${enc(id)}/change-requests`, json("POST", { text }));
 export const control = (id: string, action: ControlAction) =>
   http<void>(`/api/runs/${enc(id)}/${action}`, { method: "POST" });
+export const getEnvironments = () => http<Environment[]>("/api/environments");
+export const getGitStatus = (id: string) => http<GitStatus>(`/api/runs/${enc(id)}/git`);
+export const getDeliveries = (id: string) => http<Delivery[]>(`/api/runs/${enc(id)}/deliveries`);
+export const requestDelivery = (id: string, kind: "push" | "deploy", environment?: string) =>
+  http<Delivery>(`/api/runs/${enc(id)}/deliveries`, json("POST", { kind, environment: environment ?? null }));
+/** The explicit approval: only ever called from a confirm dialog's button. */
+export const approveDelivery = (id: string, did: number) =>
+  http<Delivery>(`/api/runs/${enc(id)}/deliveries/${did}/approve`, json("POST", { confirm: true }));
+export const rejectDelivery = (id: string, did: number) =>
+  http<Delivery>(`/api/runs/${enc(id)}/deliveries/${did}/reject`, { method: "POST" });
+export const stopDelivery = (id: string, did: number) =>
+  http<Delivery>(`/api/runs/${enc(id)}/deliveries/${did}/stop`, { method: "POST" });
 export const getModels = () => http<ModelsResponse>("/api/models");
 export const testModel = (key: string) =>
   http<ModelTestResult>(`/api/models/${enc(key)}/test`, { method: "POST" });

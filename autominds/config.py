@@ -54,12 +54,17 @@ class ModelsConfig(BaseModel):
     providers: dict[str, ProviderCfg]
     models: dict[str, ModelCfg]
     roles: dict[str, list[str]] = Field(default_factory=dict)
+    # "auto": the role ladders are rebuilt from the latest probe results at startup, after each
+    # probe and at the start of each run (`roles: auto` in YAML means the same, with no ladders)
+    selection: Literal["manual", "auto"] = "manual"
 
     @model_validator(mode="before")
     @classmethod
     def _fill_keys(cls, data):
         if isinstance(data, dict):
             data = dict(data)
+            if data.get("roles") == "auto":
+                data["roles"], data["selection"] = {}, "auto"
             for section, field in (("providers", "name"), ("models", "key")):
                 items = data.get(section)
                 if isinstance(items, dict):
@@ -116,6 +121,7 @@ class ModelsConfig(BaseModel):
             self.providers = other.providers
             self.models = other.models
             self.roles = other.roles
+            self.selection = other.selection
 
 
 class Limits(BaseModel):
@@ -158,12 +164,41 @@ class ClockCfg(BaseModel):
         return v
 
 
+class EnvironmentCfg(BaseModel):
+    """A deployment target for an approved `deploy` delivery. `local` starts the app on this
+    machine the way the smoke run does (compose, Dockerfile, run command, or a command-line
+    entry point checked with --help) and keeps a server running; `command` runs the user's
+    `deploy_cmd` (bash, in a snapshot of the target branch, with AUTOMINDS_* variables set) and
+    then polls `health_url` when one is given."""
+    kind: Literal["local", "command"] = "local"
+    description: str = ""
+    deploy_cmd: str | None = None
+    stop_cmd: str | None = None  # optional: offered as Stop for a `command` environment
+    health_url: str | None = None
+    url: str | None = None  # where the deployed app is reachable, shown in the portal
+    timeout_s: int = 900
+
+    @model_validator(mode="after")
+    def _command_has_cmd(self):
+        if self.kind == "command" and not (self.deploy_cmd or "").strip():
+            raise ValueError("a `command` environment needs a deploy_cmd")
+        return self
+
+
+def _default_environments() -> dict[str, EnvironmentCfg]:
+    return {"local": EnvironmentCfg(description="start the app on this machine")}
+
+
 class FactoryConfig(BaseModel):
     data_dir: Path = Path("data")
     runs_dir: Path = Path("runs")
     port: int = 8100
     hands: Literal["opencode", "miniswe"] = "opencode"
-    push: bool = True
+    # the default of a run's `push` option: may it push task branches for pull requests (review
+    # on GitHub)? The target branch is pushed only after a human approves a push in the portal.
+    push: bool = False
+    # deployment environments for an approved `deploy` delivery
+    environments: dict[str, EnvironmentCfg] = Field(default_factory=_default_environments)
     # after the report, keep a run with an active freeze clock waiting for late change requests
     # until the wind-down; runs without an active clock finish at once
     await_change_requests: bool = True

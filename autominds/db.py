@@ -85,6 +85,11 @@ CREATE TABLE IF NOT EXISTS review_replies(
     id INTEGER PRIMARY KEY, thread_id INT, author TEXT, round INT, text TEXT, status TEXT,
     gh_comment_id INT, gh_url TEXT, ts TEXT
 );
+CREATE TABLE IF NOT EXISTS deliveries(
+    id INTEGER PRIMARY KEY, run_id TEXT, kind TEXT, environment TEXT, status TEXT,
+    requested_at TEXT, requested_by TEXT, decided_at TEXT, decided_by TEXT, detail_json TEXT,
+    result_json TEXT
+);
 CREATE TABLE IF NOT EXISTS auth_sessions(
     id TEXT PRIMARY KEY, sub TEXT, email TEXT, name TEXT, picture TEXT, access_token TEXT,
     refresh_token TEXT, expires_at TEXT, checked_at TEXT, created_at TEXT, last_seen TEXT
@@ -99,7 +104,8 @@ ADDED_COLUMNS = [("change_requests", "spec_version", "INT"), ("probe_results", "
                  ("tasks", "pr_number", "INT"), ("tasks", "pr_url", "TEXT"),
                  ("tasks", "remote_branch", "TEXT"),
                  # 'abort' or 'pause' asked for a running run; kept across a restart
-                 ("runs", "stop_requested", "TEXT")]
+                 ("runs", "stop_requested", "TEXT"),
+                 ("probe_results", "error", "TEXT"), ("probe_results", "context", "INT")]
 
 
 class DB:

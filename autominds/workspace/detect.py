@@ -7,10 +7,26 @@ import json
 import re
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from autominds.workspace.repomap import SKIP_DIRS, go_cli_facts
 
 JUNIT = ".autominds/junit.xml"
 VENV_PIP = ".venv/bin/pip install -q"
+
+
+class Component(BaseModel):
+    """Another stack of the same repo (a frontend next to a Go backend, a service of a
+    monorepo). Its commands already `cd` into `dir` and run from the repo root."""
+    stack: str
+    dir: str = "."
+    install: str | None = None
+    test: str | None = None
+    lint: str | None = None
+    build: str | None = None
+    run: str | None = None
+    port: int | None = None
+    test_report: str | None = None
 
 
 class Commands(BaseModel):
@@ -22,6 +38,8 @@ class Commands(BaseModel):
     run: str | None = None
     port: int | None = None
     test_report: str | None = None
+    # optional: the repo's other stacks; old commands.json files load without it
+    components: list[Component] = Field(default_factory=list)
 
 
 def _read(p: Path) -> str:
@@ -149,24 +167,97 @@ def _maven(repo: Path) -> Commands:
     )
 
 
+def _gradle(repo: Path) -> Commands:
+    return Commands(
+        stack="java-gradle", test="./gradlew test", build="./gradlew build -x test",
+        port=_detect_port(repo, 8080), test_report="**/build/test-results/test/*.xml",
+    )
+
+
+SERVE_WORDS = ("serve", "server", "web", "http", "start", "run", "dashboard", "ui")
+
+
+def _go(repo: Path) -> Commands:
+    """A main package under cmd/ (or the root) that serves: `go run <pkg> <serve-subcommand>`;
+    a main package that starts a server itself: `go run <pkg>`; otherwise no run command."""
+    subcommands, mains, serving_mains, port = go_cli_facts(repo)
+    pkg = next((m for m in mains if m.startswith("./cmd/")), mains[0] if mains else None)
+    run = None
+    if pkg:
+        sub = next((w for w in SERVE_WORDS if w in subcommands), None)
+        if sub:
+            run = f"go run {pkg} {sub}"
+        elif pkg in serving_mains:
+            run = f"go run {pkg}"
+    return Commands(
+        stack="go", install="go mod download", test="go test ./... -json",
+        lint="go vet ./...", build="go build ./...", run=run,
+        port=_detect_port(repo, port or 8080),
+    )
+
+
+# a stack, by its marker file(s), in priority order: the first one found at the root is primary
+_STACKS = (
+    ("python", lambda d: any((d / f).exists() for f in ("pyproject.toml", "setup.py"))
+     or bool(list(d.glob("requirements*.txt"))), _python),
+    ("node", lambda d: (d / "package.json").exists(), _node),
+    ("java-maven", lambda d: (d / "pom.xml").exists(), _maven),
+    ("java-gradle", lambda d: bool(list(d.glob("build.gradle*"))), _gradle),
+    ("go", lambda d: (d / "go.mod").exists(), _go),
+)
+COMPONENT_DIRS = 2  # how deep below the root other stacks are looked for (web/, apps/web/)
+
+
+def _found(d: Path) -> list[Commands]:
+    return [detect(d) for _, marker, detect in _STACKS if marker(d)]
+
+
+def _in_dir(c: Commands, rel: str) -> Component:
+    def cd(cmd: str | None) -> str | None:
+        return f"cd {rel} && {cmd}" if cmd and rel != "." else cmd
+
+    report = c.test_report
+    if report and rel != "." and not report.startswith("**/"):
+        report = f"{rel}/{report}"
+    return Component(stack=c.stack, dir=rel, install=cd(c.install), test=cd(c.test),
+                     lint=cd(c.lint), build=cd(c.build), run=cd(c.run), port=c.port,
+                     test_report=report)
+
+
+def _sub_dirs(repo: Path) -> list[Path]:
+    out: list[Path] = []
+    level = [repo]
+    for _ in range(COMPONENT_DIRS):
+        level = [d for p in level for d in sorted(p.iterdir())
+                 if d.is_dir() and d.name not in SKIP_DIRS and not d.name.startswith(".")
+                 and d.name not in {"test", "tests", "testdata", "fixtures", "examples", "docs"}]
+        out += level
+    return out
+
+
 def detect_commands(repo: Path) -> Commands:
-    if any((repo / f).exists() for f in ("pyproject.toml", "setup.py")) or list(repo.glob("requirements*.txt")):
-        return _python(repo)
-    if (repo / "package.json").exists():
-        return _node(repo)
-    if (repo / "pom.xml").exists():
-        return _maven(repo)
-    if list(repo.glob("build.gradle*")):
-        return Commands(
-            stack="java-gradle", test="./gradlew test", build="./gradlew build -x test",
-            port=_detect_port(repo, 8080), test_report="**/build/test-results/test/*.xml",
-        )
-    if (repo / "go.mod").exists():
-        return Commands(
-            stack="go", test="go test ./... -json", build="go build ./...",
-            port=_detect_port(repo, 8080),
-        )
-    return Commands(stack="unknown")
+    """The root's stack is primary (python, node, maven, gradle, go in that order); every other
+    stack, at the root or in a folder up to COMPONENT_DIRS deep, is a component. A repo with no
+    stack at its root takes its first component as primary."""
+    repo = Path(repo)
+    root = _found(repo)
+    components = [_in_dir(c, ".") for c in root[1:]]
+    for d in _sub_dirs(repo):
+        rel = d.relative_to(repo).as_posix()
+        if any(rel.startswith(f"{c.dir}/") for c in components if c.dir != "."):
+            continue  # a stack inside another component belongs to it
+        components += [_in_dir(c, rel) for c in _found(d)]
+    if root:
+        primary = root[0]
+    elif components:
+        first = components.pop(0)
+        primary = Commands(**first.model_dump(exclude={"dir"}))
+        if first.dir != ".":
+            primary.stack = f"{first.stack} ({first.dir})"
+    else:
+        return Commands(stack="unknown")
+    primary.components = components
+    return primary
 
 
 _IGNORED_PREFIXES = (".git", "readme", "license")

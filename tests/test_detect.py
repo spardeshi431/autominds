@@ -197,3 +197,54 @@ def test_jvm_reports_found_in_every_module(tmp_path):
     (tmp_path / "pom.xml").unlink()
     (tmp_path / "build.gradle").write_text("")
     assert detect_commands(tmp_path).test_report == "**/build/test-results/test/*.xml"
+
+
+def test_go_install_lint_and_serve_subcommand_run(tmp_path):
+    (tmp_path / "go.mod").write_text("module x")
+    (tmp_path / "cmd" / "tool").mkdir(parents=True)
+    (tmp_path / "cmd" / "tool" / "main.go").write_text("package main\n\nfunc main() {}\n")
+    c = detect_commands(tmp_path)
+    assert c.install == "go mod download" and c.lint == "go vet ./..." and c.run is None
+    (tmp_path / "internal").mkdir()
+    (tmp_path / "internal" / "serve.go").write_text(
+        'package serve\nconst DefaultAddr = ":9091"\nfunc Command() *cli.Command {\n'
+        '\treturn &cli.Command{Name: "serve"}\n}\nfunc run() { http.ListenAndServe(DefaultAddr, nil) }\n')
+    c = detect_commands(tmp_path)
+    assert c.run == "go run ./cmd/tool serve" and c.port == 9091
+
+
+def test_go_main_that_serves_itself(tmp_path):
+    (tmp_path / "go.mod").write_text("module x")
+    (tmp_path / "main.go").write_text(
+        'package main\nfunc main() { http.ListenAndServe(":8081", nil) }\n')
+    c = detect_commands(tmp_path)
+    assert c.run == "go run ." and c.port == 8081
+
+
+def test_multiple_stacks_become_components(tmp_path):
+    (tmp_path / "go.mod").write_text("module x")
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text(
+        '{"devDependencies": {"vitest": "1"}, "scripts": {"lint": "eslint ."}}')
+    (tmp_path / "web" / "src").mkdir()
+    (tmp_path / "web" / "src" / "package.json").write_text("{}")  # inside the component
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "package.json").write_text("{}")  # fixtures are not stacks
+    c = detect_commands(tmp_path)
+    assert c.stack == "go" and c.test == "go test ./... -json"
+    assert [(x.stack, x.dir) for x in c.components] == [("node", "web")]
+    web = c.components[0]
+    assert web.install == "cd web && npm install" and web.lint == "cd web && npm run lint"
+    assert web.test.startswith("cd web && CI=1 npx vitest run")
+    assert web.test_report == "web/.autominds/junit.xml"
+    from autominds.workspace.detect import Commands
+    assert Commands.model_validate_json('{"stack": "go"}').components == []  # old files load
+
+
+def test_monorepo_without_a_root_stack_takes_its_first_component(tmp_path):
+    for d, f in (("backend", "pyproject.toml"), ("frontend", "package.json")):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / f).write_text("{}" if f.endswith("json") else "[project]\n")
+    c = detect_commands(tmp_path)
+    assert c.stack == "python (backend)" and c.test.startswith("cd backend && ")
+    assert [(x.stack, x.dir) for x in c.components] == [("node", "frontend")]

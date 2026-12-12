@@ -98,11 +98,15 @@ def test_probe_rows_take_precedence():
     assert all(r in a.reasons for r in ROLES)
 
 
-def test_partial_probe_rows_fall_back_to_heuristics():
+def test_partial_probe_rows_are_used_and_unprobed_models_get_a_guess():
     m = mk(["qwen3-coder-480b", "llama-3.3-70b"])
-    rows = [dict(model_key=keys(m, "llama-3.3-70b")[0], check_name="bugfix", score=1.0,
-                 latency_ms=1, run_id="r")]
-    assert auto_ladders(m, rows).roles["developer"][0] == keys(m, "qwen3-coder-480b")[0]
+    rows = [dict(model_key=keys(m, "llama-3.3-70b")[0], check_name=c, score=1.0,
+                 latency_ms=1, run_id="r") for c in ("bugfix", "tool_call")]
+    a = auto_ladders(m, rows)
+    assert a.source == "probe"
+    # a passed bug fix and tool call beat a guess from the name
+    assert a.roles["developer"][0] == keys(m, "llama-3.3-70b")[0]
+    assert any("Not probed yet" in w and keys(m, "qwen3-coder-480b")[0] in w for w in a.warnings)
 
 
 def test_reasons_cover_every_role():
@@ -211,10 +215,130 @@ def test_all_zero_probe_rows_do_not_override_the_heuristics():
     assert auto_ladders(m, rows).roles == auto_ladders(m).roles
 
 
-def test_a_model_with_no_positive_score_means_heuristics():
+def test_a_model_that_failed_every_check_ranks_last_but_stays_a_fallback():
     m = mk(["qwen3-coder-480b", "llama-3.3-70b"])
     a_key, b_key = keys(m, "qwen3-coder-480b")[0], keys(m, "llama-3.3-70b")[0]
     rows = [dict(model_key=k, check_name=chk, score=s, latency_ms=10, run_id="r")
             for k, s in ((a_key, 0.0), (b_key, 0.9))
             for chk in ("bugfix", "json_plan", "review_catch", "summarize")]
-    assert auto_ladders(m, rows).roles == auto_ladders(m).roles
+    a = auto_ladders(m, rows).roles
+    for r in ("developer", "planner", "analyst", "scout"):
+        assert a[r] == [b_key, a_key], r
+    # the other family failed the review check: a weak reviewer is no second opinion
+    assert a["reviewer"] == [b_key, a_key]
+
+
+# ---- per-role scoring from probe results -----------------------------------------------------
+
+FREE5 = ["nvidia/nemotron-3-ultra-550b-a55b:free", "recursive/flint-v1.1:free",
+         "meta/muse-ember-1.1:free", "google/gemma-4-31b-it:free",
+         "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"]
+
+
+def _probe(m, table, ts=None):
+    """table: model id -> {check: (score, latency_ms)}"""
+    from datetime import UTC, datetime
+    ts = ts or datetime.now(UTC).isoformat()
+    out = []
+    for mid, checks in table.items():
+        k = keys(m, mid)[0]
+        for chk, (score, lat) in checks.items():
+            out.append(dict(model_key=k, check_name=chk, score=score, latency_ms=lat,
+                            run_id="probe-1", ts=ts, error=None if score else "failed"))
+    return out
+
+
+def _five():
+    m = mk(FREE5)
+    full = {"availability": (1, 300), "json_plan": (1, 6000), "bugfix": (1, 2000),
+            "review_catch": (1, 2500), "summarize": (1, 5000), "long_json": (1, 9000)}
+    table = {
+        FREE5[0]: {**full, "tool_call": (1, 3000)},  # all-rounder that calls tools
+        FREE5[1]: {**full, "json_plan": (0, 75000), "tool_call": (0.5, 9000)},
+        FREE5[2]: {**full, "tool_call": (0, 2000)},  # fast, but no tool calling
+        FREE5[3]: {"availability": (0, 200)},  # daily quota spent
+        FREE5[4]: {**full, "tool_call": (1, 1500), "review_catch": (1, 900)},
+    }
+    rows = _probe(m, table)
+    for r in rows:
+        if r["model_key"] == keys(m, FREE5[3])[0]:
+            r["error"] = "unavailable: daily request quota spent (HTTP 429)"
+    return m, rows
+
+
+def test_five_free_models_each_role_gets_a_fitting_model_with_reasons():
+    m, rows = _five()
+    a = auto_ladders(m, rows)
+    assert a.source == "probe"
+    fam = {k: v.family for k, v in m.models.items()}
+    dev, rev = a.roles["developer"], a.roles["reviewer"]
+    # the developer needs tool calls: the model without them is not first
+    assert m.models[dev[0]].model_id in (FREE5[0], FREE5[4])
+    assert fam[rev[0]] != fam[dev[0]] and rev[0] != dev[0]
+    gemma = keys(m, FREE5[3])[0]
+    assert gemma in a.unavailable and "quota" in a.unavailable[gemma]
+    for r in ROLES:
+        assert 2 <= len(a.roles[r]) <= 3, r
+        assert gemma not in a.roles[r], r  # enough available models: the dead one is left out
+        assert a.reasons[r].startswith(a.roles[r][0]) and "fallback:" in a.reasons[r]
+    assert "different family" in a.reasons["reviewer"]
+    assert any("Unavailable" in w for w in a.warnings)
+    assert a.scores["developer"][dev[0]] >= max(a.scores["developer"].values())
+
+
+def test_a_stale_unavailable_probe_is_not_believed():
+    m, rows = _five()
+    gemma = keys(m, FREE5[3])[0]
+    for r in rows:
+        if r["model_key"] == gemma:
+            r["ts"] = "2026-01-01T00:00:00+00:00"
+    assert gemma not in auto_ladders(m, rows).unavailable
+
+
+def test_unavailable_from_the_gateway_ranks_a_model_last():
+    m, rows = _five()
+    best = auto_ladders(m, rows).roles["developer"][0]
+    a = auto_ladders(m, rows, unavailable={best: "request quota spent until 23:00 UTC"})
+    assert best not in a.roles["developer"]
+    assert a.unavailable[best].startswith("request quota spent")
+
+
+def test_real_context_from_probe_rows_and_bench_results_count_for_the_developer():
+    m = mk(["a-70b", "b-70b"])
+    rows = [dict(model_key=k, check_name=c, score=1.0, latency_ms=100, run_id="p", ts=None,
+                 context=ctx) for k, ctx in (("a-70b", 8192), ("b-70b", 131072))
+            for c in ("bugfix", "tool_call", "json_plan")]
+    assert auto_ladders(m, rows).roles["developer"][0] == "b-70b"  # 128k beats 8k
+    flipped = auto_ladders(m, rows, bench={"a-70b": 1.0, "b-70b": 0.0})
+    assert flipped.roles["developer"][0] == "a-70b"
+
+
+def test_apply_auto_selection_from_the_db_per_model_latest_batch(db, bus):
+    from autominds.ladders import apply_auto_selection, latest_probe_rows
+    m = mk(["qwen3-coder-480b", "llama-3.3-70b"])
+    q, l = keys(m, "qwen3-coder-480b")[0], keys(m, "llama-3.3-70b")[0]
+    for run, k, score in (("p1", q, 1.0), ("p1", l, 0.0), ("p2", l, 0.0), ("p3", q, 0.0)):
+        for c in ("bugfix", "tool_call", "review_catch", "json_plan", "summarize"):
+            db.insert("probe_results", run_id=run, model_key=k, check_name=c, score=score,
+                      latency_ms=5, ts="t", context=65536)
+    rows = latest_probe_rows(db)
+    assert {(r["model_key"], r["run_id"]) for r in rows} == {(q, "p3"), (l, "p2")}
+    m.roles = {"developer": [q], "custom": [q]}
+    auto = apply_auto_selection(m, db, bus=bus, run_id="r1")
+    assert m.roles["developer"] == auto.roles["developer"] and m.roles["custom"] == [q]
+    assert m.models[q].context == 65536
+    ev = db.one("SELECT summary FROM events WHERE run_id='r1' AND type='decision'")
+    assert ev["summary"].startswith("role ladders chosen automatically")
+
+
+def test_roles_auto_in_config_turns_on_selection_and_the_gateway_builds_ladders(db, bus):
+    from autominds.gateway.core import Gateway
+    m = ModelsConfig(providers={"p": dict(base_url="http://x")}, roles="auto", models={
+        k: dict(provider="p", model_id=k, open_weight=True, family=guess_family(k))
+        for k in ("qwen3-coder-480b", "llama-3.3-70b")})
+    assert m.selection == "auto" and m.roles == {}
+    gw = Gateway(m, db, bus)
+    assert m.ladder("developer") and m.ladder("reviewer")
+    assert gw.refresh_auto_ladders("r9") is not None
+    m.selection = "manual"
+    assert gw.refresh_auto_ladders("r9") is None

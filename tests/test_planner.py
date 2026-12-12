@@ -320,3 +320,136 @@ def test_planner_prompts_ask_for_vertical_single_owner_tasks(name, kw):
     from autominds.prompts import render
     text = render(name, **kw)
     assert "vertical slice" in text and "exactly one task" in text
+
+
+# ---------------------------------------------------------------- requirements and surfaces
+
+def _spec_with(surface, text="the feature"):
+    return Spec.model_validate(dict(
+        summary="s", acceptance=[dict(id="AC-1", text="a"), dict(id="AC-2", text="b")],
+        contract=[dict(id="C-1", kind="symbol", value="calc.ops.add", ac=["AC-1"])],
+        requirements=[dict(id="R-1", text=text, ac=["AC-1", "AC-2"], surface=surface)]))
+
+
+def _repo(tmp_path):
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc/ops.py").write_text("x")
+    return tmp_path
+
+
+@pytest.mark.parametrize("surface, ok_files, bad_files", [
+    ("http_api", ["calc/ops.py"], ["docs/api.md"]),  # a backend feature
+    ("ui", ["web/index.html", "web/app.css"], ["calc/ops.py"]),  # a UI feature
+    ("cli", ["calc/ops.py"], ["README.md"]),  # a CLI feature
+    ("library", ["calc/ops.py"], ["tests/test_ops.py"]),  # a bugfix in library code
+    ("infra", ["Dockerfile"], ["calc/ops.py"]),
+    ("docs", ["docs/guide.md"], ["calc/ops.py"]),
+    ("data", ["migrations/001_init.sql"], ["README.md"]),
+])
+def test_requirement_tasks_must_touch_its_surface(surface, ok_files, bad_files, tmp_path):
+    spec = _spec_with(surface)
+    repo = _repo(tmp_path)
+    good = plan_of(task(1, acceptance=["AC-1"], contract_items=["C-1"], files=["calc/ops.py"]),
+                   task(2, acceptance=["AC-2"], files=[], new_files=ok_files))
+    assert validate_plan(good, spec, repo, Limits(), False) == []
+    bad = plan_of(task(1, acceptance=["AC-1"], contract_items=["C-1"], files=[],
+                       new_files=bad_files),
+                  task(2, acceptance=["AC-2"], files=[], new_files=bad_files))
+    errors = validate_plan(bad, spec, repo, Limits(), False)
+    assert any(f"on the {surface} surface" in e and "R-1" in e for e in errors), errors
+
+
+def test_unknown_or_other_surface_is_not_checked(tmp_path):
+    repo = _repo(tmp_path)
+    for surface in ("other", "ml_model"):
+        plan = plan_of(task(1, acceptance=["AC-1", "AC-2"], contract_items=["C-1"],
+                            files=[], new_files=["anything.bin"]))
+        assert validate_plan(plan, _spec_with(surface), repo, Limits(), False) == []
+
+
+def test_ui_surface_uses_the_repo_maps_asset_and_embed_folders(tmp_path):
+    from autominds.workspace.repomap import RepoMap
+    spec = _spec_with("ui")
+    plan = plan_of(task(1, acceptance=["AC-1", "AC-2"], contract_items=["C-1"], files=[],
+                        new_files=["internal/dash/files/main.js"]))
+    repo = _repo(tmp_path)
+    assert validate_plan(plan.model_copy(deep=True), spec, repo, Limits(), False)
+    rm = RepoMap(files=[], embeds=["internal/dash: files/*"])
+    assert validate_plan(plan, spec, repo, Limits(), False, repo_map=rm) == []
+
+
+def test_requirement_without_a_task_is_named(tmp_path):
+    plan = plan_of(task(1, acceptance=["AC-1"], contract_items=["C-1"]))
+    errors = validate_plan(plan, _spec_with("other", "export to CSV"), _repo(tmp_path),
+                           Limits(), False)
+    assert any("requirement R-1 ('export to CSV') is not delivered: AC-2 has no task" in e
+               for e in errors), errors
+
+
+def test_planner_reasks_with_the_surface_error(ctx_factory):
+    spec = _spec_with("ui", "a dashboard page")
+    api_only = plan_of(task(1, acceptance=["AC-1"], contract_items=["C-1"]),
+                       task(2, acceptance=["AC-2"], depends_on=[1]))
+    with_page = plan_of(task(1, acceptance=["AC-1"], contract_items=["C-1"]),
+                        task(2, acceptance=["AC-2"], depends_on=[1],
+                             new_files=["templates/dashboard.html"]))
+    ctx, rmap = _planner_ctx(ctx_factory, [api_only, with_page])
+    plan = run_planner(ctx, spec, "ctx", rmap, False)
+    assert plan.tasks[1].new_files == ["templates/dashboard.html"]
+    assert "on the ui surface" in ctx.llm.calls[1]["messages"][-1]["content"]
+
+
+# ---------------------------------------------------------------- change requests
+
+def test_changed_items_and_diff_include_detail_and_removed_acs():
+    from autominds.stations.planner import _spec_diff, changed_items, removed_acs
+    new = SPEC.model_copy(deep=True)
+    new.contract[0] = new.contract[0].model_copy(update={"detail": "add(a, b) -> int"})
+    new.acceptance[1] = new.acceptance[1].model_copy(update={"status": "removed"})
+    assert changed_items(SPEC, new) == ([], ["C-1"])
+    assert removed_acs(SPEC, new) == ["AC-2"]
+    diff = _spec_diff(SPEC, new)
+    assert "~ C-1 [symbol]: calc.ops.add - add(a, b) -> int" in diff
+    assert "~ AC-2 [removed]: b" in diff
+    gone = SPEC.model_copy(deep=True)
+    gone.acceptance = gone.acceptance[:1]
+    assert removed_acs(SPEC, gone) == ["AC-2"] and "- AC-2 [deleted]: b" in _spec_diff(SPEC, gone)
+    with_req = _spec_with("ui", "a page")
+    assert "+ R-1 [ui] (AC-1, AC-2): a page" in _spec_diff(SPEC, with_req)
+
+
+def test_replan_reopens_a_blocked_task_the_change_request_touches(ctx_factory):
+    ctx, rmap, old = _seed(ctx_factory, [], ids=(1, 2, 3, 4))
+    ctx.db.execute("UPDATE tasks SET status='merged' WHERE id=1")
+    ctx.db.execute("UPDATE tasks SET status='blocked', blocked_reason='tests fail' WHERE id=2")
+    ctx.db.execute("UPDATE tasks SET status='blocked', blocked_reason='tests fail' WHERE id=4")
+    new = SPEC.model_copy(deep=True)
+    new.acceptance[1] = new.acceptance[1].model_copy(update={"text": "b, now with paging",
+                                                             "status": "changed"})
+    kept = plan_of(*_base(), task(3, title="pending3", depends_on=[2]),
+                   task(4, title="pending4", depends_on=[2]))
+    ctx.llm.script["planner"] = [kept]
+    replan(ctx, SPEC, new, old, {1}, repo_map=rmap)
+    status = {r["id"]: (r["status"], r["blocked_reason"]) for r in
+              ctx.db.query("SELECT id, status, blocked_reason FROM tasks WHERE run_id='run-test'")}
+    assert status[2] == ("pending", None)  # covers the changed AC-2: runs again
+    assert status[4] == ("blocked", "tests fail")  # untouched and unchanged: stays blocked
+
+
+def test_cr_record_lists_the_acs_a_change_request_added(ctx_factory):
+    from autominds.stations.planner import cr_record
+    ctx = ctx_factory()
+    v2 = SPEC.model_copy(deep=True)
+    v2.version = 2
+    v2.acceptance.append(SPEC.acceptance[0].model_copy(update={"id": "AC-3", "text": "c",
+                                                               "status": "added"}))
+    v2.acceptance[1] = v2.acceptance[1].model_copy(update={"status": "removed"})
+    ctx.write_artifact("spec_v1.json", SPEC)
+    ctx.write_artifact("spec_v2.json", v2)
+    first = cr_record(ctx, 1, 1, 1)
+    assert first["acs"] == ["AC-1", "AC-2"] and first["initial_spec"] is True
+    rec = cr_record(ctx, 2, 2, 3)
+    assert (rec["acs"], rec["removed_acs"], rec["plan_version"]) == (["AC-3"], ["AC-2"], 3)
+    import json
+    saved = json.loads(ctx.read_artifact("change_requests.json"))
+    assert [r["cr_id"] for r in saved] == [1, 2] and saved[1]["acs"] == ["AC-3"]

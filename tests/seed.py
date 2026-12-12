@@ -70,6 +70,10 @@ def seed(db: DB, runs_dir: Path) -> str:
     ev(minute + 0.5, "human.question", "analyst", "question: Use UTC for due dates?", question_id=1)
     ev(minute + 0.6, "status.post", "reporter", "status posted", http_status=200)
     ev(minute + 1.5, "status.post", "reporter", "status posted", http_status=200)
+    # the final QA summary metrics read: every AC verified by a passing test (a complete run)
+    ev(minute + 1.5, "qa.result", "qa", "final QA: 1 of 1 ACs covered",
+       rows=[{"ac": "AC-1", "status": "covered"}], mapped=True,
+       suite={"passed": 1, "failed": 0, "errors": 0, "exit_code": 0}, gaps=[])
     ev(minute + 2, "run.finished", "system", "run finished", status="done")
     for m, typ, actor, tid, summary, payload in events:
         db.insert("events", run_id=run_id, ts=_ts(m), actor=actor, type=typ, task_id=tid,

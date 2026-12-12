@@ -148,3 +148,19 @@ def test_unittest_no_tests_ran_with_failing_exit_falls_back():
     out = "\n" + "-" * 70 + "\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n"
     r = parse_test_output(out, 5)
     assert (r.parsed_from, r.failed) == ("exit_code", 1)
+
+
+def test_go_package_failure_without_a_failing_test_is_an_error():
+    out = "\n".join([
+        '{"Action":"pass","Package":"m/a","Test":"TestOk"}',
+        '{"Action":"fail","Package":"m/a","Test":"TestBad"}',
+        '{"Action":"fail","Package":"m/a"}',  # follows its failing test: not a package error
+        '{"Action":"fail","Package":"m/b"}'])  # build failed: no test of its own ran
+    r = parse_test_output(out, 1)
+    assert (r.passed, r.failed, r.errors, r.parsed_from) == (1, 1, 1, "go")
+    assert r.failing == ["TestBad", "m/b [package failed]"]
+
+
+def test_go_only_build_failures_still_parse_as_go():
+    r = parse_test_output('{"Action":"fail","Package":"m/b"}\n', 2)
+    assert (r.errors, r.failing, r.parsed_from) == (1, ["m/b [package failed]"], "go")

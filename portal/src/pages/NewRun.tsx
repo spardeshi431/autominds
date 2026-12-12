@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createRun, getGithubStatus, githubDisconnect } from "../api";
-import type { GithubRepo, StopAfter } from "../types";
+import { createRun, getEnvironments, getGithubStatus, githubDisconnect } from "../api";
+import type { DeliveryKind, GithubRepo, StopAfter } from "../types";
 import GitHubConnect from "../components/GitHubConnect";
 import RepoPicker from "../components/RepoPicker";
 import { STOP_AFTER_LABEL, STOP_ORDER, excludedByStop } from "../runOptions";
@@ -12,6 +12,12 @@ const SOURCES: [Source, string][] = [["github", "GitHub"], ["url", "Paste URL"],
 const REVIEW_MODE_HINT = "pushes each task's branch and opens stacked PRs; the target branch is never touched";
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const DELIVERIES: [DeliveryKind, string, string][] = [
+  ["local", "Keep changes local", "Merged work stays on the target branch on this machine. Nothing is pushed or deployed."],
+  ["push", "Commit and push to the Git remote", "When the run finishes, a push request waits for your approval on the run page."],
+  ["deploy", "Deploy to an environment", "When the run finishes, a deploy request waits for your approval. Deploying never pushes."],
+];
 
 export default function NewRun() {
   const navigate = useNavigate();
@@ -36,6 +42,9 @@ export default function NewRun() {
   const [push, setPush] = useState(true);
   const [finalQa, setFinalQa] = useState(true);
   const [deploy, setDeploy] = useState(true);
+  const [delivery, setDelivery] = useState<DeliveryKind>("local");
+  const [deployEnv, setDeployEnv] = useState("local");
+  const envs = useQuery({ queryKey: ["environments"], queryFn: getEnvironments, retry: false });
   const [errors, setErrors] = useState<string[]>([]);
 
   const start = useMutation({
@@ -54,7 +63,7 @@ export default function NewRun() {
 
   const reviewReason =
     source !== "github" || !ghRepo ? "Pick a repository from GitHub to review on pull requests"
-    : !push && !excludedByStop(stopAfter, "push") ? "Turn on Push to remote to review on GitHub"
+    : !push && !excludedByStop(stopAfter, "push") ? "Turn on Push task branches to review on GitHub"
     : stopAfter === "spec" || stopAfter === "plan" ? "Not available when the run stops before development"
     : "";
   const reviewEnabled = !reviewReason;
@@ -89,6 +98,10 @@ export default function NewRun() {
     if (!push && !excludedByStop(stopAfter, "push")) form.set("push", "false");
     if (!finalQa && !excludedByStop(stopAfter, "final_qa")) form.set("final_qa", "false");
     if (!deploy && !excludedByStop(stopAfter, "deploy")) form.set("deploy", "false");
+    if (stopAfter === "full" || stopAfter === "merge") {
+      form.set("delivery", delivery);
+      if (delivery === "deploy") form.set("deploy_env", deployEnv);
+    }
     for (const f of standards) form.append("standards", f);
     start.mutate(form);
   }
@@ -185,9 +198,9 @@ export default function NewRun() {
           </select>
         </label>
         {([
-          ["Push to remote", "push", push, setPush],
+          ["Push task branches (for GitHub review)", "push", push, setPush],
           ["Final QA", "final_qa", finalQa, setFinalQa],
-          ["Deploy", "deploy", deploy, setDeploy],
+          ["Smoke run (start the app, check it, stop it)", "deploy", deploy, setDeploy],
         ] as const).map(([label, key, value, set]) => {
           const off = excludedByStop(stopAfter, key);
           return (
@@ -209,6 +222,29 @@ export default function NewRun() {
             {stopAfter === "merge" ? "This run stops before final QA and deploy." : "This run stops before merging."}
           </p>
         ) : null}
+      </fieldset>
+
+      <fieldset className="field">
+        <legend>Delivery</legend>
+        {DELIVERIES.map(([key, label, hint]) => (
+          <label key={key} className="check">
+            <input type="radio" name="delivery" value={key} checked={delivery === key}
+              disabled={stopAfter !== "full" && stopAfter !== "merge" && key !== "local"}
+              onChange={() => setDelivery(key)} />
+            <span>{label}<br /><span className="muted">{hint}</span></span>
+          </label>
+        ))}
+        {delivery === "deploy" ? (
+          <label className="field">
+            <span>Environment</span>
+            <select className="input" value={deployEnv} onChange={(e) => setDeployEnv(e.target.value)}>
+              {(envs.data ?? [{ name: "local", description: "" }]).map((e) => (
+                <option key={e.name} value={e.name}>{e.name}{e.description ? ` · ${e.description}` : ""}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {stopAfter !== "full" && stopAfter !== "merge" ? <p className="muted">This run does not merge, so it keeps everything local.</p> : null}
       </fieldset>
 
       {errors.length ? <ul role="alert" className="form-error">{errors.map((x) => <li key={x}>{x}</li>)}</ul> : null}

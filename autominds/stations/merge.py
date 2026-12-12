@@ -26,14 +26,13 @@ def commit_task(ctx: RunContext, git: Git, task: PlanTask, branch: str) -> str |
     return sha
 
 
-def run_merge(ctx: RunContext, task: PlanTask, target_branch: str,
-              push: bool | None = None) -> str:
-    """`push` None follows `factory.push` (the orchestrator passes the run's effective push)."""
+def run_merge(ctx: RunContext, task: PlanTask, target_branch: str, push: bool = False) -> str:
+    """`push`: push the target after the merge; the orchestrator passes True only once a human
+    approved a push of this run. Otherwise the merge stays on the local target branch."""
     git = Git(ctx.shell, ctx.run_id, ctx.workdir, agent=AGENT,
               remote_env=getattr(ctx.git, "remote_env", None),
               expected_remote=getattr(ctx.git, "expected_remote", None))  # the run's repo_url
     branch = f"autominds/task-{task.id}"
-    push = ctx.cfg.factory.push if push is None else push
     ctx.agent(AGENT, "working", "merging", task.id)
     try:
         git.checkout(branch)

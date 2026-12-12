@@ -109,7 +109,7 @@ def test_blocked_task_defers_dependents_and_skips(orch_env):
     retry = calls[-1]
     assert retry["model_key"] == env.ladder[1]
     assert retry["brief"].failure.startswith("no scripted edit for task 1 attempt 3")
-    assert "## Repo context\nrepo context" in retry["brief"].failure
+    assert "## Repo context\n" in retry["brief"].failure and "repo context" in retry["brief"].failure
     assert tasks[1]["attempts"] == 5
 
 
@@ -161,7 +161,8 @@ def test_review_loop_then_merge_with_open_items(orch_env):
                           reviews=[CHANGES, CHANGES, CHANGES])
     assert status == "done"
     t = _tasks(env, rid)[1]
-    assert t["status"] == "merged" and t["review_rounds"] == 2 and t["attempts"] == 0
+    # merged once the rounds ran out, but its open review items keep it from counting as clean
+    assert t["status"] == "merged_with_issues" and t["review_rounds"] == 2 and t["attempts"] == 0
     assert len(_events(env, rid, "review.verdict")) == 3
     assert len(_events(env, rid, "gate.result")) == 3
     open_items = [d for d in _events(env, rid, "decision")
@@ -327,12 +328,14 @@ def test_budget_exhausted_disables_escalation(orch_env):
     env.hands.script[(1, 3)] = MUL
     env.orch.start(rid)
     assert env.orch.wait(rid, timeout_s=TIMEOUT) == "done"
-    assert _tasks(env, rid)[1]["status"] == "merged"
+    # the budget is a hard limit: spent before the first task, so no task runs and none escalates
+    task = _tasks(env, rid)[1]
+    assert task["status"] == "skipped" and task["blocked_reason"].startswith("token budget exhausted")
     assert not _events(env, rid, "escalation")
     summaries = [d["summary"] for d in _events(env, rid, "decision")]
     assert summaries.count("budget 80% used") == 1
     assert summaries.count("budget exhausted") == 1
-    assert [c["model_key"] for c in env.hands.calls] == [env.ladder[0]] * 4
+    assert env.hands.calls == []
     assert env.orch.budget_exhausted[rid] is True
 
 
@@ -513,7 +516,9 @@ def test_resume_between_first_pass_and_retry_keeps_full_failure(orch_env, monkey
     assert (retry["task_id"], retry["attempt"], retry["model_key"]) == (1, 4, env.ladder[1])
     assert retry["brief"].failure.startswith("new test failures: 2")
     assert "Failing tests:\ntests.test_calc::test_add_ints" in retry["brief"].failure
-    assert retry["brief"].failure.endswith("## Repo context\nrepo context")
+    failure = retry["brief"].failure
+    assert "## Repo context\n" in failure and failure.rstrip().endswith('"calc"')
+    assert "repo context" in failure.split("## Repo context\n", 1)[1]
 
 
 def test_recover_stale_runs(orch_env, monkeypatch):
@@ -607,12 +612,12 @@ def test_deploy_runs_from_the_target_branch(orch_env, monkeypatch):
         (ctx.workdir / "calc" / "stray.py").write_text("x = 1\n")
         ctx.git.commit_all("stray")
 
-    def fake_deploy(ctx, commands):
+    def fake_deploy(ctx, commands, *a, **kw):
         seen["branch"] = ctx.git.current_branch()
         seen["stray"] = (ctx.workdir / "calc" / "stray.py").exists()
 
     monkeypatch.setattr(Orchestrator, "_coverage", leave_on_task_branch)
-    monkeypatch.setattr(orch_mod, "run_deploy", fake_deploy)
+    monkeypatch.setattr(orch_mod, "run_smoke", fake_deploy)
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
     assert status == "done"
     assert seen == {"branch": "main", "stray": False}

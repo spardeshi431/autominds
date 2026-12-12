@@ -295,3 +295,49 @@ test("discover never pre-ticks embedding, rerank, speech or guard models", async
     expect(screen.getByLabelText(`Include ${id}`)).not.toBeChecked();
   }
 });
+
+test("suggested ladders show the reason per role and Apply sends the selection mode", async () => {
+  const suggestion = {
+    roles: { scout: ["glm-4"], developer: ["qwen3-coder", "deepseek-v3"], reviewer: ["glm-4", "qwen3-coder"] },
+    reasons: { scout: "glm-4 scores best for scout", developer: "qwen3-coder scores best for developer (tool calls 1.00)",
+      reviewer: "glm-4 (glm) reviews: a different family from the developer's qwen3-coder (qwen)" },
+    warnings: ["Unavailable, ranked last: deepseek-v3 (request quota spent)"],
+    source: "probe", scores: {}, unavailable: { "deepseek-v3": "request quota spent" }, run_id: "probe-1",
+    selection: "manual", current: view().roles, differs: true,
+  };
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const body = String(input).endsWith("/api/model-set/suggestion") ? suggestion : view();
+    void init;
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  try {
+    renderPage();
+    expect(await screen.findByText("Suggested ladders")).toBeInTheDocument();
+    expect(screen.getByText(/different family from the developer's qwen3-coder/)).toBeInTheDocument();
+    expect(screen.getByText(/Unavailable, ranked last/)).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText("Pick automatically at every run start"));
+    await userEvent.click(screen.getByRole("button", { name: "Apply suggestion" }));
+    const post = fetchMock.mock.calls.find(([u, i]) => String(u).endsWith("/apply-suggestion") && i?.method === "POST");
+    expect(post).toBeTruthy();
+    expect(JSON.parse(String(post![1]!.body))).toEqual({ selection: "auto" });
+    expect(await screen.findByText(/picked automatically at every run start/)).toBeInTheDocument();
+  } finally { fetchMock.mockRestore(); }
+});
+
+test("discover fills the real context window from the provider", async () => {
+  vi.mocked(api.getModelSet).mockResolvedValue(view({ source: "config", providers: [], models: [], roles: {} }));
+  vi.mocked(api.discoverModels).mockResolvedValue({
+    models: ["qwen3-coder"],
+    details: { "qwen3-coder": { context: 262144, price_in_per_m: 0.3, price_out_per_m: 1 } },
+  } as { models: string[] });
+  vi.mocked(api.saveModelSet).mockResolvedValue(view());
+  renderPage();
+  await userEvent.type(await screen.findByLabelText("Provider name"), "org");
+  await userEvent.type(screen.getByLabelText("Base URL"), "https://api.org/v1");
+  await userEvent.type(screen.getByLabelText("API key"), "sk-1");
+  await userEvent.click(screen.getByRole("button", { name: "Discover models" }));
+  expect(await screen.findByLabelText("Context for qwen3-coder")).toHaveValue(262144);
+  await userEvent.click(screen.getByRole("button", { name: "Save & use" }));
+  const sent = vi.mocked(api.saveModelSet).mock.calls[0][0].models[0];
+  expect(sent).toMatchObject({ context: 262144, price_in_per_m: 0.3, price_out_per_m: 1 });
+});

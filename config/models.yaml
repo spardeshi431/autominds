@@ -47,6 +47,14 @@ models:
     price_in_per_m: 0.07
     price_out_per_m: 0.26
 
+# Role ladders: the ordered models each factory role may use (first does the work, the rest are
+# fallbacks). Either list them by hand below, or let the factory pick them:
+#   selection: auto   # rebuild the ladders from the latest probe results (tool calling, code,
+#                     # JSON, review, latency, price, real context window, availability) at
+#                     # startup, after every probe and at every run start; the ladders below
+#                     # are then only the starting point.
+#   roles: auto       # the same, with no ladders written here at all.
+# Run the probe (portal Models page, or POST /api/probe) to give the automatic choice real data.
 roles:
   scout: [gpt-oss-120b, deepseek-v3.2]
   standards: [gpt-oss-120b, deepseek-v3.2]

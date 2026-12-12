@@ -38,6 +38,8 @@ from autominds.api.github_routes import valid_full_name
 from autominds.app import config_dir
 from autominds.config import ModelsConfig, load_config
 from autominds.db import DB
+from autominds.delivery import LOCAL_USER, DeliveryError, DeliveryService, push_approved
+from autominds.delivery import environments as list_environments
 from autominds.events import EventType
 from autominds.github.connection import load_connection
 from autominds.human import record_human_intervention
@@ -47,8 +49,11 @@ from autominds.ladders import (
     ROLE_DESCRIPTIONS,
     ROLES,
     AutoLadders,
+    apply_probe_contexts,
     auto_ladders,
     guess_family,
+    latest_probe_rows,
+    suggestion,
 )
 from autominds.metrics import compute_metrics
 from autominds.modelset import (
@@ -64,7 +69,7 @@ from autominds.modelset import (
 from autominds.orchestrator import STATION_AGENT
 from autominds.probe.runner import LADDER_LEN
 from autominds.review_threads import ThreadStore
-from autominds.runoptions import RunOptions, StopAfter
+from autominds.runoptions import Delivery, RunOptions, StopAfter
 from autominds.transcript import (
     LIMIT_DEFAULT,
     LIMIT_MAX,
@@ -182,6 +187,8 @@ async def create_run(
     final_qa: Annotated[bool, Form()] = True,
     github_repo: Annotated[str | None, Form()] = None,
     github_review: Annotated[bool, Form()] = False,
+    delivery: Annotated[Delivery | None, Form()] = None,
+    deploy_env: Annotated[str | None, Form()] = None,
     standards: Annotated[list[UploadFile] | None, File()] = None,
 ):
     repo_url = (repo_url or "").strip() or None
@@ -207,8 +214,13 @@ async def create_run(
         raise HTTPException(422, "problem must not be empty")
     if bool(repo_url) == empty:
         raise HTTPException(422, "give exactly one of repo_url or empty=true")
+    # delivery: what happens to the target after the report (a push or deploy request that waits
+    # for an approval); unset, a legacy `push=true` reads as a push request
+    extra = {"delivery": delivery} if delivery else {}
+    if delivery == "deploy":
+        extra["deploy_env"] = (deploy_env or "").strip() or None
     options = RunOptions(stop_after=stop_after, push=push, deploy=deploy, final_qa=final_qa,
-                          github_review=github_review)
+                          github_review=github_review, **extra)
     orch = request.app.state.orchestrator
     email = current_email(request)
     uploads = [(_safe_name(f.filename), await f.read()) for f in standards or [] if f.filename]
@@ -485,6 +497,85 @@ def change_request(run_id: str, body: S.ChangeRequestBody, request: Request):
     return S.ChangeRequestCreated(id=cr_id)
 
 
+# ------------------------------------------------------------------ delivery (push / deploy)
+
+def _delivery(request: Request) -> DeliveryService:
+    service = getattr(request.app.state, "delivery", None)
+    if service is None:
+        state = request.app.state
+        service = state.delivery = DeliveryService(state.cfg, state.db, state.bus)
+    return service
+
+
+def _decider(request: Request) -> str:
+    """Who decided: the signed-in user, or `local user` when the portal runs without sign-in."""
+    return current_email(request) or LOCAL_USER
+
+
+def _delivery_call(fn, *args):
+    try:
+        return fn(*args)
+    except DeliveryError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
+@api_router.get("/environments", response_model=list[S.Environment])
+def environments(request: Request):
+    return list_environments(request.app.state.cfg)
+
+
+@api_router.get("/runs/{run_id}/git", response_model=S.GitStatus)
+def run_git(run_id: str, request: Request):
+    """Branch, head, remote (credentials stripped), ahead/behind against the remote-tracking ref
+    (never fetched here), the commits since the run's start and the last push."""
+    db = _db(request)
+    run = _run_row(db, run_id)
+    st = _delivery_call(_delivery(request).git_status, run_id)
+    out = S.GitStatus(**{k: v for k, v in vars(st).items() if k != "commits"},
+                      commits=[S.GitCommit(**vars(c)) for c in st.commits],
+                      push_failing=bool(run.get("push_failing")),
+                      push_approved=push_approved(db, run_id))
+    last = db.one("SELECT ts, payload_json FROM events WHERE run_id=? AND type=? ORDER BY id DESC "
+                  "LIMIT 1", (run_id, EventType.GIT_PUSH.value))
+    if last is not None:
+        p = _json(last["payload_json"], {})
+        by = db.one("SELECT decided_by FROM deliveries WHERE run_id=? AND kind='push' AND "
+                    "status='succeeded' ORDER BY id DESC LIMIT 1", (run_id,))
+        out.last_push = S.LastPush(ts=last["ts"], branch=p.get("branch"), remote=p.get("remote"),
+                                   by=by["decided_by"] if by else None)
+    return out
+
+
+@api_router.get("/runs/{run_id}/deliveries", response_model=list[S.Delivery])
+def run_deliveries(run_id: str, request: Request):
+    return _delivery_call(_delivery(request).list, run_id)
+
+
+@api_router.post("/runs/{run_id}/deliveries", response_model=S.Delivery)
+def request_delivery(run_id: str, body: S.DeliveryCreate, request: Request):
+    """A push or deploy request, `awaiting_approval`: nothing happens until it is approved."""
+    return _delivery_call(_delivery(request).request, run_id, body.kind, body.environment,
+                          _decider(request))
+
+
+@api_router.post("/runs/{run_id}/deliveries/{did}/approve", response_model=S.Delivery)
+def approve_delivery(run_id: str, did: int, body: S.DeliveryDecision, request: Request):
+    """The explicit human approval (`{"confirm": true}`): the push or deployment then runs in
+    the background; poll the deliveries list for its result."""
+    return _delivery_call(_delivery(request).approve, run_id, did, _decider(request))
+
+
+@api_router.post("/runs/{run_id}/deliveries/{did}/reject", response_model=S.Delivery)
+def reject_delivery(run_id: str, did: int, request: Request):
+    return _delivery_call(_delivery(request).reject, run_id, did, _decider(request))
+
+
+@api_router.post("/runs/{run_id}/deliveries/{did}/stop", response_model=S.Delivery)
+def stop_delivery(run_id: str, did: int, request: Request):
+    """Stop a running deployment (the local app, or the environment's stop_cmd)."""
+    return _delivery_call(_delivery(request).stop, run_id, did, _decider(request))
+
+
 CONTROL_FROM = {"pause": ("running",), "resume": ("failed", "paused"),
                 "abort": ("created", "running", "paused", "failed")}
 
@@ -555,17 +646,24 @@ def probe_latest(request: Request):
         "ORDER BY id DESC LIMIT 1) ORDER BY id")
 
 
+def _suggestion_body(request: Request) -> dict:
+    state = request.app.state
+    cfg = state.cfg.models
+    auto = suggestion(cfg, state.db, state.gateway)
+    latest = state.db.one("SELECT run_id FROM probe_results ORDER BY id DESC LIMIT 1")
+    current = {r: list(cfg.roles.get(r, [])) for r in ROLES}
+    return {**auto.model_dump(), "run_id": latest["run_id"] if latest else None,
+            "selection": cfg.selection, "current": current,
+            "differs": any(current[r] != auto.roles.get(r, []) for r in ROLES)}
+
+
 @api_router.get("/probe/suggested")
 def probe_suggested(request: Request):
-    from autominds.probe.runner import (
-        suggest_ladders,  # lazy: the probe module is optional
-    )
-
-    rows = probe_latest(request)
-    if not rows:
+    """The automatic ladders from the latest probe results, with a reason per role."""
+    body = _suggestion_body(request)
+    if body["run_id"] is None:
         raise HTTPException(404, "no probe has run yet")
-    return {"run_id": rows[0]["run_id"],
-            "roles": suggest_ladders(rows, request.app.state.cfg.models)}
+    return body
 
 
 _probe_lock = threading.Lock()  # held for the whole life of a running probe
@@ -603,14 +701,13 @@ def bench(request: Request):
 # ------------------------------------------------------------------ connected model set
 
 def _latest_probe_rows(db: DB) -> list[dict]:
-    return db.query("SELECT * FROM probe_results WHERE run_id=(SELECT run_id FROM probe_results "
-                    "ORDER BY id DESC LIMIT 1) ORDER BY id")
+    return latest_probe_rows(db)  # each model's latest probe batch
 
 
 def _model_set_view(request: Request) -> S.ModelSetView:
     state = request.app.state
     cfg = state.cfg.models
-    auto = auto_ladders(cfg, _latest_probe_rows(state.db))
+    auto = suggestion(cfg, state.db, state.gateway)
     source = getattr(state, "model_source", "config")
     roles = {r: list(v) for r, v in cfg.roles.items()}  # one snapshot for roles and reasons
     hand = "set by hand" if source == "portal" else "from config/models.yaml"
@@ -701,8 +798,28 @@ def model_set_discover(body: S.DiscoverRequest, request: Request):
     items = data.get("data") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise HTTPException(502, "response had no model list")
-    return {"models": sorted({i["id"] for i in items
-                              if isinstance(i, dict) and isinstance(i.get("id"), str)})}
+    found = [i for i in items if isinstance(i, dict) and isinstance(i.get("id"), str)]
+    return {"models": sorted({i["id"] for i in found}),
+            "details": {i["id"]: _model_details(i) for i in found}}
+
+
+def _per_million(value) -> float | None:
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(price * 1_000_000, 6) if price >= 0 else None
+
+
+def _model_details(item: dict) -> dict:
+    """What a provider's model list says about one model (OpenRouter: context_length and
+    per-token prices); None where it says nothing."""
+    from autominds.probe.runner import _context_length
+
+    pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+    return {"context": _context_length(item),
+            "price_in_per_m": _per_million(pricing.get("prompt")),
+            "price_out_per_m": _per_million(pricing.get("completion"))}
 
 
 _MODEL_KEY_RE = re.compile(r"[A-Za-z0-9._-]+")
@@ -815,6 +932,45 @@ def model_set_put(draft: S.ModelSetDraft, request: Request):
     state.bus.emit("system", EventType.DECISION, "api", "model set updated",
                    providers=len(cand.providers), models=len(cand.models),
                    **_by(request))
+    return _model_set_view(request)
+
+
+@api_router.get("/model-set/suggestion")
+def model_set_suggestion(request: Request):
+    """The ladders automatic selection would use now, a reason per role, and how they differ
+    from the live ones. Works without a probe (then from the model names)."""
+    return _suggestion_body(request)
+
+
+@api_router.post("/model-set/apply-suggestion", response_model=S.ModelSetView)
+def model_set_apply_suggestion(request: Request, body: S.ApplySuggestion | None = None):
+    """Make the suggested ladders the live ones and save them in data/models.local.yaml.
+    `selection: "auto"` also re-picks them at every run start and after every probe."""
+    state = request.app.state
+    data_dir = state.cfg.factory.data_dir
+    with _MODEL_SET_LOCK:
+        live = state.cfg.models
+        selection = (body.selection if body and body.selection else live.selection)
+        cand = live.model_copy(deep=True)
+        apply_probe_contexts(cand, latest_probe_rows(state.db))
+        auto = suggestion(cand, state.db, state.gateway)
+        roles = {**cand.roles, **{r: v for r, v in auto.roles.items() if v}}
+        try:
+            cand = ModelsConfig(competition_mode=live.competition_mode,
+                                **{**cand.model_dump(include={"providers", "models"}),
+                                   "roles": roles, "selection": selection})
+        except ValidationError as exc:
+            raise HTTPException(422, f"invalid model set: {exc.errors()[0]['msg']}") from None
+        try:
+            commit_overlay(data_dir, stage_overlay(data_dir, cand))
+        except OSError:
+            raise HTTPException(500, "could not save the model set") from None
+        live.replace_with(cand)
+        state.model_source = "portal"
+    state.bus.emit("system", EventType.DECISION, "api",
+                   "suggested role ladders applied" + (" (automatic selection on)"
+                                                       if selection == "auto" else ""),
+                   roles=auto.roles, reasons=auto.reasons, selection=selection, **_by(request))
     return _model_set_view(request)
 
 

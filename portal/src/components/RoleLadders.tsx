@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, autoAssign, saveModelSet } from "../api";
 import type { AutoLadders, ModelSetView } from "../types";
 import { LadderExplainer } from "./LadderExplainer";
+import { LadderSuggestion } from "./LadderSuggestion";
 
 export const MAX_LADDER = 3;
 
@@ -63,6 +64,7 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
       qc.invalidateQueries({ queryKey: ["model-set"] }),
       qc.invalidateQueries({ queryKey: ["models"] }),
     ]);
+    void qc.invalidateQueries({ queryKey: ["model-set-suggestion"] });
     onSaved("Saved — the factory is now using these ladders");
   });
   const fromConfig = view.source === "config";
@@ -72,6 +74,8 @@ export function RoleLadders({ view, proposal, edits, setProposal, setEdits, onSa
     <section className="card" aria-labelledby="m-ladders">
       <h2 id="m-ladders">Role ladders</h2>
       <LadderExplainer text={view.explainer} open={view.models.length <= 2} />
+      <LadderSuggestion roles={roles} onSaved={onSaved} />
+      <h3>Edit by hand</h3>
       {warnings.map((w) => <p key={w} role="alert" className="form-warn">{w}</p>)}
       {proposal ? <p className="form-warn" role="status"><strong>Preview — not saved</strong></p> : null}
       {error ? <p role="alert" className="form-error">{error}</p> : null}

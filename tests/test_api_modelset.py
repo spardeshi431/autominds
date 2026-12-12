@@ -146,9 +146,15 @@ def test_put_invalid_sets_422_and_nothing_written(client, make):
 
 def test_discover_lists_ids_and_reports_failures(client, respx_mock):
     route = respx_mock.get(BASE + "/models")
-    route.respond(200, json={"data": [{"id": "b"}, {"id": "a"}, {"id": "a"}]})
+    route.respond(200, json={"data": [
+        {"id": "b", "context_length": 131072,
+         "pricing": {"prompt": "0.0000003", "completion": "0.000001"}},
+        {"id": "a"}, {"id": "a"}]})
     r = client.post("/api/model-set/discover", json={"base_url": BASE + "/", "api_key": KEY})
-    assert r.json() == {"models": ["a", "b"]}
+    assert r.json()["models"] == ["a", "b"]
+    assert r.json()["details"] == {
+        "a": {"context": None, "price_in_per_m": None, "price_out_per_m": None},
+        "b": {"context": 131072, "price_in_per_m": 0.3, "price_out_per_m": 1.0}}
     assert route.calls.last.request.headers["authorization"] == f"Bearer {KEY}"
     for resp in (httpx.Response(401, json={}), httpx.Response(200, text="<html>"),
                  httpx.Response(200, json={"nope": 1})):
@@ -418,3 +424,36 @@ def test_model_test_reports_a_server_that_rejects_json_mode(client, respx_mock):
     client.put("/api/model-set", json=draft())
     r = client.post("/api/models/big/test").json()
     assert r["ok"] is False and KEY not in json.dumps(r)
+
+
+def test_suggestion_and_apply_make_the_ladders_live_and_saved(client):
+    import yaml
+    client.put("/api/model-set", json=draft(roles={r: ["small"] for r in ROLES}))
+    db = client.app_.state.db
+    for k, score in (("big", 1.0), ("small", 0.2)):
+        for c in ("bugfix", "tool_call", "json_plan", "review_catch", "summarize", "long_json"):
+            db.insert("probe_results", run_id="probe-7", model_key=k, check_name=c, score=score,
+                      latency_ms=10, ts="t", context=131072)
+    s = client.get("/api/model-set/suggestion").json()
+    assert s["run_id"] == "probe-7" and s["selection"] == "manual" and s["differs"] is True
+    assert s["roles"]["developer"][0] == "big" and s["current"]["developer"] == ["small"]
+    assert s["reasons"]["developer"].startswith("big scores best for developer")
+    r = client.post("/api/model-set/apply-suggestion", json={"selection": "auto"})
+    assert r.status_code == 200, r.text
+    assert r.json()["roles"]["developer"] == s["roles"]["developer"]
+    live = client.app_.state.cfg.models
+    assert live.selection == "auto" and live.ladder("developer")[0] == "big"
+    saved = yaml.safe_load((client.cfg.factory.data_dir / "models.local.yaml").read_text())
+    assert saved["selection"] == "auto" and saved["roles"]["developer"][0] == "big"
+    assert saved["models"]["big"]["context"] == 131072  # the real window is kept
+    assert client.get("/api/model-set/suggestion").json()["differs"] is False
+    assert any(e["summary"].startswith("suggested role ladders applied")
+               for e in db.query("SELECT summary FROM events"))
+
+
+def test_suggestion_without_probe_uses_the_names(client):
+    client.put("/api/model-set", json=draft())
+    s = client.get("/api/model-set/suggestion").json()
+    assert s["run_id"] is None and s["source"] == "heuristic"
+    assert client.post("/api/model-set/apply-suggestion").status_code == 200
+    assert client.app_.state.cfg.models.selection == "manual"

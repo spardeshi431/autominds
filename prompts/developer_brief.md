@@ -12,14 +12,30 @@ You are the developer for one task of a larger plan. Rules:
 ## Acceptance criteria
 {% for a in b.acceptance %}- {{ a }}
 {% endfor %}
+{% if b.requirements %}## Requirements these criteria deliver (deliver them in full, on the named surface)
+{% for r in b.requirements %}- {{ r }}
+{% endfor %}
+{% endif -%}
 {% if b.contract %}## Contract (must hold exactly)
 {% for c in b.contract %}- {{ c.id }} [{{ c.kind }}] {{ c.value }}{% if c.detail %} - {{ c.detail }}{% endif %}
 
 {% endfor %}{% endif %}
+{% if b.repo_rules %}## Repo rules (verbatim from the repo's docs; never break one unless a decision below overrides it)
+{% for r in b.repo_rules %}- {{ r }}
+{% endfor %}
+{% endif -%}
+{% if b.decisions %}## Decisions and assumptions of the spec
+{% for d in b.decisions %}- {{ d }}
+{% endfor %}
+{% endif -%}
 {% if b.standards_rules %}## Standards
 {% for r in b.standards_rules %}- {{ r }}
 {% endfor %}
 {% endif %}
+{% if b.commands %}## Commands
+{% for k, v in b.commands.items() %}- {{ k }}: `{{ v }}`
+{% endfor %}
+{% endif -%}
 {% if b.repo_map_excerpt %}## Relevant code map
 {{ b.repo_map_excerpt }}
 
@@ -31,6 +47,14 @@ You are the developer for one task of a larger plan. Rules:
 ```
 
 {% endfor %}{% endif %}
+{% if b.other_files %}## Other files you will likely change (read them yourself)
+{% for p in b.other_files %}- {{ p }}
+{% endfor %}
+{% endif -%}
+{% if b.new_files %}## New files to create
+{% for p in b.new_files %}- {{ p }}
+{% endfor %}
+{% endif -%}
 {% if b.skills %}## Reference documents available
 {% for s in b.skills %}- {{ s.title }} ({{ s.topic }})
 {% endfor %}

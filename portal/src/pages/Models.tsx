@@ -54,7 +54,7 @@ function ProbeGrid({ rows, models }: { rows: ProbeResult[]; models: ModelInfo[] 
   return (
     <div className="table-scroll">
       <table className="data-table probe-grid">
-        <caption className="muted">Score 0 to 1 per check; darker is better. Average latency per model.</caption>
+        <caption className="muted">Score 0 to 1 per check; darker is better (hover a cell for its error). Average latency per model.</caption>
         <thead><tr><th>Model</th>{checks.map((c) => <th key={c}>{c}</th>)}<th>Latency</th></tr></thead>
         <tbody>
           {keys.map((k) => {
@@ -64,10 +64,13 @@ function ProbeGrid({ rows, models }: { rows: ProbeResult[]; models: ModelInfo[] 
               <tr key={k}>
                 <th scope="row"><code>{k}</code></th>
                 {checks.map((c) => {
-                  const s = mine.find((r) => r.check_name === c)?.score;
+                  const row = mine.find((r) => r.check_name === c) as (ProbeResult & { error?: string | null }) | undefined;
+                  const s = row?.score;
                   return s == null
                     ? <td key={c} className="heat-none">{dash}</td>
-                    : <td key={c} className={`heat ${heat(s)}`}>{s.toFixed(2)}</td>;
+                    : <td key={c} className={`heat ${heat(s)}`} title={row?.error ?? undefined}>
+                      {s.toFixed(2)}{row?.error?.startsWith("unavailable") ? <div className="muted">{row.error.slice(13)}</div> : null}
+                    </td>;
                 })}
                 <td>{lats.length ? `${Math.round(lats.reduce((a, b) => a + b, 0) / lats.length)} ms` : dash}</td>
               </tr>
@@ -198,8 +201,11 @@ export default function Models() {
         {suggested.data ? (
           <table className="data-table">
             <caption className="muted">From probe batch {suggested.data.run_id}</caption>
-            <thead><tr><th>Role</th><th>Ladder</th></tr></thead>
-            <tbody>{Object.entries(suggested.data.roles).map(([r, keys]) => <tr key={r}><td>{r}</td><td>{keys.join(" → ")}</td></tr>)}</tbody>
+            <thead><tr><th>Role</th><th>Ladder</th><th>Why</th></tr></thead>
+            <tbody>{Object.entries(suggested.data.roles).map(([r, keys]) => (
+              <tr key={r}><td>{r}</td><td>{keys.join(" → ")}</td>
+                <td className="muted">{(suggested.data as { reasons?: Record<string, string> }).reasons?.[r] ?? ""}</td></tr>
+            ))}</tbody>
           </table>
         ) : null}
       </section>

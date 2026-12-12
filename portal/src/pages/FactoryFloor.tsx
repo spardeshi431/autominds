@@ -6,6 +6,7 @@ import { useRunStream } from "../useRunStream";
 import { useStreamInvalidation } from "../useStreamInvalidation";
 import { clock, compact, dash, hms, money } from "../format";
 import { Tile } from "../components/Tile";
+import DeliveryPanel from "../components/DeliveryPanel";
 import { Badge } from "../components/Badge";
 import { StationStrip } from "../components/StationStrip";
 import { TaskList } from "../components/TaskList";
@@ -60,6 +61,12 @@ function LiveLog({ events }: { events: Event[] }) {
   );
 }
 
+const OUTCOME_LABEL: Record<string, string> = {
+  complete: "Complete: every task merged, QA verified, smoke run healthy",
+  complete_with_issues: "Finished with issues",
+  incomplete: "Incomplete",
+};
+
 export default function FactoryFloor() {
   const { id = "" } = useParams();
   const run = useQuery({ queryKey: ["run", id], queryFn: () => getRun(id) });
@@ -69,6 +76,7 @@ export default function FactoryFloor() {
   useStreamInvalidation(stream.events, [
     { match: (e) => REFRESH.test(e.type), keys: [["run", id], ["questions", id]] },
     { match: (e) => e.type === "artifact.written", keys: [["artifact", id]] },
+    { match: (e) => /^(delivery\.|git\.)/.test(e.type), keys: [["deliveries", id], ["git", id]] },
   ]);
 
   const detail = run.data;
@@ -98,6 +106,15 @@ export default function FactoryFloor() {
 
       <QuestionBanner runId={id} />
 
+      {m?.outcome && m.outcome !== "in_progress" ? (
+        <section className={m.outcome === "complete" ? "card" : "card form-warn"} aria-label="Outcome">
+          <strong>{OUTCOME_LABEL[m.outcome] ?? m.outcome}</strong> · {Math.round(m.percent_complete)}%
+          {m.completion_issues?.length ? (
+            <ul className="issues">{m.completion_issues.map((x) => <li key={x}>{x}</li>)}</ul>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="tiles">
         <Tile label="Task" value={taskTile} />
         <Tile label="Tests" value={m ? `${m.tests_passing} of ${m.tests_total} passing` : dash} />
@@ -122,6 +139,7 @@ export default function FactoryFloor() {
             <Controls runId={id} status={status} />
           </section>
           <ChangeRequestBox runId={id} events={stream.events} />
+          <DeliveryPanel runId={id} runStatus={status} />
         </div>
       </div>
 

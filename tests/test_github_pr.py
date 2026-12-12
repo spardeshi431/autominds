@@ -24,6 +24,7 @@ from autominds.github.connection import delete_connection, save_connection
 from autominds.github.pr_sync import PrRef, PrSync, diff_lines, remote_branch_name
 from autominds.review_threads import ThreadStore
 from autominds.runoptions import RunOptions
+from tests.delivery_helpers import pushes_approved
 from tests.orch_helpers import (
     APPROVE,
     BROKEN_ADD,
@@ -545,6 +546,10 @@ def gh_env(orch_env):
     env.gh = FakeGitHubPRs(bare=env.remote, clock=env.clock)
     env.orch.github_transport = httpx.MockTransport(env.gh)
     env.orch.github_clock, env.orch.github_sleep = env.clock, env.clock.sleep
+    # the run may push task branches (the opt-in confirmed at run creation) and a person approved
+    # the push of its target, so the merged PRs reach GitHub
+    env.cfg.factory.push = True
+    pushes_approved(env)
 
     def run(plan, script, reviews, developer=(), options=None, github_repo=REPO):
         env.hands.script.update(script)

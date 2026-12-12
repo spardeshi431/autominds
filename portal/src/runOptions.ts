@@ -29,9 +29,10 @@ export function optionSkipped(o: RunOptions): string[] {
 export function optionsSummary(o: RunOptions): string {
   const parts: string[] = [];
   if (o.stop_after !== "full") parts.push(`Runs until: ${STOP_AFTER_LABEL[o.stop_after]}`);
-  if (o.push === false) parts.push("Push off");
-  if (o.push === true) parts.push("Push on");
+  if (o.delivery === "push") parts.push("Delivery: push (awaits approval)");
+  if (o.delivery === "deploy") parts.push(`Delivery: deploy to ${o.deploy_env ?? "local"} (awaits approval)`);
+  if (o.github_review) parts.push("Review on GitHub");
   if (o.stop_after === "full" && !o.final_qa) parts.push("Final QA off");
-  if (o.stop_after === "full" && !o.deploy) parts.push("Deploy off");
+  if (o.stop_after === "full" && !o.deploy) parts.push("Smoke run off");
   return parts.join(" \u00b7 ");
 }

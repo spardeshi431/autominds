@@ -31,7 +31,15 @@ def test_scout_on_python_fixture(ctx_factory, fake_detect, tmp_path):
     assert res.baseline.passed == 2
     for name in ("context.md", "commands.json", "baseline.json", "repo_map.json"):
         assert (ctx.art_dir / name).exists()
-    assert ctx.read_artifact("context.md") == "ctx"
+    context = ctx.read_artifact("context.md")
+    assert context.startswith("# Repo context")
+    for section in ("Stack & entrypoints", "How to build/test/run/lint",
+                    "Existing features/commands", "Repo rules & invariants", "Key modules",
+                    "Docs summary"):
+        assert f"## {section}" in context
+    assert "## Key modules & overview\nctx" in context
+    for name in ("repo_rules.md", "repo_rules.json", "repo_docs.json"):
+        assert (ctx.art_dir / name).exists()
     row = ctx.db.one("SELECT * FROM test_runs WHERE run_id=?", (ctx.run_id,))
     assert row["phase"] == "baseline" and row["task_id"] is None and row["passed"] == 2
     assert json.loads(row["failing_json"]) == []
@@ -123,3 +131,54 @@ def test_scout_baseline_runs_on_the_target_branch(ctx_factory, fake_detect, tmp_
     release = subprocess.run(["git", "rev-parse", "release"], cwd=url, capture_output=True,
                              text=True, check=True).stdout.strip()
     assert json.loads(ctx.read_artifact("start.json")) == {"sha": release, "branch": "release"}
+
+
+def test_scout_reads_agent_docs_and_keeps_invariants(ctx_factory, fake_detect, tmp_path):
+    """The repo's own rules (CLAUDE.md, requirements, docs) reach context.md verbatim, even when
+    the model's overview is huge, and are saved as repo_rules.md / repo_rules.json."""
+    src = tmp_path / "raw"
+    (src / "docs").mkdir(parents=True)
+    (src / "calc").mkdir()
+    (src / "calc" / "__init__.py").write_text("")
+    (src / "calc" / "ops.py").write_text("def add(a, b):\n    return a + b\n")
+    (src / "tests").mkdir()
+    (src / "tests" / "test_ops.py").write_text(
+        "from calc.ops import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n")
+    (src / "CLAUDE.md").write_text("# calc\n\n* Standard library only; no network code "
+                                   "anywhere.\n* Run tests with pytest.\n")
+    (src / "requirement.md").write_text("# Reqs\n\n| FR-1 | The tool MUST NOT write to "
+                                        "stdin. |\n")
+    (src / "docs" / "design.md").write_text("# Design\n## Storage\nA JSON file.\n")
+    (src / "README.md").write_text("# calc\n" + "Background. " * 2000 + "\n")
+    url = make_git_repo(src, tmp_path / "repo")
+    ctx = ctx_factory({"scout": ["overview " * 3000]})
+    run_scout(ctx, url)
+    context = ctx.read_artifact("context.md")
+    assert len(context) <= 12_500
+    assert "[CLAUDE.md] Standard library only; no network code anywhere." in context
+    assert "[requirement.md] FR-1: The tool MUST NOT write to stdin." in context
+    assert "`docs/design.md`" in context or "(omitted for space)" in context
+    rules = json.loads(ctx.read_artifact("repo_rules.json"))
+    assert {"text": "Standard library only; no network code anywhere.",
+            "source": "CLAUDE.md"} in rules
+    assert "no network code" in ctx.read_artifact("repo_rules.md")
+    prompt = ctx.llm.calls[-1]["messages"][0]["content"]
+    assert "Run tests with pytest." in prompt  # the agent docs reach the summary model whole
+    assert "Background. " * 1500 in prompt  # the README is no longer cut at 4000 chars
+
+
+def test_refresh_commands_picks_up_a_new_run_command(ctx_factory, tmp_path, monkeypatch):
+    from autominds.stations.scout import refresh_commands
+    ctx = ctx_factory()
+    ctx.workdir.mkdir(parents=True)
+    current = Commands(stack="go", test="go test ./...")
+    found = Commands(stack="go", test="go test ./... -json", run="go run ./cmd/x serve",
+                     lint="go vet ./...", port=9090)
+    monkeypatch.setattr(scout, "detect_commands", lambda repo: found)
+    updated = refresh_commands(ctx, current, task_id=2)
+    assert updated.run == "go run ./cmd/x serve" and updated.lint == "go vet ./..."
+    assert updated.test == "go test ./..." and updated.port == 9090  # the test command stays
+    assert Commands.model_validate_json(ctx.read_artifact("commands.json")) == updated
+    assert refresh_commands(ctx, updated, task_id=3) is None  # nothing new
+    other = Commands(stack="shell", test="bash t.sh")  # the model's tooling is left alone
+    assert refresh_commands(ctx, other) is None

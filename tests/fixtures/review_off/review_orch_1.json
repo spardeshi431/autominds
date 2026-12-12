@@ -15,5 +15,10 @@
     }
   ],
   "test_modifications": [],
-  "summary": "no"
+  "summary": "no",
+  "model": "glm-4.7",
+  "requested_model": "glm-4.7",
+  "developer_model": "qwen3-coder",
+  "self_review": false,
+  "unavailable": false
 }

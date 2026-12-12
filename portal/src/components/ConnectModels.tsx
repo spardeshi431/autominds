@@ -16,6 +16,8 @@ export const NON_CHAT = /embed|rerank|whisper|tts|guard|moderation/i;
 type DraftModel = ModelIn & { rowId: number };
 const blankRow = (): ProviderRow => ({ name: "", base_url: "", api_key: "", key_set: false, key_hint: null, stored_as: "" });
 interface Found { ids: string[]; error?: string; busy?: boolean }
+/** What the provider's model list says about a model (OpenRouter: context window and prices). */
+interface Details { context: number | null; price_in_per_m: number | null; price_out_per_m: number | null }
 
 export function slug(id: string): string {
   return id.toLowerCase().replace(/[^a-z0-9.-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
@@ -47,7 +49,7 @@ export function ConnectModels({ view, edits, proposal, setProposal, setEdits, on
     portal
       ? view.models.map((m) => ({
         rowId: nextId.current++, key: m.key, provider: m.provider, model_id: m.model_id, family: m.family, open_weight: m.open_weight,
-        price_in_per_m: m.price_in_per_m, price_out_per_m: m.price_out_per_m, json_mode: m.json_mode,
+        price_in_per_m: m.price_in_per_m, price_out_per_m: m.price_out_per_m, context: m.context, json_mode: m.json_mode,
       }))
       : []);
   const [found, setFound] = useState<Record<number, Found>>({});
@@ -55,6 +57,8 @@ export function ConnectModels({ view, edits, proposal, setProposal, setEdits, on
   const [error, setError] = useState<string | null>(null);
   const [excluded, setExcluded] = useState<Record<number, Set<string>>>({});
   const [busy, setBusy] = useState(false);
+  // provider -> model id -> details from Discover: a ref, read by add() in the same tick
+  const details = useRef<Record<string, Record<string, Details>>>({});
 
   const patchRow = (i: number, p: Partial<ProviderRow>) => setRows((r) => r.map((x, j) => (j === i ? { ...x, ...p } : x)));
   const rename = (i: number, name: string) => {
@@ -74,7 +78,14 @@ export function ConnectModels({ view, edits, proposal, setProposal, setEdits, on
       const out = [...ms];
       for (const id of ids) {
         if (out.some((m) => m.provider === provider && m.model_id === id)) continue;
-        out.push({ rowId: nextId.current++, key: uniqueKey(slug(id), out), provider, model_id: id, family: "", open_weight: true, json_mode: true });
+        const d = details.current[provider]?.[id];
+        out.push({
+          rowId: nextId.current++, key: uniqueKey(slug(id), out), provider, model_id: id, family: "", open_weight: true, json_mode: true,
+          // the real context window and prices when the provider states them (never a placeholder)
+          ...(d?.context ? { context: d.context } : {}),
+          ...(d?.price_in_per_m != null ? { price_in_per_m: d.price_in_per_m } : {}),
+          ...(d?.price_out_per_m != null ? { price_out_per_m: d.price_out_per_m } : {}),
+        });
       }
       return out;
     });
@@ -93,7 +104,8 @@ export function ConnectModels({ view, edits, proposal, setProposal, setEdits, on
     try {
       const out = await discoverModels(r.api_key
         ? { base_url: r.base_url, api_key: r.api_key }
-        : { base_url: r.base_url, ...(storedKey(r) ? { provider: r.name } : {}) });
+        : { base_url: r.base_url, ...(storedKey(r) ? { provider: r.name } : {}) }) as { models: string[]; details?: Record<string, Details> };
+      details.current[r.name] = out.details ?? {};
       setFound((f) => ({ ...f, [i]: { ids: out.models } }));
       // ids the user unchecked earlier stay out when Discover is run again
       if (out.models.length <= 8) add(r.name, out.models.filter((id) => !excluded[i]?.has(id) && !NON_CHAT.test(id)));
@@ -203,7 +215,7 @@ export function ConnectModels({ view, edits, proposal, setProposal, setEdits, on
       {models.length > 0 ? (
         <div className="table-scroll">
           <table className="data-table">
-            <thead><tr><th>Key</th><th>Model</th><th>Family</th><th>Open weight</th><th>JSON mode</th><th /></tr></thead>
+            <thead><tr><th>Key</th><th>Model</th><th>Family</th><th>Context</th><th>Open weight</th><th>JSON mode</th><th /></tr></thead>
             <tbody>
               {models.map((m) => (
                 <tr key={m.rowId}>
@@ -212,6 +224,9 @@ export function ConnectModels({ view, edits, proposal, setProposal, setEdits, on
                   <td>{m.model_id} <span className="muted">({m.provider})</span></td>
                   <td><input className="input" aria-label={`Family for ${m.model_id}`} placeholder="auto" value={m.family ?? ""}
                     onChange={(e) => patchModel(m.rowId, { family: e.target.value })} /></td>
+                  <td><input className="input" type="number" min={1024} step={1024} aria-label={`Context for ${m.model_id}`}
+                    placeholder="from provider" value={m.context ?? ""}
+                    onChange={(e) => patchModel(m.rowId, { context: e.target.value ? Number(e.target.value) : undefined })} /></td>
                   <td>
                     <label className="check">
                       <input type="checkbox" aria-label={`Open weight ${m.model_id}`} checked={m.open_weight}

@@ -19,6 +19,9 @@ These tasks come after this one. Do not ask for their work here.
 {% endif %}{% if checklist %}## Review checklist
 {{ checklist }}
 
+{% endif %}{% if repo_rules %}## Repository rules (the repo's own instructions for agents)
+{{ repo_rules }}
+
 {% endif %}
 ## Gate result
 - lint: {{ lint }}
@@ -26,7 +29,7 @@ These tasks come after this one. Do not ask for their work here.
 {% if modified_existing %}## Existing tests modified in this change
 {% for f in modified_existing %}- {{ f }}
 {% endfor %}
-For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the active AC id that requires the change, or set `approved` false with a reason. A modified existing test with no approval will be rejected.
+For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the active AC id that requires the change, or set `approved` false with a reason. A modified existing test with no approval will be rejected. Never approve a change that loosens an assertion, removes a check, or rewrites a test so it no longer guards what it guarded: the code must satisfy the existing tests, not the other way round.
 
 {% endif %}
 {% if open_threads %}## Open review threads
@@ -44,7 +47,8 @@ Do not repeat an open thread as a new item.
   1. a contract item above that is missing, misspelled, or shaped differently from the contract;
   2. code that will not build, import or start, or that makes tests fail;
   3. a part of this task's acceptance criteria that the diff does not implement, implements differently (another status code, field or output), or implements without a test;
-  4. a concrete security hole: a way around authentication, a secret in the code, an injection.
+  4. a concrete security hole: a way around authentication, a secret in the code, an injection;
+  5. a change that weakens, skips or rewrites an existing test or invariant check so it passes{% if repo_rules %}, or that breaks a rule of the repository rules above (an invariant such as "no network code" is broken even when a test was changed to allow it){% endif %}.
 - Everything else is `should`: hypothetical scenarios, edge cases the spec does not mention, style, names that are not in the contract, docs, logging, and the review checklist. When unsure, use `should`.
 {% if followup %}- You already reviewed this change. A NEW `must` item is allowed only for a defect that the latest fixes introduced, or one under rule 1 or 2 above; anything else you notice now is `should`.
 {% endif %}- Use verdict `changes_requested` if there is any `must` item, otherwise `approve`.

@@ -22,6 +22,9 @@ export interface RunMetrics {
   human_inputs: number;
   external_inputs: number;
   elapsed_s: number;
+  // in_progress | complete | complete_with_issues | incomplete (older servers omit it)
+  outcome?: string;
+  completion_issues?: string[];
 }
 
 export interface RunSummary {
@@ -117,6 +120,52 @@ export interface RunOptions {
   push: boolean | null;
   deploy: boolean;
   final_qa: boolean;
+  github_review?: boolean;
+  delivery?: DeliveryKind;
+  deploy_env?: string | null;
+}
+
+export type DeliveryKind = "local" | "push" | "deploy";
+
+export interface GitCommit { sha: string; subject: string; [k: string]: unknown }
+
+export interface GitStatus {
+  branch: string;
+  head_sha: string | null;
+  current_branch: string | null;
+  remote: string | null;
+  remote_url: string | null;
+  remote_sha: string | null;
+  ahead: number;
+  behind: number;
+  dirty: boolean;
+  push_failing: boolean;
+  push_approved: boolean;
+  commits: GitCommit[];
+  last_push: { ts: string | null; branch: string | null; remote: string | null; by: string | null } | null;
+}
+
+export interface Delivery {
+  id: number;
+  run_id: string;
+  kind: "push" | "deploy";
+  environment: string | null;
+  status: string;
+  requested_at: string | null;
+  requested_by: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
+  detail: Record<string, unknown>;
+  result: Record<string, unknown>;
+}
+
+export interface Environment {
+  name: string;
+  kind: "local" | "command";
+  description: string;
+  url: string | null;
+  health_url: string | null;
+  can_stop: boolean;
 }
 
 export interface RunDetail {

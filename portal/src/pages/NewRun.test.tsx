@@ -9,6 +9,7 @@ vi.mock("../api", async (orig) => ({
   createRun: vi.fn(), getGithubStatus: vi.fn(), githubDisconnect: vi.fn(), getGithubRepos: vi.fn(),
   lookupGithubRepo: vi.fn(), getGithubBranches: vi.fn(), forkGithubRepo: vi.fn(),
   githubDeviceStart: vi.fn(), githubDevicePoll: vi.fn(), githubConnectToken: vi.fn(),
+  getEnvironments: vi.fn(async () => [{ name: "local", kind: "local", description: "this machine", url: null, health_url: null, can_stop: true }]),
 }));
 import * as api from "../api";
 import NewRun from "./NewRun";
@@ -114,9 +115,9 @@ test("defaults send none of the pipeline fields", async () => {
 test("toggles send push/final_qa/deploy=false and stop_after", async () => {
   const form = await submitWith(async () => {
     await userEvent.selectOptions(screen.getByLabelText("Run until"), "full");
-    await userEvent.click(screen.getByLabelText("Push to remote"));
+    await userEvent.click(screen.getByLabelText("Push task branches (for GitHub review)"));
     await userEvent.click(screen.getByLabelText("Final QA"));
-    await userEvent.click(screen.getByLabelText("Deploy"));
+    await userEvent.click(screen.getByLabelText("Smoke run (start the app, check it, stop it)"));
   });
   expect(form.get("push")).toBe("false");
   expect(form.get("final_qa")).toBe("false");
@@ -140,9 +141,9 @@ test("Run until sends stop_after", async () => {
 test("Merge sends stop_after=merge and disables only Final QA and Deploy", async () => {
   const form = await submitWith(async () => {
     await userEvent.selectOptions(screen.getByLabelText("Run until"), "merge");
-    expect(screen.getByLabelText("Push to remote")).toBeEnabled();
+    expect(screen.getByLabelText("Push task branches (for GitHub review)")).toBeEnabled();
     expect(screen.getByLabelText("Final QA")).toBeDisabled();
-    expect(screen.getByLabelText("Deploy")).toBeDisabled();
+    expect(screen.getByLabelText("Smoke run (start the app, check it, stop it)")).toBeDisabled();
   });
   expect(form.get("stop_after")).toBe("merge");
 });
@@ -151,14 +152,14 @@ test("Run until disables the options it excludes", async () => {
   renderPage();
   const sel = screen.getByLabelText("Run until");
   await userEvent.selectOptions(sel, "review");
-  for (const n of ["Push to remote", "Final QA", "Deploy"]) expect(screen.getByLabelText(n)).toBeDisabled();
+  for (const n of ["Push task branches (for GitHub review)", "Final QA", "Smoke run (start the app, check it, stop it)"]) expect(screen.getByLabelText(n)).toBeDisabled();
   expect(screen.getByText("This run stops before merging.")).toBeInTheDocument();
   await userEvent.selectOptions(sel, "merge");
-  expect(screen.getByLabelText("Push to remote")).toBeEnabled();
+  expect(screen.getByLabelText("Push task branches (for GitHub review)")).toBeEnabled();
   expect(screen.getByLabelText("Final QA")).toBeDisabled();
-  expect(screen.getByLabelText("Deploy")).toBeDisabled();
+  expect(screen.getByLabelText("Smoke run (start the app, check it, stop it)")).toBeDisabled();
   await userEvent.selectOptions(sel, "full");
-  expect(screen.getByLabelText("Deploy")).toBeEnabled();
+  expect(screen.getByLabelText("Smoke run (start the app, check it, stop it)")).toBeEnabled();
 });
 
 // ---- GitHub source
@@ -253,10 +254,10 @@ test("review checkbox: disabled with a reason until a repo is picked, then check
   await pickRepo("octo/app");
   expect(screen.getByLabelText(REVIEW)).toBeEnabled();
   expect(screen.getByLabelText(REVIEW)).toBeChecked();
-  await userEvent.click(screen.getByLabelText("Push to remote"));
+  await userEvent.click(screen.getByLabelText("Push task branches (for GitHub review)"));
   expect(screen.getByLabelText(REVIEW)).toBeDisabled();
-  expect(screen.getByText("Turn on Push to remote to review on GitHub")).toBeInTheDocument();
-  await userEvent.click(screen.getByLabelText("Push to remote"));
+  expect(screen.getByText("Turn on Push task branches to review on GitHub")).toBeInTheDocument();
+  await userEvent.click(screen.getByLabelText("Push task branches (for GitHub review)"));
   await userEvent.selectOptions(screen.getByLabelText("Run until"), "plan");
   expect(screen.getByLabelText(REVIEW)).toBeDisabled();
   expect(screen.getByText("Not available when the run stops before development")).toBeInTheDocument();
@@ -355,7 +356,7 @@ test("Review mode: Push unchecked earlier no longer blocks review; push is not s
   await connectedPage();
   await userEvent.type(screen.getByLabelText("Problem statement"), "Build X");
   await pickRepo("octo/app");
-  await userEvent.click(screen.getByLabelText("Push to remote"));
+  await userEvent.click(screen.getByLabelText("Push task branches (for GitHub review)"));
   await userEvent.selectOptions(screen.getByLabelText("Run until"), "review");
   expect(screen.getByLabelText(REVIEW)).toBeEnabled();
   await userEvent.click(screen.getByLabelText(REVIEW));
@@ -369,7 +370,7 @@ test("Review mode: Push unchecked earlier no longer blocks review; push is not s
 test("toggles excluded by Run until are never sent", async () => {
   const form = await submitWith(async () => {
     await userEvent.click(screen.getByLabelText("Final QA"));
-    await userEvent.click(screen.getByLabelText("Deploy"));
+    await userEvent.click(screen.getByLabelText("Smoke run (start the app, check it, stop it)"));
     await userEvent.selectOptions(screen.getByLabelText("Run until"), "merge");
   });
   expect(form.get("stop_after")).toBe("merge");

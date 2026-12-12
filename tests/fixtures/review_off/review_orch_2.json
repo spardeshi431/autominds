@@ -2,5 +2,10 @@
   "verdict": "approve",
   "items": [],
   "test_modifications": [],
-  "summary": "ok"
+  "summary": "ok",
+  "model": "glm-4.7",
+  "requested_model": "glm-4.7",
+  "developer_model": "qwen3-coder",
+  "self_review": false,
+  "unavailable": false
 }

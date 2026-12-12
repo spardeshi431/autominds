@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from autominds.artifacts import Plan, PlanTask, Spec
+from autominds.artifacts import Plan, PlanTask, Requirement, Spec
 from autominds.config import Limits
 from autominds.events import EventType
 from autominds.prompts import render
 from autominds.stations.base import RunContext
-from autominds.workspace.repomap import RepoMap
+from autominds.workspace.repomap import _LANG, ASSET_LANG, RepoMap
+from autominds.workspace.testdiff import is_test_file
 
 AGENT = "planner"
 MAX_REASKS = 2
@@ -29,21 +30,118 @@ def _norm(p: str) -> str:
 
 def changed_items(old: Spec, new: Spec) -> tuple[list[str], list[str]]:
     """(AC ids, contract ids) that a change request added or changed: new ids, or a different
-    text (AC) / kind or value (contract). Removed ACs are not listed."""
+    text (AC) / kind, value or detail (contract). Removed ACs are not listed (removed_acs)."""
     old_ac = {a.id: a for a in old.acceptance}
     acs = [a.id for a in new.active_acs()
            if a.id not in old_ac or old_ac[a.id].text != a.text
            or old_ac[a.id].status == "removed"]
     old_c = {c.id: c for c in old.contract}
     contract = [c.id for c in new.contract
-                if c.id not in old_c or (old_c[c.id].kind, old_c[c.id].value) != (c.kind, c.value)]
+                if c.id not in old_c
+                or (old_c[c.id].kind, old_c[c.id].value, old_c[c.id].detail)
+                != (c.kind, c.value, c.detail)]
     return acs, contract
 
 
+def removed_acs(old: Spec, new: Spec) -> list[str]:
+    """ACs active in `old` that `new` removed (marked removed, or dropped altogether)."""
+    active = {a.id for a in new.active_acs()}
+    return [a.id for a in old.active_acs() if a.id not in active]
+
+
+# ------------------------------------------------------------------ requirement surfaces
+
+_UI_EXT = {*ASSET_LANG, ".vue", ".svelte", ".jsx", ".tsx"}
+_UI_DIRS = {"web", "ui", "frontend", "client", "static", "public", "templates", "template",
+            "views", "components", "pages", "assets", "www", "site", "app"}
+_SOURCE_EXT = set(_LANG) | {".c", ".cc", ".cpp", ".h", ".cs", ".php", ".scala", ".swift",
+                            ".ex", ".exs", ".sh", ".sql"}
+_DATA_EXT = {".sql", ".json", ".yaml", ".yml", ".csv", ".toml", ".xml", ".parquet", ".avro"}
+_DATA_DIRS = {"migrations", "migration", "schema", "schemas", "db", "data", "models", "sql"}
+_INFRA_EXT = {".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".json", ".tf", ".hcl", ".env",
+              ".sh", ".properties", ".xml", ".mod", ".gradle", ".kts"}
+_INFRA_NAMES = {"dockerfile", "makefile", "procfile", "docker-compose.yml", "go.mod",
+                "package.json", "pyproject.toml", "pom.xml", "requirements.txt", "setup.py",
+                "setup.cfg", "justfile", "taskfile.yml"}
+_INFRA_DIRS = {".github", "deploy", "deployment", "infra", "k8s", "helm", "charts", "terraform",
+               "ops", "config", "configs", ".circleci", "ci", "scripts"}
+_DOC_EXT = {".md", ".rst", ".txt", ".adoc", ".markdown"}
+
+
+def _ui_dirs(repo_map: RepoMap | None) -> set[str]:
+    """Folders that already hold the repo's web assets and templates (a Go embed's folder)."""
+    if repo_map is None:
+        return set()
+    dirs = {str(PurePosixPath(a).parent) for a in repo_map.assets()}
+    for e in repo_map.embeds:
+        folder, _, pattern = e.partition(": ")
+        dirs.add(str(PurePosixPath(folder) / pattern.split()[0].split("*")[0].rstrip("/")))
+    return {d for d in dirs if d not in {"", "."}}
+
+
+def touches_surface(path: str, surface: str, ui_dirs: set[str] = frozenset()) -> bool | None:
+    """Whether a file plausibly belongs to a requirement's surface; None when the surface is
+    unknown or `other` (no check)."""
+    p = PurePosixPath(_norm(path))
+    ext, name = p.suffix.lower(), p.name.lower()
+    parts = {x.lower() for x in p.parts[:-1]}
+    source = ext in _SOURCE_EXT
+    if surface == "ui":
+        return (ext in _UI_EXT
+                or (ext in {".js", ".ts", ".mjs"} and bool(parts & _UI_DIRS))
+                or any(str(p).startswith(f"{d}/") for d in ui_dirs))
+    if surface in {"http_api", "cli", "library"}:
+        return source and not is_test_file(str(p))
+    if surface == "job":
+        return source or ext in _INFRA_EXT or name in _INFRA_NAMES
+    if surface == "data":
+        return source or ext in _DATA_EXT or bool(parts & _DATA_DIRS)
+    if surface == "infra":
+        return (ext in _INFRA_EXT or name in _INFRA_NAMES or name.startswith(("dockerfile", ".env"))
+                or bool(parts & _INFRA_DIRS))
+    if surface == "docs":
+        return ext in _DOC_EXT or bool(parts & {"docs", "doc"})
+    if surface == "tests":
+        return is_test_file(str(p)) or source
+    return None
+
+
+_SURFACE_HINT = {
+    "ui": "pages, templates, styles or components (e.g. .html, .css, .tsx, .vue, templates/, "
+          "static/)",
+    "http_api": "source files with the handlers", "cli": "source files with the commands",
+    "library": "source files", "job": "source or scheduler/config files",
+    "data": "source, schema, migration or data files",
+    "infra": "build, deploy or configuration files", "docs": "documentation files",
+    "tests": "test files",
+}
+
+
+def _requirement_errors(r: Requirement, tasks: list[PlanTask], ui_dirs: set[str]) -> list[str]:
+    acs = set(r.ac)
+    covering = [t for t in tasks if acs & set(t.acceptance)]
+    missing = sorted(acs - {a for t in tasks for a in t.acceptance})
+    if missing:
+        return [f"requirement {r.id} ({r.text[:80]!r}) is not delivered: {', '.join(missing)} "
+                "has no task"]
+    if touches_surface("x", r.surface, ui_dirs) is None or not covering:
+        return []
+    if any(touches_surface(f, r.surface, ui_dirs) for t in covering
+           for f in [*t.files, *t.new_files]):
+        return []
+    ids = ", ".join(str(t.id) for t in covering)
+    return [f"requirement {r.id} ({r.text[:80]!r}) is on the {r.surface} surface, but no task "
+            f"covering its ACs (tasks {ids}) touches {_SURFACE_HINT[r.surface]}: add those files "
+            "to a task's `files`/`new_files`, or add a task that builds them"]
+
+
 def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield: bool,
-                  done_ids: set[int] = frozenset(), old_spec: Spec | None = None) -> list[str]:
+                  done_ids: set[int] = frozenset(), old_spec: Spec | None = None,
+                  repo_map: RepoMap | None = None) -> list[str]:
     """With `done_ids` (a replan) only the remaining tasks count against the task limits, and
-    with `old_spec` every added or changed AC and contract item needs a remaining task."""
+    with `old_spec` every added or changed AC and contract item needs a remaining task. Every
+    requirement's ACs need tasks, and one of those tasks must touch files of the requirement's
+    surface (no check for `other`)."""
     errors: list[str] = []
     tasks = plan.tasks
     remaining = [t for t in tasks if t.id not in done_ids]
@@ -92,6 +190,9 @@ def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield
     for c in spec.contract:
         if c.id not in covered_c:
             errors.append(f"contract item {c.id} ({c.value}) is not assigned to any task")
+    ui_dirs = _ui_dirs(repo_map)
+    for r in spec.requirements:
+        errors += _requirement_errors(r, tasks, ui_dirs)
     if old_spec is not None:
         acs, contract = changed_items(old_spec, spec)
         open_ac = {a for t in remaining for a in t.acceptance}
@@ -113,7 +214,7 @@ def validate_plan(plan: Plan, spec: Spec, repo: Path, limits: Limits, greenfield
 
 def _ask_validated(ctx: RunContext, agent_messages: list[dict], spec: Spec, greenfield: bool,
                    done_ids: set[int], fixup=None, old_spec: Spec | None = None,
-                   prompt_name: str = "planner") -> Plan:
+                   prompt_name: str = "planner", repo_map: RepoMap | None = None) -> Plan:
     limits = ctx.cfg.factory.limits
     messages = list(agent_messages)
     errors: list[str] = []
@@ -122,7 +223,8 @@ def _ask_validated(ctx: RunContext, agent_messages: list[dict], spec: Spec, gree
                             prompt_name=prompt_name)
         if fixup:
             plan = fixup(plan)
-        errors = validate_plan(plan, spec, ctx.workdir, limits, greenfield, done_ids, old_spec)
+        errors = validate_plan(plan, spec, ctx.workdir, limits, greenfield, done_ids, old_spec,
+                               repo_map)
         if not errors:
             return plan
         if attempt < MAX_REASKS:
@@ -147,7 +249,8 @@ def run_planner(ctx: RunContext, spec: Spec, context_md: str, repo_map: RepoMap,
                     repo_map=repo_map.render(8000), greenfield=greenfield,
                     min_tasks=limits.plan_min_tasks, max_tasks=limits.plan_max_tasks,
                     schema=json.dumps(Plan.model_json_schema()))
-    plan = _ask_validated(ctx, [{"role": "user", "content": prompt}], spec, greenfield, set())
+    plan = _ask_validated(ctx, [{"role": "user", "content": prompt}], spec, greenfield, set(),
+                          repo_map=repo_map)
     for t in plan.tasks:
         _task_row(ctx, t)
     ctx.write_artifact("plan.json", plan)
@@ -165,15 +268,24 @@ def _spec_diff(old: Spec, new: Spec) -> str:
             lines.append(f"+ {a.id}: {a.text}")
         elif o.text != a.text or o.status != a.status:
             lines.append(f"~ {a.id} [{a.status}]: {a.text}")
+    new_ac = {a.id for a in new.acceptance}
+    lines += [f"- {i} [deleted]: {old_ac[i].text}" for i in old_ac if i not in new_ac]
     old_c = {c.id: c for c in old.contract}
     for c in new.contract:
         o = old_c.get(c.id)
+        detail = f" - {c.detail}" if c.detail else ""
         if o is None:
-            lines.append(f"+ {c.id}: {c.value}")
-        elif o.value != c.value or o.ac != c.ac:
-            lines.append(f"~ {c.id}: {c.value}")
+            lines.append(f"+ {c.id} [{c.kind}]: {c.value}{detail}")
+        elif (o.kind, o.value, o.detail, o.ac) != (c.kind, c.value, c.detail, c.ac):
+            lines.append(f"~ {c.id} [{c.kind}]: {c.value}{detail}")
     for cid in old_c.keys() - {c.id for c in new.contract}:
         lines.append(f"- {cid}: {old_c[cid].value}")
+    old_r = {r.id: r for r in old.requirements}
+    for r in new.requirements:
+        o = old_r.get(r.id)
+        if o is None or (o.text, o.ac, o.surface) != (r.text, r.ac, r.surface):
+            mark = "+" if o is None else "~"
+            lines.append(f"{mark} {r.id} [{r.surface}] ({', '.join(r.ac)}): {r.text}")
     return "\n".join(lines) or "(no change)"
 
 
@@ -227,10 +339,15 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
         return Plan(version=plan.version + 1, tasks=sorted(merged, key=lambda t: t.id))
 
     new_plan = _ask_validated(ctx, [{"role": "user", "content": prompt}], new,
-                              greenfield, done_ids, fixup, old_spec=old, prompt_name="replan")
+                              greenfield, done_ids, fixup, old_spec=old, prompt_name="replan",
+                              repo_map=repo_map)
     new_plan.version = plan.version + 1
 
     present = {t.id for t in new_plan.tasks}
+    acs, contract = changed_items(old, new)
+    touched = set(acs) | set(contract)
+    reopen = {t.id for t in new_plan.tasks if t.id in old_pending
+              and (touched & {*t.acceptance, *t.contract_items} or t != old_by_id[t.id])}
     for i in old_pending - present:
         ctx.db.execute("UPDATE tasks SET status='skipped', blocked_reason='dropped by replan' "
                        "WHERE run_id=? AND id=?", (ctx.run_id, i))
@@ -241,9 +358,13 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
             ctx.db.execute("UPDATE tasks SET title=?, kind=?, goal=?, spec_json=? "
                            "WHERE run_id=? AND id=?",
                            (t.title, t.kind, t.goal, t.model_dump_json(), ctx.run_id, t.id))
-            # a task the new plan keeps runs again (a freeze or a missing dependency skipped it)
+            # a task the new plan keeps runs again (a freeze or a missing dependency skipped
+            # it); a blocked one too when the change request touches its ACs or contract items
+            statuses = ("skipped", "blocked") if t.id in reopen else ("skipped",)
+            marks = ",".join("?" for _ in statuses)
             ctx.db.execute("UPDATE tasks SET status='pending', blocked_reason=NULL "
-                           "WHERE run_id=? AND id=? AND status='skipped'", (ctx.run_id, t.id))
+                           f"WHERE run_id=? AND id=? AND status IN ({marks})",
+                           (ctx.run_id, t.id, *statuses))
         else:
             _task_row(ctx, t)
 
@@ -264,3 +385,36 @@ def replan(ctx: RunContext, old: Spec, new: Spec, plan: Plan, done_ids: set[int]
                  before=before, after=after)
     ctx.agent(AGENT, "idle")
     return new_plan
+
+
+CR_RECORD = "change_requests.json"
+
+
+def cr_record(ctx: RunContext, cr_id: int, spec_version: int,
+              plan_version: int | None) -> dict:
+    """What one applied change request changed: the ACs it added or changed, the ACs it removed
+    and its contract items (diff of spec v-1 and v), appended to change_requests.json for final
+    QA. A request folded into the first spec (v1) has no earlier spec: every active AC."""
+    def load(v: int) -> Spec | None:
+        try:
+            return Spec.model_validate_json(ctx.read_artifact(f"spec_v{v}.json"))
+        except (FileNotFoundError, ValueError):
+            return None
+
+    new, old = load(spec_version), load(spec_version - 1) if spec_version > 1 else None
+    if new is None:
+        acs, removed, contract = [], [], []
+    elif old is None:
+        acs, removed, contract = [a.id for a in new.active_acs()], [], [c.id for c in new.contract]
+    else:
+        acs, contract = changed_items(old, new)
+        removed = removed_acs(old, new)
+    record = {"cr_id": cr_id, "spec_version": spec_version, "plan_version": plan_version,
+              "acs": acs, "removed_acs": removed, "contract": contract,
+              "initial_spec": spec_version <= 1}
+    try:
+        records = [r for r in json.loads(ctx.read_artifact(CR_RECORD)) if r.get("cr_id") != cr_id]
+    except (FileNotFoundError, ValueError):
+        records = []
+    ctx.write_artifact(CR_RECORD, json.dumps([*records, record], indent=2))
+    return record

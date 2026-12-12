@@ -12,13 +12,15 @@ from autominds.db import now_iso
 from autominds.events import EventType
 from autominds.github.connection import load_token
 from autominds.github.git_auth import GITHUB_TOKEN_RE
+from autominds.metrics import DONE
 from autominds.workspace.shell import CmdResult, CommandDenied
 from autominds.stations.base import RunContext
 from autominds.stations.scout import MANIFESTS
 from autominds.workspace.detect import Commands
 from autominds.workspace.git import SCRATCH_EXCLUDES, Git
 from autominds.workspace.testdiff import TestChanges, analyze_test_changes, check_contract
-from autominds.workspace.testparse import TestResult, clear_reports, parse_test_output
+from autominds.workspace.testparse import (GO_PACKAGE_FAILED, TestResult, clear_reports,
+                                           parse_test_output)
 
 # a same-size rewrite within one second must never run a stale .pyc
 NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -36,6 +38,7 @@ SECRET_PATTERNS = {
 OUTPUT_TAIL = 6000
 FAILING_SHOWN = 20
 LINT_OUTPUT_TAIL = 3000
+LINT_BASELINE_EVENT = "gate.lint_baseline"
 
 
 class GateResult(BaseModel):
@@ -99,7 +102,7 @@ def _merged_contract_items(ctx: RunContext, task: PlanTask) -> set[str]:
             items = set(json.loads(row["spec_json"]).get("contract_items") or [])
         except ValueError:
             continue
-        if row["status"] in ("merged", "reviewed"):
+        if row["status"] in DONE:
             merged |= items
         elif row["blocked_reason"] != "dropped by replan":
             open_ |= items
@@ -110,16 +113,45 @@ def _describe(item: ContractItem) -> str:
     return f"{item.id} [{item.kind}] {item.value}"
 
 
+def lint_baseline(ctx: RunContext, commands: Commands, sha: str | None, task_id: int | None = None,
+                  run: bool = False) -> bool | None:
+    """Did the lint command pass on commit `sha` (the task's start)? Cached per sha in a
+    `gate.lint_baseline` event. With `run` (the checkout is clean at `sha`) an unknown sha is
+    linted now; otherwise unknown is None."""
+    if not commands.lint or not sha:
+        return None
+    for row in ctx.db.query("SELECT payload_json FROM events WHERE run_id=? AND type=? "
+                            "ORDER BY id DESC", (ctx.run_id, LINT_BASELINE_EVENT)):
+        data = json.loads(row["payload_json"] or "{}")
+        if data.get("sha") == sha and data.get("lint") == commands.lint:
+            return data.get("ok")
+    if not run:
+        return None
+    try:
+        res = ctx.shell.run(ctx.run_id, AGENT, commands.lint, ctx.workdir, task_id=task_id,
+                            timeout_s=ctx.cfg.factory.limits.command_timeout_s, env=NO_BYTECODE)
+    except CommandDenied:
+        return None
+    ok = res.exit_code == 0 and not res.timed_out
+    ctx.bus.emit(ctx.run_id, LINT_BASELINE_EVENT, AGENT,
+                 f"lint baseline at {sha[:8]}: {'ok' if ok else 'failing'}", task_id=task_id,
+                 sha=sha, lint=commands.lint, ok=ok)
+    return ok
+
+
 def run_gate(ctx: RunContext, task: PlanTask, spec: Spec, commands: Commands, base_ref: str,
-             before: TestResult | None, baseline: TestResult | None) -> GateResult:
+             before: TestResult | None, baseline: TestResult | None,
+             baseline_lint_ok: bool | None = None) -> GateResult:
+    """`baseline_lint_ok`: whether lint passed where the task started (None: unknown); a lint
+    failure fails the gate only when it did."""
     ctx.agent(AGENT, "working", "gate checks", task.id)
     try:
-        return _run(ctx, task, spec, commands, base_ref, before, baseline)
+        return _run(ctx, task, spec, commands, base_ref, before, baseline, baseline_lint_ok)
     finally:
         ctx.agent(AGENT, "idle", "", task.id)
 
 
-def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
+def _run(ctx, task, spec, commands, base_ref, before, baseline, baseline_lint_ok) -> GateResult:
     limits = ctx.cfg.factory.limits
     git = Git(ctx.shell, ctx.run_id, ctx.workdir, agent=AGENT)
     git.exclude(SCRATCH_EXCLUDES)
@@ -152,6 +184,8 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
                 reasons.append("the build failed")
     lint_res = sh(commands.lint, "lint") if commands.lint else None
     lint_ok = None if lint_res is None else lint_res.exit_code == 0
+    if lint_ok is False and baseline_lint_ok is True:
+        reasons.append("lint failed (it passed before this change)")
 
     tests: TestResult | None = None
     output, new_failures, tests_added = "", [], 0
@@ -174,6 +208,10 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
             tests_added = tests.total - (before.total if before else 0)
             if new_failures:
                 reasons.append(f"new test failures: {len(new_failures)}")
+            broken = [f.removesuffix(GO_PACKAGE_FAILED) for f in new_failures
+                      if f.endswith(GO_PACKAGE_FAILED)]
+            if broken:  # its tests never ran: a non-zero baseline exit code does not excuse it
+                reasons.append("packages failed to build or set up: " + ", ".join(broken))
             nfail = tests.failed + tests.errors
             base_nfail = (baseline.failed + baseline.errors) if baseline else 0
             if tests.parsed_from == "exit_code" and tests.exit_code != 0:
@@ -225,6 +263,8 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
         failure_text += "\n\nFailing tests:\n" + "\n".join(tests.failing[:FAILING_SHOWN])
     if output:
         failure_text += "\n\nTest output (tail):\n" + output[-OUTPUT_TAIL:]
+    if lint_ok is False and baseline_lint_ok is True and lint_res is not None:
+        failure_text += "\n\nLint output (tail):\n" + lint_res.output[-LINT_OUTPUT_TAIL:]
 
     result = GateResult(
         passed=not reasons, reasons=reasons, tests=tests, new_failures=new_failures,

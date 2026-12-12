@@ -48,6 +48,7 @@ def test_minutes_left_and_time_zone_handling():
 
 # ---------------------------------------------------------------- orchestrator hooks
 
+from tests.delivery_helpers import approve_push, pushes_approved  # noqa: E402
 from tests.orch_helpers import (  # noqa: E402
     GOOD_ADD, KOLKATA, MORNING, MUL, SUB, _events, _plan, _task, _tasks, orch_env,  # noqa: F401
 )
@@ -109,6 +110,7 @@ def test_wind_down_gives_one_more_attempt_then_parks(orch_env):
 
 def test_final_phase_parks_in_flight_task_and_pushes(orch_env):
     env = orch_env
+    pushes_approved(env)  # in-run pushes need an approved push
     _set_time(env, 14, 0)
     _after_first_hands_call(env, 15, 25)
     rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
@@ -129,6 +131,7 @@ def test_final_phase_parks_in_flight_task_and_pushes(orch_env):
 
 def test_frozen_run_does_no_hands_no_qa_no_deploy_but_reports(orch_env):
     env = orch_env
+    pushes_approved(env)  # in-run pushes need an approved push
     _set_time(env, 15, 40)
     rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
     assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
@@ -160,6 +163,7 @@ def test_hands_timeout_never_runs_into_the_final_phase(orch_env):
 
 def test_checkpoint_pushes_target_once(orch_env):
     env = orch_env
+    pushes_approved(env)  # in-run pushes need an approved push
     _set_time(env, 13, 35)
     rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
     assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
@@ -229,6 +233,7 @@ def test_context_ignores_event_date_only_for_per_run_overrides(orch_env):
 
 def test_final_push_when_the_run_ends_in_wind_down(orch_env):
     env = orch_env
+    pushes_approved(env)  # in-run pushes need an approved push
     _set_time(env, 14, 0)
     _after_first_hands_call(env, 15, 5)
     rid, status = env.run(_plan(_task(1), _task(2)), {(1, 0): MUL, (2, 0): SUB})
@@ -238,6 +243,7 @@ def test_final_push_when_the_run_ends_in_wind_down(orch_env):
 
 def test_final_push_when_the_report_raises(orch_env, monkeypatch):
     env = orch_env
+    pushes_approved(env)  # in-run pushes need an approved push
     _set_time(env, 14, 0)
 
     def boom(ctx):
@@ -251,15 +257,21 @@ def test_final_push_when_the_report_raises(orch_env, monkeypatch):
     assert _final_pushes(env, rid) == [{"pushed": True}] * 4
 
 
-def test_push_disabled_makes_no_push_calls(orch_env, monkeypatch):
+def test_no_approved_push_makes_no_push_calls(orch_env, monkeypatch):
+    """Even a run whose delivery asks for a push pushes nothing by itself until a person
+    approves it: the merges stay on the local target and a push request awaits approval."""
+    from autominds.runoptions import RunOptions
     env = orch_env
+    env.approve_pushes = False  # this test is about the run without an approval
     _set_time(env, 13, 35)
-    env.cfg.factory.push = False
+    env.cfg.factory.push = True  # the task-branch permission never pushes the target
     calls = _count_pushes(monkeypatch)
-    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL}, options=RunOptions(delivery="push"))
     assert status == "done" and calls == []
     cps = _events(env, rid, "checkpoint")
-    assert [c["payload"] for c in cps] == [{"pushed": False, "reason": "push disabled"}]
+    assert [c["payload"] for c in cps] == [{"pushed": False, "reason": "push not approved"}]
+    rows = env.db.query("SELECT kind, status, requested_by FROM deliveries WHERE run_id=?", (rid,))
+    assert rows == [{"kind": "push", "status": "awaiting_approval", "requested_by": "factory"}]
     assert _final_pushes(env, rid) == []
     assert env.db.one("SELECT push_failing FROM runs WHERE id=?", (rid,))["push_failing"] == 0
 
@@ -303,6 +315,7 @@ def test_checkpoint_resume_safe_with_a_fresh_clock(orch_env, monkeypatch):
 
 def test_failed_checkpoint_push_is_retried_at_a_later_boundary(orch_env, monkeypatch):
     env = orch_env
+    pushes_approved(env)  # in-run pushes need an approved push
     _set_time(env, 13, 35)
     _after_first_hands_call(env, 13, 37)
     _count_pushes(monkeypatch, fail_first=1)  # the checkpoint push is the first push call
@@ -388,7 +401,8 @@ def test_wind_down_merges_gate_passing_work_instead_of_another_round(orch_env):
     _after_first_hands_call(env, 15, 5)
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL}, reviews=[CHANGES])
     assert status == "done", env.db.one("SELECT error FROM runs WHERE id=?", (rid,))["error"]
-    assert _tasks(env, rid)[1]["status"] == "merged"
+    # merged to keep the green work, flagged: its review items are still open
+    assert _tasks(env, rid)[1]["status"] == "merged_with_issues"
     assert [c["task_id"] for c in env.hands.calls] == [1]  # no second round in the wind-down
     assert [e for e in _events(env, rid, "decision") if e["summary"] == "merged with open review items"]
 
@@ -397,6 +411,7 @@ def test_failed_push_is_retried_at_a_boundary_a_minute_later(orch_env, monkeypat
     """A2-I3: a push that failed after a merge is retried within minutes, not only at the end."""
     from datetime import timedelta
     env = orch_env
+    pushes_approved(env)  # in-run pushes need an approved push
     _set_time(env, 11, 0)
     calls, real_push = [], Git.push
 
@@ -428,6 +443,7 @@ def test_final_push_retries_until_it_lands(orch_env, monkeypatch):
     env = orch_env
     _set_time(env, 11, 0)
     rid = env.orch.create_run("p", str(env.remote))
+    approve_push(env.db, rid)
     ctx = env.orch._context(env.orch._run_row(rid))
     ctx.git.clone(str(env.remote))
     env.db.update("runs", {"id": rid}, push_failing=1)

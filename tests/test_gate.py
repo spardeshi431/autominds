@@ -266,3 +266,49 @@ def test_exit_code_only_parse_fails(gate_env):
     _add_mul(gate_env)
     r = gate_env.gate(commands=_commands(test="echo nothing parseable; exit 1", test_report=None))
     assert "tests failed but the failing list is unknown" in r.reasons
+
+
+def test_lint_failure_fails_only_when_the_baseline_lint_passed(gate_env):
+    _add_mul(gate_env)
+    lint = _commands(lint="echo lint-complaint; false")
+    assert gate_env.gate(commands=lint, baseline_lint_ok=None).passed  # unknown baseline
+    assert gate_env.gate(commands=lint, baseline_lint_ok=False).passed  # already failing
+    r = gate_env.gate(commands=lint, baseline_lint_ok=True)
+    assert not r.passed and "lint failed (it passed before this change)" in r.reasons
+    assert "Lint output (tail):\nlint-complaint" in r.failure_text
+
+
+def test_lint_baseline_is_cached_per_sha(gate_env):
+    from autominds.stations.gate import lint_baseline
+    ctx, sha = gate_env.ctx, gate_env.base
+    ok = _commands(lint="true")
+    assert lint_baseline(ctx, ok, sha) is None  # not known and not asked to run
+    assert lint_baseline(ctx, ok, sha, run=True) is True
+    assert lint_baseline(ctx, ok, sha) is True  # from the event
+    assert lint_baseline(ctx, _commands(lint="false"), sha, run=True) is False  # other command
+    assert lint_baseline(ctx, _commands(), sha, run=True) is None  # no lint command
+    events = ctx.db.query("SELECT 1 FROM events WHERE type='gate.lint_baseline'")
+    assert len(events) == 2
+
+
+GO_BUILD_FAIL = "\n".join([
+    '{"Action":"run","Package":"m/a","Test":"TestOld"}',
+    '{"Action":"pass","Package":"m/a","Test":"TestOld"}',
+    '{"Action":"pass","Package":"m/a"}',
+    '{"Action":"output","Package":"m/b","Output":"FAIL\\tm/b [build failed]\\n"}',
+    '{"Action":"fail","Package":"m/b"}'])
+
+
+def test_go_package_failure_fails_even_with_a_failing_baseline(gate_env):
+    from autominds.workspace.testparse import TestResult
+    _add_mul(gate_env)
+    out = gate_env.repo / "go.out"
+    out.write_text(GO_BUILD_FAIL + "\n")
+    gate_env.git.exclude(["go.out"])
+    base = TestResult(passed=1, failed=1, errors=0, skipped=0, total=2, failing=["TestFlaky"],
+                      parsed_from="go", exit_code=1)
+    r = gate_env.gate(commands=_commands(test="cat go.out; exit 1", test_report=None),
+                      baseline=base, before=base)
+    assert not r.passed
+    assert "packages failed to build or set up: m/b" in r.reasons
+    assert r.tests.failing == ["m/b [package failed]"]

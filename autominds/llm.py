@@ -7,11 +7,21 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from autominds.config import ModelsConfig, UnknownModel
+from autominds.config import ModelNotAllowed, ModelsConfig, UnknownModel
 from autominds.events import EventType
+from autominds.gateway import usage as U
 from autominds.gateway.core import AGENT_ROLE, Gateway
 
 T = TypeVar("T", bound=BaseModel)
+
+JSON_MAX_TOKENS = 16384  # reasoning models spend most of a small budget before the JSON starts
+JSON_MAX_TOKENS_CAP = 32768  # ceiling when a cut-off reply is asked for again
+MIN_OUTPUT_TOKENS = 1024  # never ask for less, even when the prompt nearly fills the context
+PROMPT_MARGIN_TOKENS = 512  # the prompt estimate is rough (4 characters a token)
+_TRUNCATED = (
+    "Your previous reply was cut off at the output token limit before the JSON was complete. "
+    "Reply again with only the complete JSON matching the required schema. Keep free-text "
+    "fields short and do not explain or think aloud outside the JSON.")
 
 _FENCE = re.compile(r"```(?:json|JSON)?[ \t]*\n?(.*?)```", re.DOTALL)
 _OPEN_TO_CLOSE = {"{": "}", "[": "]"}
@@ -89,20 +99,46 @@ class LLM:
             model = self.models.models.get(ladder[0]) if ladder else None
             return model is not None and model.json_mode
 
+    def _output_cap(self, model_key: str, messages: list[dict] | None = None) -> int:
+        """Largest output budget to ask a model for: at most three quarters of its (real) context
+        window, and no more than what the prompt leaves of it."""
+        try:
+            context = self.models.resolve(model_key)[0].context
+        except (UnknownModel, ModelNotAllowed):  # the gateway decides where the call goes
+            return JSON_MAX_TOKENS_CAP
+        cap = min(JSON_MAX_TOKENS_CAP, context * 3 // 4)
+        if messages:
+            room = context - U.estimate_tokens(U.prompt_text({"messages": messages}))
+            cap = min(cap, max(MIN_OUTPUT_TOKENS, room - PROMPT_MARGIN_TOKENS))
+        return cap
+
     def _call(self, agent: str, messages: list[dict], task_id: int | None, model_key: str,
               max_tokens: int, temperature: float | None, json_mode: bool = False,
               prompt_name: str | None = None) -> str:
+        return self._complete(agent, messages, task_id, model_key, max_tokens, temperature,
+                              json_mode, prompt_name)[0]
+
+    def _complete(self, agent: str, messages: list[dict], task_id: int | None, model_key: str,
+                  max_tokens: int, temperature: float | None, json_mode: bool = False,
+                  prompt_name: str | None = None,
+                  served: dict | None = None) -> tuple[str, str | None]:
+        """-> (content, finish_reason); finish_reason "length" means the reply was cut off.
+        `served` receives the key of the model that answered (the gateway may fall back)."""
         body: dict = {"model": model_key, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             body["temperature"] = temperature
         if json_mode and self._json_mode(agent, model_key):
             body["response_format"] = {"type": "json_object"}
-        extra = {"prompt_name": prompt_name} if prompt_name else {}  # provenance, never in the body
+        extra: dict = {"prompt_name": prompt_name} if prompt_name else {}  # never in the body
+        if served is not None:
+            extra["served"] = served
         resp = self.gateway.chat(self.run_id, agent, task_id, body, **extra)
         try:
-            return resp["choices"][0]["message"].get("content") or ""
+            choice = resp["choices"][0]
+            reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+            return choice["message"].get("content") or "", reason
         except (KeyError, IndexError, TypeError, AttributeError):
-            return ""  # an empty reply: JSON callers re-ask with the parse error
+            return "", None  # an empty reply: JSON callers re-ask with the parse error
 
     def _default_key(self, agent: str) -> str:
         ladder = self.models.ladder(AGENT_ROLE[agent])
@@ -119,21 +155,36 @@ class LLM:
                           prompt_name=prompt_name)
 
     def _attempt(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None,
-                 key: str, max_tokens: int,
-                 prompt_name: str | None = None) -> tuple[T | None, str, list[str]]:
-        """Up to two calls on one model, the second carrying the errors. -> (result, raw, errors)"""
+                 key: str, max_tokens: int, prompt_name: str | None = None
+                 ) -> tuple[T | None, str, list[str], str]:
+        """Up to two calls on one model, the second carrying the errors.
+        -> (result, raw, errors, key of the model that answered)
+
+        A reply cut off at the token limit is not replayed (its errors would only describe the
+        cut): the second call repeats the original messages with a larger budget instead. When
+        the gateway had to fall back, the second call goes to the model that answered."""
         msgs = list(messages)
         raw = ""
         errors: list[str] = []
+        max_tokens = min(max_tokens, self._output_cap(key, messages))
         for n in range(2):
-            raw = self._call(agent, msgs, task_id, key, max_tokens, 0.2, json_mode=True,
-                             prompt_name=prompt_name)
+            served: dict = {}
+            raw, reason = self._complete(agent, msgs, task_id, key, max_tokens, 0.2,
+                                         json_mode=True, prompt_name=prompt_name, served=served)
+            key = served.get("model_key") or key
             try:
-                return schema.model_validate(extract_json(raw)), raw, ""
+                return schema.model_validate(extract_json(raw)), raw, "", key
             except ValidationError as e:
                 errors = [f"{'.'.join(map(str, d['loc'])) or '(root)'}: {d['msg']}" for d in e.errors()]
             except ValueError as e:
                 errors = [f"Reply is not valid JSON: {e}"]
+            if reason == "length":
+                errors = [f"reply cut off at max_tokens={max_tokens}", *errors]
+                if n == 0:
+                    max_tokens = max(max_tokens, min(max_tokens * 2,
+                                                     self._output_cap(key, messages)))
+                    msgs = list(messages) + [{"role": "user", "content": _TRUNCATED}]
+                continue
             if n == 0:
                 msgs = msgs + [
                     {"role": "assistant", "content": raw},
@@ -141,25 +192,27 @@ class LLM:
                         "Your previous reply was invalid:\n" + "\n".join(errors) +
                         "\nReply again with only the corrected JSON, matching the required schema.")},
                 ]
-        return None, raw, errors
+        return None, raw, errors, key
 
     def json(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None = None,
-             model_key: str | None = None, max_tokens: int = 8192,
+             model_key: str | None = None, max_tokens: int = JSON_MAX_TOKENS,
              prompt_name: str | None = None) -> T:
         ladder = self.models.ladder(AGENT_ROLE[agent])
         first = model_key or self._default_key(agent)
-        result, raw, errors = self._attempt(agent, messages, schema, task_id, first, max_tokens,
-                                                  prompt_name)
+        result, raw, errors, answered = self._attempt(agent, messages, schema, task_id, first,
+                                                      max_tokens, prompt_name)
         if result is not None:
             return result
-        second = next((k for k in ladder if k != first), None)
+        # one more model for a quality failure (bad JSON), never one already tried: the gateway
+        # handles availability itself, so escalations do not stack on its fallbacks
+        second = next((k for k in ladder if k not in (first, answered)), None)
         if second is not None:
             self.gateway.bus.emit(
                 self.run_id, EventType.ESCALATION, agent,
-                f"{agent}: invalid JSON from {first}, escalating to {second}",
-                task_id=task_id, **{"from": first, "to": second})
-            result, raw, errors = self._attempt(agent, messages, schema, task_id, second,
-                                                      max_tokens, prompt_name)
+                f"{agent}: invalid JSON from {answered}, escalating to {second}",
+                task_id=task_id, **{"from": answered, "to": second})
+            result, raw, errors, _ = self._attempt(agent, messages, schema, task_id, second,
+                                                   max_tokens, prompt_name)
             if result is not None:
                 return result
         raise LLMOutputError(f"{agent}: no valid {schema.__name__} after retries",

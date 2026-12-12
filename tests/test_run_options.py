@@ -224,7 +224,9 @@ def test_merge_mode_skips_qa_and_deploy(orch_env):
 
 
 def test_full_with_push_false_never_pushes(orch_env, monkeypatch):
+    """Without an approved push the run never pushes its target (delivery `local`)."""
     env = orch_env
+    env.approve_pushes = False
     env.orch.now = lambda: datetime(2026, 12, 12, 13, 35, tzinfo=KOLKATA)  # checkpoint due
     pushes = _count_pushes(monkeypatch)
     remote_before = _git("--git-dir", str(env.remote), "rev-parse", "main")
@@ -233,7 +235,7 @@ def test_full_with_push_false_never_pushes(orch_env, monkeypatch):
     assert _tasks(env, rid)[1]["status"] == "merged"
     _no_pushes(env, rid, pushes)
     assert [c["payload"] for c in _events(env, rid, "checkpoint")] == [
-        {"pushed": False, "reason": "push disabled"}]
+        {"pushed": False, "reason": "push not approved"}]
     assert [e["payload"]["pushed"] for e in _events(env, rid, "git.merge")] == [False]
     assert _git("--git-dir", str(env.remote), "rev-parse", "main") == remote_before
     assert env.db.one("SELECT push_failing FROM runs WHERE id=?", (rid,))["push_failing"] == 0
@@ -281,7 +283,8 @@ def test_default_options_unchanged(orch_env):
 def test_report_mentions_options(ctx_factory):
     ctx = ctx_factory({"reporter": ["Shipped.", "Reviewed, not merged."]})
     text = run_report(ctx).read_text()  # a run row without options_json: the defaults
-    assert "Run options: run until everything | push on | final QA on | deploy on" in text
+    assert ("Run options: run until everything | delivery keep local | final QA on "
+            "| smoke run on") in text
     assert "Skipped by run options" not in text and "_skipped (run option)_" not in text
     ctx.db.update("runs", {"id": ctx.run_id},
                   options_json=RunOptions(stop_after="review").model_dump_json())
@@ -289,8 +292,8 @@ def test_report_mentions_options(ctx_factory):
         ctx.db.insert("stations", run_id=ctx.run_id, name=name, status="skipped",
                       started_at=now_iso(), ended_at=now_iso(), detail="run option")
     text = run_report(ctx).read_text()
-    assert ("Run options: run until review (no merge) | push off | final QA off | deploy off"
-            in text)
+    assert ("Run options: run until review (no merge) | delivery keep local | final QA off "
+            "| smoke run off") in text
     assert "Skipped by run options: merge, final_qa, deploy" in text
     assert text.count("_skipped (run option)_") == 2  # acceptance and deploy
     assert "| merge |  | skipped |" in text
@@ -323,11 +326,16 @@ def test_percent_complete_100_for_done_early_stop(db):
 def test_effective_push_and_skipped_stations():
     cfg = load_config(REPO_ROOT / "config")
     cfg.factory.push = True
-    assert RunOptions().effective_push(cfg) is True
-    assert RunOptions(push=False).effective_push(cfg) is False
-    assert RunOptions(stop_after="merge").effective_push(cfg) is True
+    # the target is pushed only on a `push` delivery (and still only after an approval)
+    assert RunOptions().effective_push(cfg) is False
+    assert RunOptions(delivery="push").effective_push(cfg) is True
+    assert RunOptions(push=True).effective_push(cfg) is True  # legacy push=true reads as push
+    assert RunOptions(stop_after="merge", delivery="push").effective_push(cfg) is True
     for stop in ("spec", "plan", "review"):
-        assert RunOptions(stop_after=stop, push=True).effective_push(cfg) is False
+        assert RunOptions(stop_after=stop, delivery="push").effective_push(cfg) is False
+    # `push` is now the permission to push task branches for pull requests
+    assert RunOptions().branch_push(cfg) is True
+    assert RunOptions(push=False).branch_push(cfg) is False
     cfg.factory.push = False
     assert RunOptions().effective_push(cfg) is False
     assert RunOptions(push=True).effective_push(cfg) is True
@@ -372,11 +380,13 @@ def test_post_runs_accepts_options_and_detail_returns_them(api):
     assert r.status_code == 200, r.text
     detail = api.get(f"/api/runs/{r.json()['run_id']}").json()
     assert detail["options"] == {"stop_after": "review", "push": False, "deploy": False,
-                                 "final_qa": False, "github_review": False}
+                                 "final_qa": False, "github_review": False,
+                                 "delivery": "local", "deploy_env": None}
     r = api.post("/api/runs", data=base)
     assert r.status_code == 200, r.text
     assert api.get(f"/api/runs/{r.json()['run_id']}").json()["options"] == {
-        "stop_after": "full", "push": None, "deploy": True, "final_qa": True, "github_review": False}
+        "stop_after": "full", "push": None, "deploy": True, "final_qa": True, "github_review": False,
+        "delivery": "local", "deploy_env": None}
     assert api.post("/api/runs", data={**base, "stop_after": "deploy"}).status_code == 422
 
 
@@ -387,7 +397,8 @@ def test_run_detail_of_an_old_run_without_options_has_the_defaults(api):
     r = api.get("/api/runs/r-old")
     assert r.status_code == 200, r.text
     assert r.json()["options"] == {"stop_after": "full", "push": None, "deploy": True,
-                                   "final_qa": True, "github_review": False}
+                                   "final_qa": True, "github_review": False,
+                                   "delivery": "local", "deploy_env": None}
 
 
 @pytest.fixture

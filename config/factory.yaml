@@ -2,7 +2,25 @@ data_dir: data
 runs_dir: runs
 port: 8100
 hands: opencode
-push: true
+# delivery: nothing is pushed or deployed without a human approval in the portal. A run's
+# target branch is pushed only after someone approves a push; `push` is only the default of the
+# per-run opt-in to push task branches for pull requests (review on GitHub).
+push: false
+# deployment environments for an approved "deploy" delivery
+environments:
+  local:
+    kind: local           # start the app on this machine (compose, Dockerfile or the run command)
+    description: start the app on this machine and keep it running
+  # staging:
+  #   kind: command
+  #   description: deploy to staging with our own script
+  #   # bash, run in a snapshot of the target branch; env: AUTOMINDS_REPO_DIR, AUTOMINDS_RUN_ID,
+  #   # AUTOMINDS_TARGET_BRANCH, AUTOMINDS_HEAD_SHA, AUTOMINDS_ENV
+  #   deploy_cmd: ./scripts/deploy.sh staging
+  #   stop_cmd: ./scripts/undeploy.sh staging   # optional
+  #   health_url: https://staging.example.com/health  # optional: polled until it answers < 500
+  #   url: https://staging.example.com
+  #   timeout_s: 900
 # after the report, a run with an active clock (event day or per-run times) waits for late
 # change requests until the wind-down, then finishes; false: finish right after the report
 await_change_requests: true

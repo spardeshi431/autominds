@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "NODE_OPTIONS=\"--require ./node20-polyfill.cjs\" vitest run"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.7",

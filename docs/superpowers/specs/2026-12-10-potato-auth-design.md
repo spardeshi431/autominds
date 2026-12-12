@@ -1,11 +1,11 @@
-# Optional "Login with Coditas" (Potato) — design
+# Optional "Login with Potato" — design
 
 ## Intent
-Let AutoMinds require a Coditas sign-in, through Potato (Coditas's OAuth 2.0 / OpenID Connect layer over Google Workspace), before anyone can use the portal or the API. It is switched by an environment variable: with `POTATO_AUTH` true the portal and API ask for login; otherwise AutoMinds behaves exactly as it does today.
+Let AutoMinds require a sign-in, through Potato (an OAuth 2.0 / OpenID Connect layer over Google Workspace), before anyone can use the portal or the API. It is switched by an environment variable: with `POTATO_AUTH` true the portal and API ask for login; otherwise AutoMinds behaves exactly as it does today.
 
 ## Goals
 - One env switch (`POTATO_AUTH`), off by default; off = today's behaviour, byte for byte.
-- When on: every portal page and `/api` call needs a signed-in Coditas user; the live event stream keeps working.
+- When on: every portal page and `/api` call needs a signed-in user; the live event stream keeps working.
 - Tokens and the client secret never reach the browser.
 - Human actions record who did them in the audit log (when on).
 
@@ -21,7 +21,7 @@ Let AutoMinds require a Coditas sign-in, through Potato (Coditas's OAuth 2.0 / O
 - An open redirect, token in a URL, or secret in a log, event, response or tracked file.
 
 ## Constraints (verified in the code / Potato docs)
-- Potato flow: `GET {base}/auth` (response_type=code, client_id, redirect_uri, scope `openid profile email`, code_challenge, code_challenge_method `S256`, state) → callback `?code&state` → `POST {base}/auth/token` (JSON: grant_type `authorization_code`, code, redirect_uri, client_id, client_secret, code_verifier) → `{access_token, id_token, refresh_token, token_type, expires_in}`. PKCE is required. Access/ID tokens 7 days; refresh token opaque, 30 days of inactivity, **rotated on every use** (grant_type `refresh_token`, JSON). `GET {base}/auth/userinfo` (Bearer) → `{sub, name, email, picture, email_verified}`, 401 when invalid/expired/revoked. `POST {base}/auth/logout` (Bearer access token, JSON `{refresh_token}`). Only @coditas.com Google Workspace accounts can sign in.
+- Potato flow: `GET {base}/auth` (response_type=code, client_id, redirect_uri, scope `openid profile email`, code_challenge, code_challenge_method `S256`, state) → callback `?code&state` → `POST {base}/auth/token` (JSON: grant_type `authorization_code`, code, redirect_uri, client_id, client_secret, code_verifier) → `{access_token, id_token, refresh_token, token_type, expires_in}`. PKCE is required. Access/ID tokens 7 days; refresh token opaque, 30 days of inactivity, **rotated on every use** (grant_type `refresh_token`, JSON). `GET {base}/auth/userinfo` (Bearer) → `{sub, name, email, picture, email_verified}`, 401 when invalid/expired/revoked. `POST {base}/auth/logout` (Bearer access token, JSON `{refresh_token}`). Only company Google Workspace accounts can sign in.
 - A **non-production** Potato app registration gives client id/secret instantly, has no origin checks, and works with `http://localhost` callbacks.
 - The server binds `127.0.0.1` by default (`--host 0.0.0.0` exposes it). The portal is same-origin; it uses `fetch` and `EventSource` (which cannot send headers → a cookie is the only way to authenticate the stream).
 - The coding agent (OpenCode) calls the model gateway at `http://127.0.0.1:<port>/g/...` with no user.
@@ -42,7 +42,7 @@ Let AutoMinds require a Coditas sign-in, through Potato (Coditas's OAuth 2.0 / O
 | `POTATO_CLIENT_SECRET` | — | required when on |
 | `POTATO_BASE_URL` | `https://potato.coditas.org` | Potato origin (no trailing slash) |
 | `POTATO_REDIRECT_URI` | `http://localhost:<factory.port>/auth/callback` | must equal a callback URL registered on the Potato app |
-| `POTATO_ALLOWED_EMAILS` | empty = any Coditas account | optional comma-separated allow-list (case-insensitive) |
+| `POTATO_ALLOWED_EMAILS` | empty = any Potato account | optional comma-separated allow-list (case-insensitive) |
 
 When on and the client id or secret is missing, `create_app` raises a clear error and the server does not start (never runs unprotected by accident).
 
@@ -96,7 +96,7 @@ When on, these events gain payload `by=<email>`: run created, question answered 
 Module layout (suggested `autominds/auth.py` for config, PKCE, Potato client, sessions; `autominds/api/auth_routes.py` for routes), exact HTML of the three small pages, how the per-session refresh lock is held, and test fixtures.
 
 ## Calls made by Claude (user may correct)
-- `POTATO_ALLOWED_EMAILS` optional allow-list (any Coditas account by default).
+- `POTATO_ALLOWED_EMAILS` optional allow-list (any Potato account by default).
 - Gateway restricted to loopback when login is on.
 - Fail-open on Potato outages for existing sessions; fail-closed on an explicit 401 + failed refresh.
 - Startup error (not a warning) when on without credentials.

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add an env-switched "Login with Coditas" (Potato OAuth 2.0 + PKCE). When it is on, the portal and API require a signed-in Coditas user. When it is off, AutoMinds behaves exactly as today.
+**Goal:** Add an env-switched "Login with Potato" (Potato OAuth 2.0 + PKCE). When it is on, the portal and API require a signed-in user. When it is off, AutoMinds behaves exactly as today.
 
 **Architecture:** AutoMinds runs the authorization-code + PKCE flow on the server. It exchanges the code with the client secret and keeps Potato's tokens in a SQLite `auth_sessions` table. The browser only gets a random HttpOnly session cookie. A router dependency guards `/api/*`, the portal catch-all redirects to login, and the gateway accepts only loopback callers while login is on. Human actions carry `by=<email>` in their event payloads.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 - **Off is the default.** With `POTATO_AUTH` unset, or set to anything other than `1/true/yes/on` (any case), nothing is installed except `GET /api/auth/me`, which returns `{"enabled": false, "user": null}`. In that mode there are no router dependencies, no `/auth/*` routes and no payload changes, and every existing test passes unchanged.
-- **Env names are exact:** `POTATO_AUTH`, `POTATO_CLIENT_ID`, `POTATO_CLIENT_SECRET`, `POTATO_BASE_URL` (default `https://potato.coditas.org`, trailing `/` stripped), `POTATO_REDIRECT_URI` (default `http://localhost:<factory.port>/auth/callback`) and `POTATO_ALLOWED_EMAILS` (comma-separated, case-insensitive; empty means any Coditas account).
+- **Env names are exact:** `POTATO_AUTH`, `POTATO_CLIENT_ID`, `POTATO_CLIENT_SECRET`, `POTATO_BASE_URL` (default `https://potato.coditas.org`, trailing `/` stripped), `POTATO_REDIRECT_URI` (default `http://localhost:<factory.port>/auth/callback`) and `POTATO_ALLOWED_EMAILS` (comma-separated, case-insensitive; empty means any Potato account).
 - **Startup check.** When login is on and the client id or secret is missing, `create_app` raises `AuthConfigError` with the message `POTATO_AUTH is on but POTATO_CLIENT_ID and POTATO_CLIENT_SECRET must both be set`.
 - **Potato endpoints:**
   - `GET {base}/auth`
@@ -111,7 +111,7 @@ Table: `auth_sessions(id TEXT PRIMARY KEY, sub TEXT, email TEXT, name TEXT, pict
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_auth_core.py`, faking Potato with `httpx.MockTransport`:
   - `test_from_env_off_by_default`: `AuthConfig.from_env(8100, {}).enabled is False`. Each of `"1","TRUE","yes","On"` enables it, and `"0","false",""` do not.
-  - `test_defaults_and_overrides`: base `https://potato.coditas.org`, redirect `http://localhost:8100/auth/callback`; a trailing slash on the base is stripped; `POTATO_ALLOWED_EMAILS=" A@coditas.com ,b@coditas.com"` gives `frozenset({"a@coditas.com","b@coditas.com"})`.
+  - `test_defaults_and_overrides`: base `https://potato.coditas.org`, redirect `http://localhost:8100/auth/callback`; a trailing slash on the base is stripped; `POTATO_ALLOWED_EMAILS=" A@example.com ,b@example.com"` gives `frozenset({"a@example.com","b@example.com"})`.
   - `test_check_requires_credentials`: enabled with no secret raises `AuthConfigError` with the exact message; disabled never raises.
   - `test_pkce_pair`: `challenge == base64.urlsafe_b64encode(sha256(verifier).digest()).rstrip(b"=").decode()`, and `43 <= len(verifier) <= 128`.
   - `test_safe_next`: `/runs/x?a=1` is kept; `None`, `""`, `"//evil.com"`, `"https://evil.com"`, `"/\\evil.com"` and `"runs"` all give `"/"`.
@@ -196,7 +196,7 @@ Table: `auth_sessions(id TEXT PRIMARY KEY, sub TEXT, email TEXT, name TEXT, pict
 - Produces nothing new for later tasks.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `test_by_recorded_when_signed_in`: with login on and a session for `a@coditas.com`, the `run.created`, `human.answer`, `change_request.received`, `decision` "human intervention: pause" and "model set updated" / "model set reverted to config" events each carry `payload["by"] == "a@coditas.com"`. Drive each through the API; for `human.answer`, drive a question the way the existing human-broker tests do.
+  - `test_by_recorded_when_signed_in`: with login on and a session for `a@example.com`, the `run.created`, `human.answer`, `change_request.received`, `decision` "human intervention: pause" and "model set updated" / "model set reverted to config" events each carry `payload["by"] == "a@example.com"`. Drive each through the API; for `human.answer`, drive a question the way the existing human-broker tests do.
   - `test_no_by_when_off`: with login off, none of those payloads has a `by` key, and `human_questions.answered_by` is NULL.
 - [ ] **Step 2: Run** `uv run pytest tests/test_auth_audit.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement** the parameter threading listed under Files. Only add the key when a value exists.
@@ -232,7 +232,7 @@ Table: `auth_sessions(id TEXT PRIMARY KEY, sub TEXT, email TEXT, name TEXT, pict
 ### Task 5: Docs
 
 **Files:**
-- Modify `README.md`: add a "Login with Coditas (optional)" section.
+- Modify `README.md`: add a "Login with Potato (optional)" section.
 - Modify `docs/RUNBOOK.md`: event-day guidance.
 - Modify `docs/product/src/parts/07-safety-time.html`: a short section.
 - Modify `docs/product/src/parts/10-glossary-faq.html`: glossary entries for Potato, PKCE and Session cookie, plus one FAQ entry: "Do people have to log in?".
@@ -252,4 +252,4 @@ No new screenshots.
 
 - [ ] **Step 1: Write the sections.** Verify every claim against `autominds/auth.py`, `autominds/api/auth_routes.py` and `autominds/app.py`.
 - [ ] **Step 2: Run** `bash docs/product/src/build.sh`. Expected: success, with the page count printed. Then render the changed pages with `pdftoppm -png -r 50` into the scratchpad and look at them.
-- [ ] **Step 3: Commit** `docs: optional Login with Coditas (README, runbook, product guide)`
+- [ ] **Step 3: Commit** `docs: optional Login with Potato (README, runbook, product guide)`

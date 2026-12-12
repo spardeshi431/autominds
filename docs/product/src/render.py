@@ -22,15 +22,13 @@ HERE = Path(__file__).resolve().parent
 
 
 def header_footer() -> tuple[str, str]:
-    logo = base64.b64encode((HERE / "dark.png").read_bytes()).decode()
     base = ("font-family:Inter,'Helvetica Neue',Arial,sans-serif;font-size:7.5pt;color:#736A85;"
             "width:100%;margin:0 20mm;-webkit-print-color-adjust:exact;")
-    header = (f'<div style="{base}display:flex;justify-content:space-between;align-items:center;'
+    header = (f'<div style="{base}display:flex;justify-content:flex-end;align-items:center;'
               f'border-bottom:0.5pt solid #EBE9EF;padding-bottom:2mm;margin-top:7mm;">'
-              f'<img src="data:image/png;base64,{logo}" style="height:5.5mm;">'
               f'<span>AutoMinds Product Guide</span></div>')
     footer = (f'<div style="{base}display:flex;justify-content:space-between;margin-bottom:7mm;">'
-              f'<span>Coditas &middot; AIfwd Buildathon &middot; December 2026</span>'
+              f'<span>AutoMinds &middot; AIfwd Buildathon &middot; December 2026</span>'
               f'<span class="pageNumber"></span></div>')
     return header, footer
 
@@ -115,7 +113,7 @@ def splice_covers(full: Path, covers: Path) -> None:
     w.remove_page(0)
     w.insert_page(cov.pages[0], 0)
     w.add_page(cov.pages[1])
-    w.add_metadata({"/Title": "AutoMinds Product Guide", "/Author": "Coditas",
+    w.add_metadata({"/Title": "AutoMinds Product Guide", "/Author": "AutoMinds",
                     "/Subject": "AutoMinds autonomous software factory: product guide"})
     tmp = full.with_suffix(".tmp.pdf")
     with open(tmp, "wb") as f:

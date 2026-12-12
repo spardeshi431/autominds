@@ -72,7 +72,7 @@
     <div><dt>PKCE</dt><dd>A safeguard for OAuth sign-in: the server proves it is the one that started the login by sending a secret it made up, so a stolen code is useless.</dd></div>
     <div><dt>Planner</dt><dd>The station that splits the spec into 1 to 8 ordered tasks.</dd></div>
     <div><dt>Portal</dt><dd>AutoMinds' web interface at <code>http://localhost:8100</code>.</dd></div>
-    <div><dt>Potato</dt><dd>Coditas&rsquo;s identity service. With Login with Coditas on, people sign in through it instead of AutoMinds keeping passwords.</dd></div>
+    <div><dt>Potato</dt><dd>An identity service. With Login with Potato on, people sign in through it instead of AutoMinds keeping passwords.</dd></div>
     <div><dt>Probe</dt><dd>Four small capability checks per model, scored 0 to 1, used to suggest ladders.</dd></div>
     <div><dt>Prompt</dt><dd>The text sent to a model. AutoMinds keeps its prompt templates in <code>prompts/</code>.</dd></div>
     <div><dt>Prompt template</dt><dd>A prompt file in <code>prompts/</code> with blanks that are filled in for each job. Its name is stored with every model call, as <code>prompt_name</code>.</dd></div>
@@ -171,7 +171,7 @@
   <p>Not yet measured: the live bench is pending a key. The $0.02 and 39 minutes of the Todo API example are seeded sample values. Cost depends on the models' prices; models connected in the portal have no prices set, so their cost shows as $0 and the organizers' meter is the reference. Each coding-agent attempt may take up to 20 minutes.</p></div>
 
   <div class="item"><h3>Can we run it without the portal?</h3>
-  <p>Yes: <code>autominds run --repo URL --problem problem.md</code> runs headless and prints progress; it exits with 0 when the run is done. This is also how organizers or Coditas can try the factory on new inputs.</p></div>
+  <p>Yes: <code>autominds run --repo URL --problem problem.md</code> runs headless and prints progress; it exits with 0 when the run is done. This is also how organizers can try the factory on new inputs.</p></div>
 
   <div class="item"><h3>How do we rehearse before Saturday?</h3>
   <p>Give a run its own freeze and checkpoint times (New Run form, or <code>--freeze</code> and <code>--checkpoint</code>), which work on any day, or run <code>autominds bench</code>, which adds a change request and hidden tests.</p></div>

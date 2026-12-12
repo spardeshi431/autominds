@@ -1,15 +1,15 @@
 # AutoMinds — Software Factory Design
 
-Date: 2026-12-09 · Event: Coditas AIfwd Buildathon, Saturday 2026-12-12
+Date: 2026-12-09 · Event: AIfwd Buildathon, Saturday 2026-12-12
 Team: three people plus Claude Code · Build window: Wed afternoon → Sat morning (~2.5 days)
 
 ## 1. Intent
 
 AutoMinds is a **software factory**: you give it a repository (which may be empty) and a problem statement. It plans, builds, tests, reviews, merges and deploys the feature locally, without a human touching the code. It runs only on free **open-weight models**, which the organizers provide on the day.
 
-Why: we want to win the Buildathon, and Coditas will adopt the winning factory. So it has to work on an unseen codebase, be easy to observe, and be something Coditas can own and run afterwards.
+Why: we want to win the Buildathon, and the organizers will adopt the winning factory. So it has to work on an unseen codebase, be easy to observe, and be something they can own and run afterwards.
 
-Judging, by weight: (1) the feature ships with tests passing, which counts far more than anything else; (2) it follows Coditas engineering standards and the full build process; (3) autonomy; (4) how the agents are organised and hand work to each other; (5) evals, meaning how the factory checks its own work; (6) how well it understands the codebase; (7) cost and time; (8) the UI for running and monitoring it. If two builds are close, the one that works wins.
+Judging, by weight: (1) the feature ships with tests passing, which counts far more than anything else; (2) it follows the engineering standards and the full build process; (3) autonomy; (4) how the agents are organised and hand work to each other; (5) evals, meaning how the factory checks its own work; (6) how well it understands the codebase; (7) cost and time; (8) the UI for running and monitoring it. If two builds are close, the one that works wins.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -43,7 +43,7 @@ Judging, by weight: (1) the feature ships with tests passing, which counts far m
   - OpenRouter also lists closed models (e.g. Qwen-Max/Plus), so every model in `models.yaml` carries an `open_weight` flag.
   - In **competition mode** the gateway refuses any model not flagged open-weight.
   - We test with the open-weight models closest to "frontier minus one" (e.g. Qwen3-Coder, DeepSeek, GLM, Kimi, gpt-oss), so bench numbers carry over.
-- **Unknowns until Saturday morning:** which models, the status-post URL and field format, the Coditas standards document, the skills pack contents, and the target repo's language and stack. **Potato login is out of scope** (team decision).
+- **Unknowns until Saturday morning:** which models, the status-post URL and field format, the standards document, the skills pack contents, and the target repo's language and stack. **Potato login is out of scope** (team decision).
 - **Machine:** Linux, Python 3.12, uv, Node 24, Java 21, Docker, Ollama with `qwen3:4b` (CPU only, no GPU). A local model is fine for smoke-testing plumbing but too slow and weak for real runs.
 - **Organizer meter:** the organizers provide a usage meter and run recorder. Our gateway must be able to forward calls through it if it is a proxy.
 - **Code freeze:** only what is committed (and pushed to the fork) at freeze counts.
@@ -148,7 +148,7 @@ Each station reads typed artifacts from the run folder and writes its own. Every
 |---|---|---|---|---|
 | 0 | **Intake** | create run, store problem, standards docs, repo URL | — | `run.json` |
 | 1 | **Scout** | clone repo; detect stack and commands (install, test, lint, build, run) from manifests; file tree; README; **run baseline tests and record pre-existing failures**; build a symbol-level repo map | summarise architecture, conventions and where new code belongs | `context.md`, `repo_map.json`, `commands.json`, `baseline.json` |
-| 1b | **Standards** | load the Coditas standards and skills-pack docs; index skill docs by topic (e.g. UI/brand, API, testing) | condense standards once into a numbered checklist (cached) | `standards_checklist.md`, `skills_index.json` |
+| 1b | **Standards** | load the engineering standards and skills-pack docs; index skill docs by topic (e.g. UI/brand, API, testing) | condense standards once into a numbered checklist (cached) | `standards_checklist.md`, `skills_index.json` |
 | 2 | **Analyst** | — | turn the problem into a spec: testable acceptance criteria (numbered `AC-1…`), assumptions, ambiguities; **copy out verbatim every exact contract the problem names**: routes, function/class names, signatures, field names, file locations, CLI flags, response shapes | `spec.md`, `contract.json` |
 | 3 | **Planner** | validate: schema, file paths exist, dependencies acyclic, 3–8 tasks | ordered tasks, each with goal, files likely touched, acceptance criteria, tests to add, depends-on | `plan.json` |
 | 4 | **Developer** (per task) | build a compact **task brief**: goal, criteria, the exact contract items this task touches, relevant files and snippets (from plan + repo map), top standards rules, any skill-pack doc whose topic matches the task (e.g. brand guidelines for a UI task), test command, last failure output (trimmed) | borrowed coding agent edits code **and adds tests** on branch `autominds/task-<n>` | git diff, trajectory |
@@ -242,7 +242,7 @@ Each station reads typed artifacts from the run folder and writes its own. Every
 **One-command start.**
 - `autominds start` brings up the watchdog, backend and portal.
 - `autominds run --repo <url> --problem <file>` starts a run headless, without the portal.
-- Both are documented in the README, so organizers or Coditas can run the factory without us.
+- Both are documented in the README, so organizers can run the factory without us.
 
 ### 5.9 Execution safety
 
@@ -252,7 +252,7 @@ Each station reads typed artifacts from the run folder and writes its own. Every
 
 ## 6. Portal
 
-The portal is built with React, Vite and TypeScript, styled with the Coditas web brand guidelines, and updated live through Server-Sent Events. FastAPI serves the built portal, so the whole thing runs from one command.
+The portal is built with React, Vite and TypeScript, styled with the web brand guidelines, and updated live through Server-Sent Events. FastAPI serves the built portal, so the whole thing runs from one command.
 
 1. **New Run:** repo URL (or "empty repo"), target branch, problem statement (paste or upload), standards and skills docs (upload), model profile, start.
 2. **Factory Floor** (per run):
@@ -281,7 +281,7 @@ The portal is built with React, Vite and TypeScript, styled with the Coditas web
   - no deleted or skipped tests
   - new tests required per task
   - diff size and secret scan
-- **Per change, judgment:** a reviewer on a different model from the developer, working against task criteria plus the Coditas checklist.
+- **Per change, judgment:** a reviewer on a different model from the developer, working against task criteria plus the standards checklist.
 - **Per run:** the acceptance-coverage matrix (each criterion → covering tests), the final full-suite result, and the deploy health check.
 - **Per factory version (before Saturday):** `autominds bench` runs the sample-problem suite. Each problem ships with **hidden acceptance tests** the factory never sees, which are applied after the run. The bench reports pass rate, tokens, cost and time per model profile. This is how we tune prompts, limits and model choices, and how we show judges evidence.
 
@@ -339,5 +339,5 @@ Suggested split for three people: (1) orchestrator, stations and gateway; (2) po
 - Exact prompts and DB schema details.
 - Repo-map implementation (tree-sitter, ctags or regex).
 - Stack-detection heuristics.
-- Portal visual details within the Coditas brand.
+- Portal visual details within the brand guidelines.
 - Which public repos to use for the bench.

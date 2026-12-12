@@ -48,8 +48,8 @@
     <li><strong>Localhost by default.</strong> The server listens on <code>127.0.0.1</code>. By default the portal and the gateway have no login: <code>--host 0.0.0.0</code> shares the portal on the network but also lets anyone there use the gateway and spend the provider keys, and the server prints a warning. Use it only on a network you trust, or switch on the optional login in section 9.5.</li>
   </ul>
 
-  <h2><span class="n">9.5</span>Optional: Login with Coditas</h2>
-  <div class="callout plain"><span class="ttl">In plain words</span><p>By default anyone who can open the portal can use it. If the portal is shared, you can require a Coditas account: people click &ldquo;sign in&rdquo; and prove who they are to <strong>Potato</strong>, Coditas&rsquo;s identity service, the same way &ldquo;Sign in with Google&rdquo; works on other sites. It is off unless you switch it on.</p></div>
+  <h2><span class="n">9.5</span>Optional: Login with Potato</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>By default anyone who can open the portal can use it. If the portal is shared, you can require a sign-in: people click &ldquo;sign in&rdquo; and prove who they are to <strong>Potato</strong>, an identity service, the same way &ldquo;Sign in with Google&rdquo; works on other sites. It is off unless you switch it on.</p></div>
   <p><strong>Set up.</strong> Register a non-production app at <code>https://potato.coditas.org/register-app</code> (instant credentials, no approval) with the callback <code>http://localhost:8100/auth/callback</code>, then add to <code>.env</code> and restart. Write each as <code>NAME=value</code> with no comment after the value: a trailing <code># comment</code> becomes part of the value, and <code>POTATO_AUTH=true # on</code> would silently leave login off.</p>
   <table class="compact">
     <thead><tr><th style="width:34%">Variable</th><th>Meaning and default</th></tr></thead>
@@ -58,7 +58,7 @@
       <tr><td><code>POTATO_CLIENT_ID</code>, <code>POTATO_CLIENT_SECRET</code></td><td>From the registration. Both are required when login is on.</td></tr>
       <tr><td><code>POTATO_BASE_URL</code></td><td>Default <code>https://potato.coditas.org</code>.</td></tr>
       <tr><td><code>POTATO_REDIRECT_URI</code></td><td>Default <code>http://localhost:&lt;port&gt;/auth/callback</code>. If people open the portal from other machines, set it to the address they use, for example <code>http://&lt;laptop-ip&gt;:8100/auth/callback</code>, and register that exact URL as a callback in Potato.</td></tr>
-      <tr><td><code>POTATO_ALLOWED_EMAILS</code></td><td>Comma-separated, case-insensitive. Empty means any account Potato signs in (Potato only accepts Coditas Google Workspace accounts).</td></tr>
+      <tr><td><code>POTATO_ALLOWED_EMAILS</code></td><td>Comma-separated, case-insensitive. Empty means any account Potato signs in (Potato only accepts company Google Workspace accounts).</td></tr>
     </tbody>
   </table>
   <ul>

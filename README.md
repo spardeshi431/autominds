@@ -1,6 +1,6 @@
 # AutoMinds
 
-AutoMinds is an autonomous software factory built for the Coditas AIfwd Buildathon (Saturday 2026-12-12).
+AutoMinds is an autonomous software factory built for the AIfwd Buildathon (Saturday 2026-12-12).
 Give it a problem statement and a repository; it scouts the code, writes a spec, plans tasks, has a coding agent implement each one, and gates, reviews, merges and pushes only green work.
 It uses open-weight models through its own gateway, which records every token and cost, and it reports status and applies change requests without human steering.
 
@@ -20,7 +20,7 @@ cd portal && npm ci && npm run build && cd ..   # required: the build output aut
 cp .env.example .env                            # then fill in the keys
 ```
 
-The portal uses Coditas's Sunset UI (`@coditas-ai/sunset-ui`) from a private registry, so `npm ci` needs your personal token first: sign in at https://npm.therixai.com with your Coditas account, copy the token from its Setup guide, and run `npm config set //npm.therixai.com/:_authToken "<token>"` (it goes in `~/.npmrc`, never in the repo). Tokens last 30 days; an `E401` from `npm ci` means sign in again.
+The portal uses Sunset UI (`@coditas-ai/sunset-ui`) from a private registry, so `npm ci` needs your personal token first: sign in at https://npm.therixai.com with your company account, copy the token from its Setup guide, and run `npm config set //npm.therixai.com/:_authToken "<token>"` (it goes in `~/.npmrc`, never in the repo). Tokens last 30 days; an `E401` from `npm ci` means sign in again.
 
 Run all commands from the repo root: `.env` is read from the current directory.
 
@@ -115,9 +115,9 @@ Connect a GitHub account from **New Run** (source **GitHub**, then **Connect wit
 
 **If GitHub misbehaves.** Runs carry on locally: at most one GitHub write per second per run, `Retry-After` is honoured, a failed update emits `github.sync_failed` and is retried at later review rounds (3 times), and a GitHub failure never fails, pauses or stalls a task. A superseded PR (a new attempt on a fresh `-a<k>` branch) is closed with `Superseded by #<m> — the factory restarted this task from the latest target.` After a pause/resume or a crash restart, a task in mid-review redoes the round on a fresh branch with the same name, which its PR cannot follow without a force-push: that PR is closed with `Closed — the factory restarted this task and continued locally; this branch could not be updated without a force-push.`, the task forgets it, and the review finishes locally (decision `GitHub PR closed after a restart; reviewed locally`). A 403 that is not a rate limit (missing permission) records one `github.sync_failed` and stops GitHub calls for the rest of the run. Nothing is ever force-pushed.
 
-## Login with Coditas (optional)
+## Login with Potato (optional)
 
-By default the portal and API have no login (the server listens on `127.0.0.1` only). To require a Coditas sign-in, switch on Login with Coditas, which signs people in through Potato, Coditas's OAuth 2.0 + PKCE identity service.
+By default the portal and API have no login (the server listens on `127.0.0.1` only). To require a sign-in, switch on Login with Potato, which signs people in through Potato, an OAuth 2.0 + PKCE identity service.
 
 1. Register a **non-production** app at <https://potato.coditas.org/register-app>. It gives you a client id and secret at once and needs no approval.
 2. Register the callback URL `http://localhost:8100/auth/callback` (use your own port if you changed `factory.port`).
@@ -133,7 +133,7 @@ POTATO_CLIENT_SECRET=...
 POTATO_BASE_URL=https://potato.coditas.org
 # Default is http://localhost:<factory.port>/auth/callback
 POTATO_REDIRECT_URI=http://localhost:8100/auth/callback
-# Comma-separated, case-insensitive; empty = any account Potato signs in (it only accepts Coditas Google Workspace accounts)
+# Comma-separated, case-insensitive; empty = any account Potato signs in (it only accepts company Google Workspace accounts)
 POTATO_ALLOWED_EMAILS=
 ```
 
@@ -159,7 +159,7 @@ All in `config/` (override the directory with `AUTOMINDS_CONFIG`).
   - `intake_adapters`: a list of `{type: poll_url, url: ..., extract: ...}` or `{type: watch_file, path: ...}` that feed change requests into the running run. `extract` is optional (`json:<dotted.key>` or `regex:<pattern>`); at most 3 adapter change requests are taken per run.
   - `await_change_requests` (default `true`): after the report, a run with an active clock (event day, or `--freeze`/`--checkpoint` times) stays `running` in the state "awaiting change requests" until the wind-down, so a late change request is still applied (the final stations rerun). `false` ends the run right after the report.
 - `status.yaml`: `enabled`, `url`, `method`, `interval_s`, `headers`, `body_format`, `fields` (Jinja templates over `m.*` run metrics). Ships disabled; set `enabled: true` and `url` on the day and test with `autominds status test RUN_ID`.
-- `.env`: `OPENROUTER_API_KEY`; `OPENCODE_API_KEY` only for models on the `opencode_zen` provider. Write `KEY=value` with no inline `# comment` after the value (comments on their own line). Variables already set in the environment are not overridden. The optional `POTATO_*` variables are described in "Login with Coditas" above.
+- `.env`: `OPENROUTER_API_KEY`; `OPENCODE_API_KEY` only for models on the `opencode_zen` provider. Write `KEY=value` with no inline `# comment` after the value (comments on their own line). Variables already set in the environment are not overridden. The optional `POTATO_*` variables are described in "Login with Potato" above.
 
 ### Connect models from the portal
 

@@ -3,7 +3,7 @@
 <section class="chapter" id="s3">
   <h1 class="ch"><span class="num">Chapter 3</span>The buildathon and why AutoMinds is shaped this way</h1>
   <div class="ch-rule"></div>
-  <p class="lede">AutoMinds was designed backwards from the rules of one day: the Coditas AIfwd Buildathon on Saturday 12 December 2026. Almost every design choice in later chapters answers one of those rules. This chapter lists the rules and shows the answer to each.</p>
+  <p class="lede">AutoMinds was designed backwards from the rules of one day: the AIfwd Buildathon on Saturday 12 December 2026. Almost every design choice in later chapters answers one of those rules. This chapter lists the rules and shows the answer to each.</p>
 
   <h2>The day</h2>
   <table>
@@ -24,7 +24,7 @@
   <p>In order of weight, from the event brief as recorded in the design spec:</p>
   <ol>
     <li><strong>The feature ships with tests passing.</strong> This counts far more than anything else.</li>
-    <li>It follows Coditas engineering standards and the full build process.</li>
+    <li>It follows the engineering standards and the full build process.</li>
     <li>Autonomy.</li>
     <li>How the agents are organised and hand work to each other.</li>
     <li>Evals: how the factory checks its own work.</li>
@@ -40,7 +40,7 @@
     <tbody>
       <tr><td>Feature ships with tests passing</td><td>The Gate runs the full test suite on every change, compares it with the starting state, and refuses work that adds no tests. Final QA runs the suite again on the target branch and maps each requirement to the tests that cover it.</td><td>5</td></tr>
       <tr><td>Hidden tests after the freeze</td><td>The Analyst copies every exact name in the problem (routes, functions, fields, files, flags) into a <em>contract</em>, and the Gate checks those names exist in the code before a merge.</td><td>5</td></tr>
-      <tr><td>Standards and full process</td><td>A Standards station turns the Coditas documents into a short checklist the Reviewer enforces. Every stage (understand, specify, plan, develop, test, review, merge, QA, deploy, report) is a named station with its own output file.</td><td>5</td></tr>
+      <tr><td>Standards and full process</td><td>A Standards station turns the standards documents into a short checklist the Reviewer enforces. Every stage (understand, specify, plan, develop, test, review, merge, QA, deploy, report) is a named station with its own output file.</td><td>5</td></tr>
       <tr><td>Autonomy</td><td>Questions time out to a default after 3 minutes. A watchdog restarts a crashed server and the run resumes. Short failures are retried automatically. Every human input is counted.</td><td>7, 9</td></tr>
       <tr><td>Agent organisation</td><td>Each station is one agent with one job, a typed input and a typed output. A deterministic orchestrator moves work between them.</td><td>4, 5</td></tr>
       <tr><td>Evals (self-checking)</td><td>Gate checks (tests, baseline, test-change rule, contract, diff size, secrets), a cross-model review, an acceptance matrix, and a bench of rehearsal problems with hidden tests.</td><td>5, 7</td></tr>

@@ -50,7 +50,7 @@
 - `XDG_CACHE_HOME` is shared at `data/opencode-cache`, so provider packages download only once.
 
 **Portal**
-- Uses Coditas web brand guidelines: load the `coditas-web` skill before writing portal styles.
+- Uses the web brand guidelines: load the web brand skill before writing portal styles.
 
 ## Review Focus
 
@@ -893,7 +893,7 @@ def test_create_run_multipart_starts_run(client_with_fake_orchestrator): ...  # 
     - The pure reducer `reduceStream(state, msg)` is exported for tests.
   - Routes: `/` (Runs), `/new` (New Run), `/runs/:id` (Factory Floor), `/runs/:id/observability`, `/models`, `/bench`.
 
-- [ ] **Step 1: Load the `coditas-web` skill** and put its colour, type and spacing tokens into `theme.css` as CSS variables.
+- [ ] **Step 1: Load the web brand skill** and put its colour, type and spacing tokens into `theme.css` as CSS variables.
 - [ ] **Step 2: Write the failing test** `useRunStream.test.ts`:
 ```ts
 test("reduceStream appends events in id order and dedupes", ...)   // two msgs with same id → one event
@@ -903,7 +903,7 @@ test("reduceStream caps buffer at 2000", ...)
 - [ ] **Step 3: Run** `cd portal && npx vitest run`. Expected: FAIL.
 - [ ] **Step 4: Implement** `types.ts`, `api.ts`, `useRunStream.ts`, the layout and the shared components. Use `@tanstack/react-query` for fetches.
 - [ ] **Step 5: Run** `npx vitest run && npx tsc --noEmit && npm run build`. Expected: tests pass, there are no type errors, and `autominds/static/index.html` exists.
-- [ ] **Step 6: Commit** `git commit -m "feat(portal): scaffold, Coditas theme, typed API client and live stream hook"`
+- [ ] **Step 6: Commit** `git commit -m "feat(portal): scaffold, brand theme, typed API client and live stream hook"`
 
 ## Task 19: Portal — New Run and Factory Floor
 

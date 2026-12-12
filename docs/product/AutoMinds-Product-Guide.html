@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>AutoMinds Product Guide</title>
-<meta name="author" content="Coditas">
-<meta name="description" content="AutoMinds, the autonomous software factory built for the Coditas AIfwd Buildathon: what it is, how every part works, and how to run it.">
+<meta name="author" content="AutoMinds">
+<meta name="description" content="AutoMinds, the autonomous software factory built for the AIfwd Buildathon: what it is, how every part works, and how to run it.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Urbanist:wght@600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -163,14 +163,13 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   <div class="deco" style="width:150mm;height:150mm;right:-55mm;top:-45mm;"></div>
   <div class="deco" style="width:95mm;height:95mm;right:-20mm;top:-12mm;"></div>
   <div class="deco" style="width:130mm;height:130mm;left:-60mm;bottom:-40mm;"></div>
-  <div class="logo"><img src="https://coditas-brand-assets.web.app/logos/lite.png" alt="Coditas"></div>
   <div class="title">
     <div class="kicker">Product Guide</div>
     <h1>AutoMinds</h1>
     <div class="line"></div>
     <p class="sub">The autonomous software factory, explained from first principles: what it is, how every part works, why it is built that way, and how to run it on the day.</p>
   </div>
-  <div class="meta"><span>Coditas AIfwd Buildathon &middot; Saturday 12 December 2026</span><span>For technical and non-technical readers</span></div>
+  <div class="meta"><span>AIfwd Buildathon &middot; Saturday 12 December 2026</span><span>For technical and non-technical readers</span></div>
 </section>
 
 <!-- ================================================================ HOW TO READ -->
@@ -410,7 +409,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
 <section class="chapter" id="s3">
   <h1 class="ch"><span class="num">Chapter 3</span>The buildathon and why AutoMinds is shaped this way</h1>
   <div class="ch-rule"></div>
-  <p class="lede">AutoMinds was designed backwards from the rules of one day: the Coditas AIfwd Buildathon on Saturday 12 December 2026. Almost every design choice in later chapters answers one of those rules. This chapter lists the rules and shows the answer to each.</p>
+  <p class="lede">AutoMinds was designed backwards from the rules of one day: the AIfwd Buildathon on Saturday 12 December 2026. Almost every design choice in later chapters answers one of those rules. This chapter lists the rules and shows the answer to each.</p>
 
   <h2>The day</h2>
   <table>
@@ -431,7 +430,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
   <p>In order of weight, from the event brief as recorded in the design spec:</p>
   <ol>
     <li><strong>The feature ships with tests passing.</strong> This counts far more than anything else.</li>
-    <li>It follows Coditas engineering standards and the full build process.</li>
+    <li>It follows the engineering standards and the full build process.</li>
     <li>Autonomy.</li>
     <li>How the agents are organised and hand work to each other.</li>
     <li>Evals: how the factory checks its own work.</li>
@@ -447,7 +446,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <tbody>
       <tr><td>Feature ships with tests passing</td><td>The Gate runs the full test suite on every change, compares it with the starting state, and refuses work that adds no tests. Final QA runs the suite again on the target branch and maps each requirement to the tests that cover it.</td><td>5</td></tr>
       <tr><td>Hidden tests after the freeze</td><td>The Analyst copies every exact name in the problem (routes, functions, fields, files, flags) into a <em>contract</em>, and the Gate checks those names exist in the code before a merge.</td><td>5</td></tr>
-      <tr><td>Standards and full process</td><td>A Standards station turns the Coditas documents into a short checklist the Reviewer enforces. Every stage (understand, specify, plan, develop, test, review, merge, QA, deploy, report) is a named station with its own output file.</td><td>5</td></tr>
+      <tr><td>Standards and full process</td><td>A Standards station turns the standards documents into a short checklist the Reviewer enforces. Every stage (understand, specify, plan, develop, test, review, merge, QA, deploy, report) is a named station with its own output file.</td><td>5</td></tr>
       <tr><td>Autonomy</td><td>Questions time out to a default after 3 minutes. A watchdog restarts a crashed server and the run resumes. Short failures are retried automatically. Every human input is counted.</td><td>7, 9</td></tr>
       <tr><td>Agent organisation</td><td>Each station is one agent with one job, a typed input and a typed output. A deterministic orchestrator moves work between them.</td><td>4, 5</td></tr>
       <tr><td>Evals (self-checking)</td><td>Gate checks (tests, baseline, test-change rule, contract, diff size, secrets), a cross-model review, an acceptance matrix, and a bench of rehearsal problems with hidden tests.</td><td>5, 7</td></tr>
@@ -1499,8 +1498,8 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
     <li><strong>Localhost by default.</strong> The server listens on <code>127.0.0.1</code>. By default the portal and the gateway have no login: <code>--host 0.0.0.0</code> shares the portal on the network but also lets anyone there use the gateway and spend the provider keys, and the server prints a warning. Use it only on a network you trust, or switch on the optional login in section 9.5.</li>
   </ul>
 
-  <h2><span class="n">9.5</span>Optional: Login with Coditas</h2>
-  <div class="callout plain"><span class="ttl">In plain words</span><p>By default anyone who can open the portal can use it. If the portal is shared, you can require a Coditas account: people click &ldquo;sign in&rdquo; and prove who they are to <strong>Potato</strong>, Coditas&rsquo;s identity service, the same way &ldquo;Sign in with Google&rdquo; works on other sites. It is off unless you switch it on.</p></div>
+  <h2><span class="n">9.5</span>Optional: Login with Potato</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>By default anyone who can open the portal can use it. If the portal is shared, you can require a sign-in: people click &ldquo;sign in&rdquo; and prove who they are to <strong>Potato</strong>, an identity service, the same way &ldquo;Sign in with Google&rdquo; works on other sites. It is off unless you switch it on.</p></div>
   <p><strong>Set up.</strong> Register a non-production app at <code>https://potato.coditas.org/register-app</code> (instant credentials, no approval) with the callback <code>http://localhost:8100/auth/callback</code>, then add to <code>.env</code> and restart. Write each as <code>NAME=value</code> with no comment after the value: a trailing <code># comment</code> becomes part of the value, and <code>POTATO_AUTH=true # on</code> would silently leave login off.</p>
   <table class="compact">
     <thead><tr><th style="width:34%">Variable</th><th>Meaning and default</th></tr></thead>
@@ -1509,7 +1508,7 @@ figure.mid .clip { width: 80%; margin: 0 auto; }
       <tr><td><code>POTATO_CLIENT_ID</code>, <code>POTATO_CLIENT_SECRET</code></td><td>From the registration. Both are required when login is on.</td></tr>
       <tr><td><code>POTATO_BASE_URL</code></td><td>Default <code>https://potato.coditas.org</code>.</td></tr>
       <tr><td><code>POTATO_REDIRECT_URI</code></td><td>Default <code>http://localhost:&lt;port&gt;/auth/callback</code>. If people open the portal from other machines, set it to the address they use, for example <code>http://&lt;laptop-ip&gt;:8100/auth/callback</code>, and register that exact URL as a callback in Potato.</td></tr>
-      <tr><td><code>POTATO_ALLOWED_EMAILS</code></td><td>Comma-separated, case-insensitive. Empty means any account Potato signs in (Potato only accepts Coditas Google Workspace accounts).</td></tr>
+      <tr><td><code>POTATO_ALLOWED_EMAILS</code></td><td>Comma-separated, case-insensitive. Empty means any account Potato signs in (Potato only accepts company Google Workspace accounts).</td></tr>
     </tbody>
   </table>
   <ul>
@@ -2036,7 +2035,7 @@ cp .env.example .env                            <span class="c"># then fill in t
     <div><dt>PKCE</dt><dd>A safeguard for OAuth sign-in: the server proves it is the one that started the login by sending a secret it made up, so a stolen code is useless.</dd></div>
     <div><dt>Planner</dt><dd>The station that splits the spec into 1 to 8 ordered tasks.</dd></div>
     <div><dt>Portal</dt><dd>AutoMinds' web interface at <code>http://localhost:8100</code>.</dd></div>
-    <div><dt>Potato</dt><dd>Coditas&rsquo;s identity service. With Login with Coditas on, people sign in through it instead of AutoMinds keeping passwords.</dd></div>
+    <div><dt>Potato</dt><dd>An identity service. With Login with Potato on, people sign in through it instead of AutoMinds keeping passwords.</dd></div>
     <div><dt>Probe</dt><dd>Four small capability checks per model, scored 0 to 1, used to suggest ladders.</dd></div>
     <div><dt>Prompt</dt><dd>The text sent to a model. AutoMinds keeps its prompt templates in <code>prompts/</code>.</dd></div>
     <div><dt>Prompt template</dt><dd>A prompt file in <code>prompts/</code> with blanks that are filled in for each job. Its name is stored with every model call, as <code>prompt_name</code>.</dd></div>
@@ -2135,7 +2134,7 @@ cp .env.example .env                            <span class="c"># then fill in t
   <p>Not yet measured: the live bench is pending a key. The $0.02 and 39 minutes of the Todo API example are seeded sample values. Cost depends on the models' prices; models connected in the portal have no prices set, so their cost shows as $0 and the organizers' meter is the reference. Each coding-agent attempt may take up to 20 minutes.</p></div>
 
   <div class="item"><h3>Can we run it without the portal?</h3>
-  <p>Yes: <code>autominds run --repo URL --problem problem.md</code> runs headless and prints progress; it exits with 0 when the run is done. This is also how organizers or Coditas can try the factory on new inputs.</p></div>
+  <p>Yes: <code>autominds run --repo URL --problem problem.md</code> runs headless and prints progress; it exits with 0 when the run is done. This is also how organizers can try the factory on new inputs.</p></div>
 
   <div class="item"><h3>How do we rehearse before Saturday?</h3>
   <p>Give a run its own freeze and checkpoint times (New Run form, or <code>--freeze</code> and <code>--checkpoint</code>), which work on any day, or run <code>autominds bench</code>, which adds a change request and hidden tests.</p></div>
@@ -2325,9 +2324,8 @@ percent_complete: "{{ m.percent_complete|round|int }}"</code></pre>
 <section class="cover back" aria-label="Back cover">
   <div class="deco" style="width:150mm;height:150mm;left:-55mm;top:-45mm;"></div>
   <div class="deco" style="width:120mm;height:120mm;right:-45mm;bottom:-35mm;"></div>
-  <div class="logo"><img src="https://coditas-brand-assets.web.app/logos/lite.png" alt="Coditas"></div>
   <div class="tagline">Clean code evangelists delivering exceptional products with clean code and exceptional UX.</div>
-  <div class="contact">AutoMinds &middot; built for the Coditas AIfwd Buildathon, 12 December 2026<br>coditas.com</div>
+  <div class="contact">AutoMinds &middot; built for the AIfwd Buildathon, 12 December 2026</div>
 </section>
 
 </body>

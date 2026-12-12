@@ -17,7 +17,7 @@
 - Only allowed models (open-weight when `competition_mode: true`) may appear in ladders; every ladder has ≤ 3 entries, no duplicates, and is never empty while ≥ 1 allowed model exists.
 - Role names (exact): `scout, standards, analyst, planner, developer, reviewer, qa, reporter, probe`.
 - Changes apply live: no restart; a run in progress uses the new set from its next model call.
-- Portal uses only `portal/src/theme.css` variables (Coditas brand); explainer and role descriptions use the exact copy in the spec's Appendix A.
+- Portal uses only `portal/src/theme.css` variables (brand theme); explainer and role descriptions use the exact copy in the spec's Appendix A.
 - Tests stay offline (respx for discovery); `uv run pytest -q -W error` and `cd portal && npx vitest run && npx tsc --noEmit && npm run build` stay green.
 
 ## Review Focus

@@ -10,7 +10,7 @@ from autominds.events import EventBus, EventType
 from autominds.hands.base import (ABORTED, HandsResult, build_cache_env, child_env, gateway_base,
                                   run_streaming, was_aborted)
 from autominds.hands.brief import TaskBrief
-from autominds.prompts import PROMPTS_DIR
+from autominds.prompts import prompt_text
 from autominds.stations.standards import _read_doc
 
 SUMMARY_CHARS = 300
@@ -62,8 +62,7 @@ class OpenCodeHands:
             },
             "tools": DISABLED_TOOLS,
             # replaces opencode's interactive-chat system prompt (~10k chars, sent on every call)
-            "agent": {"build": {"prompt": (PROMPTS_DIR / "developer_system.md")
-                                .read_text(encoding="utf-8").strip()}},
+            "agent": {"build": {"prompt": prompt_text("developer_system.md").strip()}},
             "autoupdate": False,
             "share": "disabled",
         }

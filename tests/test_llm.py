@@ -111,6 +111,19 @@ def test_render_strict_undefined(tmp_path, monkeypatch):
         prompts.render("t")
 
 
+def test_prompts_are_the_ones_the_process_started_with(tmp_path, monkeypatch):
+    """A `git pull` during a run must not pair the running code with newer templates."""
+    (tmp_path / "t.md").write_text("Hello {{ who }}", encoding="utf-8")
+    monkeypatch.setattr(prompts, "PROMPTS_DIR", tmp_path)
+    assert prompts.render("t", who="x") == "Hello x"
+    (tmp_path / "t.md").write_text("Hello {{ who }} {{ added_later }}", encoding="utf-8")
+    (tmp_path / "new.md").write_text("new", encoding="utf-8")
+    assert prompts.render("t", who="x") == "Hello x"
+    assert prompts.prompt_text("t.md") == "Hello {{ who }}"
+    with pytest.raises(FileNotFoundError):
+        prompts.render("new")
+
+
 def test_fake_llm_script_and_calls():
     f = FakeLLM({"analyst": ["t", Out(name="z", count=2), GOOD]})
     assert f.text("analyst", []) == "t"

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pydantic import ValidationError
 
 from autominds.artifacts import ContractItem, PlanTask, Spec
-from autominds.prompts import PROMPTS_DIR, render
+from autominds.prompts import prompt_text, render
 from autominds.stations.base import RunContext
 from autominds.stations.standards import SkillDoc
 from autominds.workspace.detect import Commands
@@ -70,7 +70,7 @@ def _read_optional(ctx: RunContext, name: str) -> str | None:
 def _standards(ctx: RunContext) -> list[str]:
     text = _read_optional(ctx, "standards_checklist.md")
     if text is None:
-        text = (PROMPTS_DIR / "default_standards.md").read_text(encoding="utf-8")
+        text = prompt_text("default_standards.md")
     return _rules(text)
 
 

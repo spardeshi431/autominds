@@ -10,7 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from autominds.events import EventType
-from autominds.prompts import PROMPTS_DIR, render
+from autominds.prompts import prompt_text, render
 from autominds.stations.base import RunContext
 
 AGENT = "standards"
@@ -55,7 +55,7 @@ def _topic(path: Path, text: str) -> str:
 def run_standards(ctx: RunContext, docs: list[Path]) -> StandardsResult:
     ctx.agent(AGENT, "working", "building standards checklist")
     if not docs:
-        checklist = (PROMPTS_DIR / "default_standards.md").read_text(encoding="utf-8")
+        checklist = prompt_text("default_standards.md")
         skills: list[SkillDoc] = []
     else:
         texts = []

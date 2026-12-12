@@ -90,9 +90,9 @@ def test_analyst_drops_contract_names_that_exist_only_in_test_files(ctx_factory)
     """A helper the analyst saw in the existing tests is not an API: the gate never finds it in
     code and would fail every attempt of the task that owns it."""
     ctx = ctx_factory({"analyst": [make_spec(contract=[
-        dict(id="C-1", kind="route", value="/api/todos", ac=["AC-1"]),
-        dict(id="C-2", kind="symbol", value="do", detail="test helper", ac=["AC-1"]),
-        dict(id="C-3", kind="symbol", value="add", ac=["AC-1"])])]}, repo="pyrepo")
+        {"id": "C-1", "kind": "route", "value": "/api/todos", "ac": ["AC-1"]},
+        {"id": "C-2", "kind": "symbol", "value": "do", "detail": "test helper", "ac": ["AC-1"]},
+        {"id": "C-3", "kind": "symbol", "value": "add", "ac": ["AC-1"]}])]}, repo="pyrepo")
     (ctx.workdir / "tests" / "helpers_test.py").write_text("def do(x):\n    return x\n")
     ctx.git._must("add -A")
     spec = run_analyst(ctx, "Build /api/todos", "ctx")

@@ -71,6 +71,9 @@ def analyze_test_changes(git: Git, base_ref: str) -> TestChanges:
 _HTTP_VERB = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$", re.IGNORECASE)
 _PARAM_CHARS = set("{}<>:[]*")
 _IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+# `$PORT`, `${PORT}`, `${PORT:-8080}`: code reads the variable by name (os.Getenv("PORT"),
+# process.env.PORT, os.environ["PORT"]), never as `$PORT` outside shell scripts
+_ENV_VAR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::?[-=?+][^}]*)?\}?")
 _FLAG = re.compile(r"(?<![\w-])-{1,2}([A-Za-z][\w-]*)")
 _ERE_SPECIAL = set(".[]{}()*+?^$|\\")
 _BEFORE_SEG, _AFTER_SEG = "(^|[/\"'`^])", "($|[/\"'`?#$)])"
@@ -133,6 +136,9 @@ def _flag_name(value: str) -> str | None:
 def _grep_args(item: ContractItem) -> str | None:
     """git grep arguments that find the item in code; None when it cannot be checked statically
     (left to the reviewer and final QA)."""
+    env = _ENV_VAR.fullmatch(item.value.strip().strip("`"))
+    if env and item.kind not in ("route", "file"):
+        return f"-w -F -e {shlex.quote(env.group(1))}"
     if item.kind == "route":
         pat = route_pattern(item.value)
         return None if pat is None else f"-E -e {shlex.quote(pat)}"

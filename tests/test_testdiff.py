@@ -133,13 +133,14 @@ public class ItemController {
 }
 '''
 CLI = 'parser.add_argument("--port", type=int)\n'
+GO = 'package main\n\nfunc main() { addr := ":" + os.Getenv("PORT"); _ = addr }\n'
 
 
 @pytest.fixture
 def contract_repo(tmp_path):
     repo = tmp_path / "contract-repo"
     files = {"app/main.py": FASTAPI, "web/links.py": FLASK, "src/app.js": EXPRESS,
-             "src/main/java/ItemController.java": SPRING, "cli.py": CLI,
+             "src/main/java/ItemController.java": SPRING, "cli.py": CLI, "cmd/server/main.go": GO,
              "README.md": "curl -X DELETE localhost:8000/archive/{id}\nuse `purge_all()`\n",
              "tests/test_routes.py": '@app.get("/only-in-tests")\ndef helper_only_in_tests(): ...\n'}
     for rel, text in files.items():
@@ -181,6 +182,11 @@ def contract_repo(tmp_path):
     ("field", '"tags": ["<str>"]'),
     ("field", "hits: int"),
     ("cli_flag", "--port <n>"),
+    # an environment variable is read by name, never as `$PORT`, outside shell scripts
+    ("cli_flag", "$PORT"),
+    ("other", "`$PORT`"),
+    ("symbol", "${PORT}"),
+    ("other", "${PORT:-8080}"),
     ("other", "The service listens on the port given by the PORT environment variable"),
     ("file", "./app/main.py"),
     ("file", "src/main/java/*.java"),
@@ -199,6 +205,7 @@ def test_check_contract_found_with_bench_phrasing(contract_repo, kind, value):
     ("symbol", "def missing_fn(x: int) -> int"),
     ("field", "nonexistent_field"),
     ("cli_flag", "--verbose"),
+    ("cli_flag", "$DATABASE_URL"),
     ("file", "app/nope.py"),
 ])
 def test_check_contract_missing_with_bench_phrasing(contract_repo, kind, value):

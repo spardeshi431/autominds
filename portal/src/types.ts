@@ -531,3 +531,61 @@ export interface ForkResult {
   default_branch: string | null;
   ready: boolean;
 }
+
+/** Heartbeat: the reporter to the organizers' Factory Floor screen. */
+export type HeartbeatKind = "pipeline" | "heartbeat" | "done" | "ping";
+
+export interface HeartbeatState {
+  run_id: string;
+  stage: string | null;
+  status: string | null;
+  human_interventions: number | null;
+  pipeline_at: string | null;
+  done_at: string | null;
+  updated_at: string | null;
+}
+
+export interface HeartbeatView {
+  enabled: boolean;
+  server: string;
+  endpoint: string;
+  token: string;
+  run_id: string | null;
+  interval_s: number;
+  following: string | null;
+  reporter_running: boolean;
+  stages: string[];
+  state: HeartbeatState | null;
+}
+
+export interface HeartbeatSettings {
+  enabled?: boolean;
+  server?: string;
+  token?: string;
+  run_id?: string;
+  interval_s?: number;
+}
+
+export interface HeartbeatPreview {
+  run_id: string;
+  run_status: string | null;
+  stage: string | null;
+  status: string;
+  pipeline: Record<string, unknown>;
+  heartbeat: Record<string, unknown>;
+  done: Record<string, unknown>;
+}
+
+export interface HeartbeatPost {
+  id?: number;
+  ts: string;
+  run_id: string | null;
+  type: string | null;
+  trigger: string;
+  url: string;
+  payload: unknown;
+  http_status: number | null;
+  response: unknown;
+  error: string | null;
+  duration_ms: number | null;
+}

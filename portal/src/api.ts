@@ -3,6 +3,7 @@ import type {
   LlmCallSummary, ReviewThread, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
   AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
   GithubStatus, DeviceStart, DevicePoll, GithubRepo, ForkResult,
+  HeartbeatKind, HeartbeatPost, HeartbeatPreview, HeartbeatSettings, HeartbeatView,
 } from "./types";
 
 export class ApiError extends Error {
@@ -145,3 +146,14 @@ export const lookupGithubRepo = (fullName: string) => http<GithubRepo>(`/api/git
 export const getGithubBranches = (fullName: string) => http<string[]>(`/api/github/repos/${fullName}/branches`);
 export const forkGithubRepo = (fullName: string) =>
   http<ForkResult>(`/api/github/repos/${fullName}/fork`, { method: "POST" });
+
+// Heartbeat: reports to the organizers' Factory Floor screen (separate from status posts).
+export const getHeartbeat = () => http<HeartbeatView>("/api/heartbeat");
+export const putHeartbeatSettings = (body: HeartbeatSettings) =>
+  http<HeartbeatView>("/api/heartbeat/settings", json("PUT", body));
+export const getHeartbeatPreview = (runId?: string) =>
+  http<{ preview: HeartbeatPreview | null }>(`/api/heartbeat/preview${qs({ run_id: runId })}`);
+export const sendHeartbeat = (kind: HeartbeatKind, message?: string) =>
+  http<HeartbeatPost>("/api/heartbeat/send", json("POST", { kind, message }));
+export const getHeartbeatPosts = (limit = 100) =>
+  http<HeartbeatPost[]>(`/api/heartbeat/posts${qs({ limit })}`);

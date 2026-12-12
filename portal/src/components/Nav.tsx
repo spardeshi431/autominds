@@ -32,6 +32,7 @@ export function Nav() {
         <li><NavLink to="/new" className={link}>New Run</NavLink></li>
         <li><NavLink to="/models" className={link}>Models</NavLink></li>
         <li><NavLink to="/bench" className={link}>Bench</NavLink></li>
+        <li><NavLink to="/heartbeat" className={link}>Heartbeat</NavLink></li>
       </ul>
       {id ? (
         <>

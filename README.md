@@ -189,6 +189,19 @@ A role ladder is the ordered list of models one factory role may use. The first 
 
 On the Models page, **Role ladders** lets you edit each role: move a model up or down, remove it with the x button (a ladder keeps at least 1 model), **Add model** (at most 3 per role), **Auto-assign** to preview the automatic proposal, and **Save ladders** to apply. "What is a role ladder?" opens the same explanation in the portal, and each role shows what it does and why its ladder was chosen.
 
+## Heartbeat (Factory Floor reporting)
+
+The **Heartbeat** tab reports the factory to the organizers' Factory Floor screen, following their reporting guide. It is separate from the run's Floor page and from `config/status.yaml` (the older status posts), which are unchanged.
+
+- Enter the server address (`SERVER`, `host:port` or the full URL; port 8787 and `/v1/events` are added) and the team token, tick **Report to Factory Floor automatically** and **Save**. They are stored in `data/heartbeat.json` (mode 0600); `FACTORY_FLOOR_SERVER` and `FACTORY_TOKEN` in the environment fill a value not set there. The token is never shown again.
+- It follows the newest running or paused run, or the run you pick. Every message is `POST` with `Authorization: Bearer <token>` and `Content-Type: application/json`:
+  - `pipeline` once at the start (and again if the server rejects a stage): the 11 stages `scout … report`.
+  - `heartbeat` every 60 s, and straight away on a stage change (`stage_change`) or a status change: `stage`, `status` (`working`, `waiting_on_human` while a question is open or the run is paused, `blocked` when the run failed or was aborted, `done`), `now`, `progress`, `tests`, `agents_active`, `human_interventions`, `links.repo`, `usage.by_model` (running totals from the gateway).
+  - `human_intervention` when the run's human-input count goes up.
+  - `done` once the run is done, or once it is awaiting change requests after its report. New work afterwards sends `working` (the server clears the finish time) and a later `done` again.
+- A failed report is logged and never stops a run (5 s timeout, at most 25 messages a minute). The tab shows each message with the server's answer, including the `problems` of a 400, and a preview of what would be sent. **Send done** asks first: the finish time is the first `done` the server receives.
+- Only the `autominds start`/`serve` process that holds the data-dir lock reports. Rehearse locally with `uv run python scripts/mock_factory_floor.py --token ft_local_test` and server `127.0.0.1`.
+
 ## Inspecting a run
 
 When a run is open, the portal sidebar shows **Floor**, **Observability**, **Transcripts**, **Repo** and **Changes**. All of them update live; the last three are read-only views.

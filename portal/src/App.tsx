@@ -9,6 +9,7 @@ import Bench from "./pages/Bench";
 import Transcripts from "./pages/Transcripts";
 import Repo from "./pages/Repo";
 import Changes from "./pages/Changes";
+import Heartbeat from "./pages/Heartbeat";
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -39,6 +40,7 @@ export default function App() {
             <Route path="/runs/:id/changes" element={<Changes />} />
             <Route path="/models" element={<Models />} />
             <Route path="/bench" element={<Bench />} />
+            <Route path="/heartbeat" element={<Heartbeat />} />
             <Route path="*" element={<Placeholder title="Not found" />} />
           </Routes>
         </main>

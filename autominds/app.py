@@ -21,6 +21,7 @@ from autominds.events import EventBus, EventType
 from autominds.gateway.core import Gateway
 from autominds.gateway.routes import router as gateway_router
 from autominds.github.connection import DeviceFlows
+from autominds.heartbeat import HeartbeatService
 from autominds.hands import make_hands
 from autominds.modelset import load_overlay, load_secrets
 from autominds.orchestrator import Orchestrator
@@ -141,6 +142,8 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
     orch = Orchestrator(cfg, db, bus, gateway, make_hands(cfg.factory.hands, bus, cfg),
                         gateway_url=f"http://127.0.0.1:{cfg.factory.port}")
 
+    heartbeat = HeartbeatService(db, cfg.factory.data_dir, cfg.models)
+
     if recover and lock is None:
         lock = acquire_instance_lock(cfg.factory.data_dir)
 
@@ -151,12 +154,18 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
         elif recover:
             log.warning("another AutoMinds process holds the lock on %s; skipping run recovery",
                         cfg.factory.data_dir)
-        yield
+        if recover and lock is not None:  # only the process that owns the data dir reports
+            heartbeat.start()
+        try:
+            yield
+        finally:
+            heartbeat.stop()
 
     app = FastAPI(title="AutoMinds", lifespan=lifespan)
     app.state.cfg, app.state.db, app.state.bus = cfg, db, bus
     app.state.gateway, app.state.orchestrator = gateway, orch
     app.state.lock = lock
+    app.state.heartbeat = heartbeat
     app.state.model_source = "portal" if portal else "config"
     auth = build_auth(auth_cfg, db, potato_transport) if auth_cfg.enabled else None
     app.state.auth = auth
@@ -175,8 +184,10 @@ def create_app(cfg: AppConfig | None = None, recover: bool = True, lock=None,
             raise
     else:
         from autominds.api.github_routes import github_router
+        from autominds.api.heartbeat_routes import heartbeat_router
         app.include_router(api_router, dependencies=[Depends(require_user)] if auth else [])
         app.include_router(github_router, dependencies=[Depends(require_user)] if auth else [])
+        app.include_router(heartbeat_router, dependencies=[Depends(require_user)] if auth else [])
 
     index = STATIC / "index.html"
     if index.is_file():

@@ -28,7 +28,7 @@ These tasks come after this one. Do not ask for their work here.
 {% if modified_existing %}## Existing tests modified in this change
 {% for f in modified_existing %}- {{ f }}
 {% endfor %}
-For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the active AC id that requires the change, or set `approved` false with a reason. A modified existing test with no approval will be rejected.
+For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the id of the active AC or of the contract item above that requires the change (a changed signature has to update the tests that call it), or set `approved` false with a reason. A modified existing test with no approval will be rejected.
 
 {% endif %}
 {% if open_threads %}## Open review threads

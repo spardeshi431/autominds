@@ -7,6 +7,7 @@ artifact and the event are exactly the pre-thread ones.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 from autominds.artifacts import Plan, PlanTask, Review, ReviewItem, Spec
@@ -53,9 +54,20 @@ def _norm(path: str) -> str:
     return path.lstrip("/")
 
 
-def _apply_rules(review: Review, spec: Spec, modified: list[str]) -> Review:
-    active = {a.id for a in spec.active_acs()}
-    approved = {_norm(m.file) for m in review.test_modifications if m.approved and m.ac in active}
+_CITED_ID = re.compile(r"(?<![\w-])(?:AC|C)-\d+\b")
+
+
+def _cites(ac: str | None, valid: set[str]) -> bool:
+    """`ac` names a valid id; models write it loosely ("AC C-24", " AC-1 ")."""
+    return any(i in valid for i in _CITED_ID.findall(ac or ""))
+
+
+def _apply_rules(review: Review, spec: Spec, modified: list[str], task: PlanTask) -> Review:
+    # an active AC, or a contract item of this task: a contract that changes a signature has to
+    # touch the tests calling it, and a plan task can carry contract items and no AC at all
+    valid = {a.id for a in spec.active_acs()} | set(task.contract_items)
+    approved = {_norm(m.file) for m in review.test_modifications
+                if m.approved and _cites(m.ac, valid)}
     reasons = {_norm(m.file): m.reason for m in review.test_modifications
                if not m.approved and m.reason}
     items = [i.model_copy(update={"test_mod": False}) for i in review.items]
@@ -135,7 +147,7 @@ def run_reviewer(ctx: RunContext, task: PlanTask, spec: Spec, diff: str, gate: G
             error = (e.errors[0] if e.errors else str(e))
             review = Review(verdict="approve", items=[], test_modifications=[],
                             summary=f"reviewer unavailable: {error}")
-        review = _apply_rules(review, spec, modified)
+        review = _apply_rules(review, spec, modified, task)
         if on_review is not None:
             review = on_review(review)
         extra: dict = {}

@@ -24,7 +24,7 @@ E501 too long
 ## Existing tests modified in this change
 - tests/test_calc.py
 
-For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the active AC id that requires the change, or set `approved` false with a reason. A modified existing test with no approval will be rejected.
+For EVERY file above, add an entry to `test_modifications`: set `approved` true and `ac` to the id of the active AC or of the contract item above that requires the change (a changed signature has to update the tests that call it), or set `approved` false with a reason. A modified existing test with no approval will be rejected.
 
 
 ## Rules

@@ -240,3 +240,26 @@ def test_reviewer_prompt_leaves_out_evidence_the_gate_does_not_have(ctx_factory)
     run_reviewer(ctx, _task(), _spec(), "+x\n", gate, "", "qwen3-coder", 1)
     p = ctx.llm.calls[0]["messages"][0]["content"]
     assert "\n- tests:" not in p and "\n- contract items found in the code" not in p
+
+
+@pytest.mark.parametrize("cite", ["C-1", "AC C-1", "contract C-1", " AC-1 "])
+def test_test_mod_may_cite_a_contract_item_of_the_task(ctx_factory, cite):
+    """A task whose contract changes a signature has to touch the tests that call it, and a
+    plan task may carry contract items but no AC: its contract ids are valid citations."""
+    rev = Review(verdict="approve", summary="ok", test_modifications=[
+        TestModApproval(file="tests/test_calc.py", approved=True, ac=cite)])
+    assert _run(ctx_factory(), rev, ["tests/test_calc.py"]).verdict == "approve"
+
+
+@pytest.mark.parametrize("cite", ["C-2", "AC-2", "AC-24", None])
+def test_test_mod_citation_outside_the_task_contract_or_active_acs_is_rejected(ctx_factory, cite):
+    rev = Review(verdict="approve", summary="ok", test_modifications=[
+        TestModApproval(file="tests/test_calc.py", approved=True, ac=cite)])
+    assert _run(ctx_factory(), rev, ["tests/test_calc.py"]).verdict == "changes_requested"
+
+
+def test_reviewer_prompt_says_a_contract_item_may_be_cited(ctx_factory):
+    ctx = ctx_factory()
+    _run(ctx, Review(verdict="approve", summary="ok", test_modifications=[
+        TestModApproval(file="tests/test_calc.py", approved=True, ac="AC-1")]), ["tests/test_calc.py"])
+    assert "the id of the active AC or of the contract item above" in ctx.llm.calls[0]["messages"][0]["content"]

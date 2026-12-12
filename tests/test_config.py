@@ -12,7 +12,7 @@ def test_load_config_reads_all_three_files():
     assert cfg.factory.port == 8100
     assert cfg.factory.limits.max_fix_attempts == 3
     assert cfg.factory.clock.freeze_at == "15:30"
-    assert cfg.status.enabled is False
+    assert cfg.status.interval_s == 60  # the Factory Floor heartbeat
     assert cfg.models.models["qwen3-coder"].key == "qwen3-coder"
     assert cfg.models.providers["openrouter"].name == "openrouter"
 

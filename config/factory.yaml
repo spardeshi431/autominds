@@ -26,6 +26,13 @@ deny_patterns:
 # change requests are taken per run; HTML pages and non-200 replies are reported as errors.
 intake_adapters: []
 
+# real-browser check (always on) after a healthy deploy: the QA model clicks through the acceptance criteria
+# in headless Chromium, screenshots each step (runs/<id>/artifacts/browser/) and gives each
+# criterion pass/fail/unclear (browser.json). Needs: uv run playwright install --only-shell chromium
+browser_check:
+  max_rounds: 6       # one model call each, up to 4 browser actions per call
+  time_budget_s: 420  # the whole walk, model calls included
+
 limits:
   max_fix_attempts: 3
   max_review_rounds: 2

@@ -129,6 +129,13 @@ class Limits(BaseModel):
     run_token_budget: int = 5_000_000
 
 
+class BrowserCheckCfg(BaseModel):
+    """After a healthy deploy, the QA model clicks through the acceptance criteria in headless
+    Chromium and screenshots each step (autominds/browser.py). Always on: these are its limits."""
+    max_rounds: int = Field(default=6, ge=1, le=20)  # each round: one model call, up to 4 actions
+    time_budget_s: int = Field(default=420, ge=30)  # the whole walk, model calls included
+
+
 class ClockCfg(BaseModel):
     checkpoint_at: str | None = "13:30"
     freeze_at: str | None = "15:30"
@@ -172,6 +179,7 @@ class FactoryConfig(BaseModel):
     intake_adapters: list[dict] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)
     clock: ClockCfg = Field(default_factory=ClockCfg)
+    browser_check: BrowserCheckCfg = Field(default_factory=BrowserCheckCfg)
 
 
 class StatusCfg(BaseModel):

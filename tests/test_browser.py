@@ -190,3 +190,17 @@ def test_an_unhealthy_deploy_is_not_clicked_through(orch_env, monkeypatch):
     monkeypatch.setattr(orch_mod, "run_browser_check", lambda *a: calls.append(a))
     _rid, status = orch_env.run(_plan(_task(1)), {(1, 0): MUL})
     assert status == "done" and calls == []
+
+
+def test_the_station_uses_the_configured_round_limit(site, ctx_factory):
+    keep_going = BrowserTurn(actions=[Action(action="wait_for_text", value="Shop")])
+    ctx = ctx_factory({"browser": [keep_going, keep_going]})
+    ctx.cfg.factory.browser_check.max_rounds = 2
+    report = run_browser_check(ctx, None, site)
+    assert report.error == "no verdict after 2 rounds" and len(ctx.llm.calls) == 2
+
+
+def test_factory_yaml_sets_the_browser_check_limits():
+    from autominds.config import load_config
+    bc = load_config(Path(__file__).resolve().parent.parent / "config").factory.browser_check
+    assert bc.max_rounds >= 1 and bc.time_budget_s >= 30

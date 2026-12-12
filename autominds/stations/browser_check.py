@@ -35,7 +35,9 @@ def run_browser_check(ctx: RunContext, spec: Spec | None, url: str) -> BrowserRe
                             schema=BrowserTurn, prompt_name="browser")
 
     try:
-        report = run_browser(url, ctx.art_dir / "browser", decide)
+        bc = ctx.cfg.factory.browser_check
+        report = run_browser(url, ctx.art_dir / "browser", decide, max_rounds=bc.max_rounds,
+                             budget_s=bc.time_budget_s)
     except Exception as exc:  # noqa: BLE001 - run_browser never raises; this is belt and braces
         report = BrowserReport(url=url, error=f"{type(exc).__name__}: {exc}")
     finally:

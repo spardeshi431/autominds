@@ -178,6 +178,17 @@ def _file_found(repo: Path, value: str) -> bool:
                for p in path.parent.iterdir())
 
 
+def _names_a_file(repo: Path, value: str) -> bool:
+    """An `other` item that is one path-like token naming a file the repo has ("README.md",
+    "Dockerfile"): the analyst filed a file under `other`, and the file is what it asks for.
+    Grepping the code for its name could never pass: a doc file's mention of itself is not counted
+    and a Dockerfile does not name itself."""
+    rel = value.strip().strip("`")
+    if not rel or len(rel.split()) > 1 or any(ch in rel for ch in "*?["):
+        return False
+    return _file_found(repo, rel)
+
+
 def items_only_in_tests(repo: Path, items: list[ContractItem]) -> list[str]:
     """Ids of symbol/field items that the repo has only in test files: an existing test helper the
     analyst picked up from the code, never something the feature's code will define."""
@@ -207,6 +218,8 @@ def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = 
     for item in items:
         if item.kind == "file":
             found = _file_found(repo, item.value)
+        elif item.kind == "other" and _names_a_file(repo, item.value):
+            found = True
         elif (args := _grep_args(item)) is None:
             found = True
         else:

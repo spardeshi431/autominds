@@ -9,7 +9,6 @@ import { Timeline } from "../components/Timeline";
 import { UsageCharts } from "../components/UsageCharts";
 import { LlmCallExplorer } from "../components/LlmCallExplorer";
 import { AuditLog } from "../components/AuditLog";
-import { StatusPosts } from "../components/StatusPosts";
 
 // Which stream event types invalidate which query families (debounced; the audit log shows a refresh affordance instead).
 const AGENT_EVENTS = /^(llm\.call|hands\.step|station\.|task\.status|human\.|retry|fallback|error)/;
@@ -23,7 +22,6 @@ export default function Observability() {
   useStreamInvalidation(stream.events, [
     { match: (e) => AGENT_EVENTS.test(e.type), keys: [["agents", id], ["timeline", id]] },
     { match: (e) => e.type === "llm.call", keys: [["usage", id], ["llm-calls", id]] },
-    { match: (e) => e.type.startsWith("status"), keys: [["status-posts", id]] },
   ]);
 
   const cards = sortAgents(agents.data ?? [], (c) => c.agent);
@@ -57,10 +55,6 @@ export default function Observability() {
       <section className="card" aria-labelledby="obs-audit">
         <h2 id="obs-audit">Audit log</h2>
         <AuditLog runId={id} agents={cards.map((c) => c.agent)} streamEvents={stream.events} />
-      </section>
-      <section className="card" aria-labelledby="obs-posts">
-        <h2 id="obs-posts">Status posts</h2>
-        <StatusPosts runId={id} />
       </section>
     </div>
   );

@@ -234,6 +234,31 @@ def test_file_contract_does_not_stretch_beyond_doc_suffixes(tmp_path, value, pre
     assert check_contract(tmp_path, [ContractItem(id="C-1", kind="file", value=value)]) == ["C-1"]
 
 
+@pytest.fixture
+def go_repo(tmp_path):
+    """A scaffolded Go app whose README names itself, as a developer writes it to satisfy C-8."""
+    import subprocess
+    files = {"README.md": "# App\n\n### C-8 [other] README.md\n", "main.go": GO,
+             "Dockerfile": "FROM golang:1.21\nCOPY . .\nRUN go build -o app\nCMD [\"./app\"]\n"}
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+@pytest.mark.parametrize("value", ["README.md", "Dockerfile", "`Dockerfile`", "./README.md", "readme"])
+def test_other_contract_naming_a_file_is_found_by_the_file(go_repo, value):
+    # the analyst may file a path under `other`: grepping the code for its name can never pass,
+    # since a README's own mention of itself is a doc file and a Dockerfile does not name itself
+    assert check_contract(go_repo, [ContractItem(id="C-1", kind="other", value=value)]) == []
+
+
+@pytest.mark.parametrize("value", ["Makefile", "docker-compose.yml", "**kwargs"])
+def test_other_contract_naming_an_absent_file_is_missing(go_repo, value):
+    assert check_contract(go_repo, [ContractItem(id="C-1", kind="other", value=value)]) == ["C-1"]
+
+
 def test_test_only_items_are_names_that_live_only_in_test_files(contract_repo):
     from autominds.workspace.testdiff import items_only_in_tests
     items = [ContractItem(id="C-1", kind="symbol", value="helper_only_in_tests()"),

@@ -125,14 +125,6 @@ test("usage switch regroups by model", async () => {
   expect(await within(section).findAllByText("deepseek-v3.2")).not.toHaveLength(0);
 });
 
-test("status posts show http badge, error and payload", async () => {
-  renderPage();
-  const section = (await screen.findByRole("heading", { name: "Status posts" })).closest("section")!;
-  expect(await within(section).findByText("200")).toBeInTheDocument();
-  expect(within(section).getByText("500")).toBeInTheDocument();
-  expect(within(section).getByText(/boom/)).toBeInTheDocument();
-});
-
 test("timeline bar exposes name, task and duration", async () => {
   renderPage();
   expect(await screen.findByLabelText("scout · no task · 1:00 · ✓ done")).toBeInTheDocument();

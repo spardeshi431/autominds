@@ -65,6 +65,7 @@ from autominds.orchestrator import STATION_AGENT
 from autominds.probe.runner import LADDER_LEN
 from autominds.review_threads import ThreadStore
 from autominds.runoptions import RunOptions, StopAfter
+from autominds.status_reporter import STALL_S, StatusReporter
 from autominds.transcript import (
     LIMIT_DEFAULT,
     LIMIT_MAX,
@@ -442,6 +443,58 @@ def status_posts(run_id: str, request: Request):
     return [S.StatusPost(id=r["id"], ts=r["ts"], url=r["url"], payload=_json(r["payload_json"]),
                          http_status=r["http_status"], error=r["error"])
             for r in db.query("SELECT * FROM status_posts WHERE run_id=? ORDER BY id", (run_id,))]
+
+
+def _floor(request: Request, run_id: str) -> StatusReporter:
+    cfg = request.app.state.cfg
+    return StatusReporter(cfg.status, _db(request), request.app.state.bus, run_id,
+                          models=lambda: cfg.models)
+
+
+@api_router.get("/runs/{run_id}/floor", response_model=S.FloorView)
+def floor_view(run_id: str, request: Request):
+    """Factory Floor reporting: the connection, the screen's current view and the last sends."""
+    db, cfg = _db(request), request.app.state.cfg.status
+    run = _run_row(db, run_id)
+    rep = _floor(request, run_id)
+    state = rep.state()
+    posts = db.query("SELECT ts, http_status, error, payload_json FROM status_posts WHERE run_id=? "
+                     "ORDER BY id", (run_id,))
+    finished, last_ok = None, None
+    for p in posts:
+        if not (p["http_status"] and 200 <= p["http_status"] < 300):
+            continue
+        last_ok = p["ts"]
+        body = _json(p["payload_json"]) or {}
+        if body.get("type") == "done":
+            finished = finished or p["ts"]  # the first done is our finish time
+        elif body.get("status") == "working":
+            finished = None  # working after done clears it until the next done
+    last = posts[-1] if posts else None
+    return S.FloorView(
+        enabled=rep.active, run_status=run["status"] or "", url=cfg.url, token_env=cfg.token_env,
+        token_set=bool(os.environ.get(cfg.token_env or "")), interval_s=cfg.interval_s,
+        stall_s=STALL_S, stages=state["stages"], preview=rep.payload("heartbeat", state),
+        sent=len(posts),
+        failed=sum(1 for p in posts if not (p["http_status"] and 200 <= p["http_status"] < 300)),
+        last_sent_at=last["ts"] if last else None, last_ok_at=last_ok,
+        last_http=last["http_status"] if last else None, last_error=last["error"] if last else None,
+        finished_at=finished)
+
+
+@api_router.post("/runs/{run_id}/floor/send", response_model=S.FloorSent)
+def floor_send(run_id: str, body: S.FloorSend, request: Request):
+    """Send one Factory Floor message now (a heartbeat, the stages, or done by hand)."""
+    db = _db(request)
+    _run_row(db, run_id)
+    rep = _floor(request, run_id)
+    if not rep.active:
+        raise HTTPException(409, "Factory Floor reporting is off: set enabled and url in "
+                                 "config/status.yaml, then restart")
+    code = rep.send_now(body.type, message=body.message, manual=True)
+    last = db.one("SELECT error FROM status_posts WHERE run_id=? ORDER BY id DESC LIMIT 1",
+                  (run_id,))
+    return S.FloorSent(http_status=code, error=last["error"] if last else None)
 
 
 @api_router.get("/runs/{run_id}/review-threads", response_model=list[S.ReviewThread])

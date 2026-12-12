@@ -1,7 +1,7 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
   LlmCallSummary, ReviewThread, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
-  AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+  AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, FloorView, FloorSent, FloorSendType, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
   GithubStatus, DeviceStart, DevicePoll, GithubRepo, ForkResult,
 } from "./types";
 
@@ -112,6 +112,9 @@ export const getStages = (id: string) => http<RunStages>(`/api/runs/${enc(id)}/s
 export const getReviewThreads = (id: string, task?: number) =>
   http<ReviewThread[]>(`/api/runs/${enc(id)}/review-threads${qs({ task })}`);
 export const getStatusPosts = (id: string) => http<StatusPost[]>(`/api/runs/${enc(id)}/status-posts`);
+export const getFloor = (id: string) => http<FloorView>(`/api/runs/${enc(id)}/floor`);
+export const sendFloor = (id: string, type: FloorSendType, message?: string) =>
+  http<FloorSent>(`/api/runs/${enc(id)}/floor/send`, json("POST", { type, message }));
 export const getQuestions = (id: string) => http<Question[]>(`/api/runs/${enc(id)}/questions`);
 export const answerQuestion = (qid: number, answer: string) =>
   http<void>(`/api/questions/${qid}/answer`, json("POST", { answer }));

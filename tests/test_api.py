@@ -191,6 +191,32 @@ def test_status_posts_audit_models_bench_probe(client_seeded):
     assert "RunSummary" in client_seeded.get("/openapi.json").json()["components"]["schemas"]
 
 
+def test_floor_view_and_send(client_seeded, monkeypatch):
+    rid = client_seeded.run_id
+    monkeypatch.delenv("FACTORY_TOKEN", raising=False)
+    v = client_seeded.get(f"/api/runs/{rid}/floor").json()
+    assert v["enabled"] is False and v["token_set"] is False and v["token_env"] == "FACTORY_TOKEN"
+    assert v["stages"][0] == "scout" and v["preview"]["type"] == "heartbeat"
+    assert v["sent"] == 2 and v["failed"] == 0 and v["last_http"] == 202
+    posts = client_seeded.db.query("SELECT ts FROM status_posts ORDER BY id")
+    assert v["finished_at"] == posts[1]["ts"]  # the done after the working heartbeat
+    r = client_seeded.post(f"/api/runs/{rid}/floor/send", json={"type": "done"})
+    assert r.status_code == 409 and "reporting is off" in r.json()["detail"]
+    assert client_seeded.post(f"/api/runs/{rid}/floor/send", json={"type": "x"}).status_code == 422
+    client_seeded.app_.state.cfg.status.enabled = True
+    client_seeded.app_.state.cfg.status.url = "http://floor.test:8787/v1/events"
+    monkeypatch.setenv("FACTORY_TOKEN", "ft_t")
+    import httpx
+    import respx
+    with respx.mock:
+        route = respx.post("http://floor.test:8787/v1/events").mock(
+            return_value=httpx.Response(400, json={"problems": ["stage not in stages"]}))
+        sent = client_seeded.post(f"/api/runs/{rid}/floor/send", json={"type": "heartbeat"}).json()
+    assert sent == {"http_status": 400, "error": "HTTP 400: stage not in stages"}
+    assert len(route.calls) == 2  # refused, then sent again lean
+    assert client_seeded.get(f"/api/runs/{rid}/floor").json()["token_set"] is True
+
+
 def test_model_test_reports_errors_as_ok_false(client_seeded):
     def boom(*a, **k):
         raise RuntimeError("no network")

@@ -300,14 +300,21 @@ def probe(keys: str = typer.Option(None, "--keys", help="Comma-separated model k
 
 
 @status_app.command("test")
-def status_test(run_id: str):
-    """Post the status payload once and print it with the HTTP status."""
+def status_test(run_id: str, kind: str = typer.Option("heartbeat", "--type",
+                help="pipeline, heartbeat or done (done records our finish time!)"),
+                message: str | None = typer.Option(None, help="the done message")):
+    """Send one Factory Floor message for a run now and print it with the HTTP status."""
     cfg = _load()
     db, bus = _open_db(cfg)
-    rep = StatusReporter(cfg.status, db, bus, run_id)
-    typer.echo(json.dumps(rep.build_payload(), indent=2))
-    code = rep.post_once()
-    typer.echo(f"HTTP {code}")
+    rep = StatusReporter(cfg.status, db, bus, run_id, models=lambda: cfg.models)
+    if not cfg.status.url:
+        typer.echo("status.url is not set in config/status.yaml", err=True)
+        raise typer.Exit(2)
+    typer.echo(json.dumps(rep.payload(kind, message=message), indent=2))
+    code = rep.send_now(kind, message=message, manual=True)
+    last = db.one("SELECT error FROM status_posts WHERE run_id=? ORDER BY id DESC LIMIT 1",
+                  (run_id,))
+    typer.echo(f"HTTP {code}" + (f"  {last['error']}" if last and last["error"] else ""))
     if code is None or code >= 400:
         raise typer.Exit(1)
 

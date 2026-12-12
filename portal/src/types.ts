@@ -207,6 +207,51 @@ export interface StatusPost {
   error: string | null;
 }
 
+export type FloorStatus = "working" | "blocked" | "waiting_on_human" | "done";
+export type FloorSendType = "heartbeat" | "pipeline" | "done";
+
+/** A Factory Floor message body (the organizers' big screen). */
+export interface FloorMessage {
+  type: string;
+  stage?: string;
+  status?: FloorStatus;
+  now?: string;
+  message?: string;
+  progress?: { done: number; total: number };
+  tests?: { passed: number; failed: number };
+  agents_active?: number;
+  human_interventions?: number;
+  links?: Record<string, string>;
+  usage?: {
+    llm_calls?: number;
+    by_model?: { model: string; input_tokens?: number; output_tokens?: number; cost_usd?: number }[];
+  };
+}
+
+export interface FloorView {
+  enabled: boolean;
+  run_status: string;
+  url: string;
+  token_env: string;
+  token_set: boolean;
+  interval_s: number;
+  stall_s: number;
+  stages: string[];
+  preview: FloorMessage;
+  sent: number;
+  failed: number;
+  last_sent_at: string | null;
+  last_ok_at: string | null;
+  last_http: number | null;
+  last_error: string | null;
+  finished_at: string | null;
+}
+
+export interface FloorSent {
+  http_status: number | null;
+  error: string | null;
+}
+
 export interface Question {
   id: number;
   asked_by: string | null;

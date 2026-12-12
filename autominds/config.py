@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import os
 import threading
+from datetime import date as _date
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from datetime import date as _date
-
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -176,13 +175,13 @@ class FactoryConfig(BaseModel):
 
 
 class StatusCfg(BaseModel):
+    """Factory Floor reporting (the organizers' big screen): see autominds/status_reporter.py."""
     enabled: bool = False
-    url: str = ""
-    method: str = "POST"
-    interval_s: int = 180
-    headers: dict[str, str] = Field(default_factory=dict)
-    body_format: Literal["json", "form"] = "json"
-    fields: dict[str, str]
+    url: str = ""  # e.g. http://SERVER:8787/v1/events
+    token_env: str = "FACTORY_TOKEN"  # the bearer token is read from this env var, never config
+    interval_s: int = 60  # heartbeat; the screen shows STALLED after 3 minutes of silence
+    timeout_s: float = 5.0
+    links: dict[str, str] = Field(default_factory=dict)  # e.g. {deploy: https://...}; repo is added
 
 
 class AppConfig(BaseModel):

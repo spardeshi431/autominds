@@ -27,7 +27,7 @@ function renderNav(path: string) {
 test("run-scoped nav lists the five run pages in order", () => {
   renderNav("/runs/r1/repo");
   const names = screen.getAllByRole("link").map((a) => a.textContent);
-  expect(names.slice(-5)).toEqual(["Floor", "Observability", "Transcripts", "Repo", "Changes"]);
+  expect(names.slice(-6)).toEqual(["Floor", "Observability", "Transcripts", "Repo", "Changes", "Reporting"]);
   expect(screen.getByRole("link", { name: "Transcripts" })).toHaveAttribute("href", "/runs/r1/transcripts");
 });
 

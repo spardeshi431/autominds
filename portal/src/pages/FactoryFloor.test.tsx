@@ -13,6 +13,7 @@ vi.mock("../api", async (orig) => ({
   postChangeRequest: vi.fn(),
   control: vi.fn(),
   getArtifact: vi.fn(),
+  getFloor: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock("../useRunStream", () => ({ useRunStream: vi.fn() }));
 

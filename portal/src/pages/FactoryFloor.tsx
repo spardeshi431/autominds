@@ -16,6 +16,7 @@ import { Controls } from "../components/Controls";
 import { Loading } from "../components/Loading";
 import { RunPulse } from "../components/RunPulse";
 import { TaskBranches } from "../components/TaskBranches";
+import { FloorBadge } from "../components/FloorBadge";
 import { optionSkipped, optionsSummary } from "../runOptions";
 import type { Event } from "../types";
 
@@ -95,6 +96,7 @@ export default function FactoryFloor() {
         <code>{id}</code>
         {status ? <Badge tone={status === "running" ? "info" : status === "done" ? "ok" : status === "paused" ? "warn" : status === "created" ? "neutral" : "error"}>{awaiting ? "awaiting change requests" : status}</Badge> : null}
         <span className={`conn${stream.connected ? " is-live" : ""}`}>{stream.connected ? "live" : "reconnecting…"}</span>
+        <FloorBadge runId={id} />
       </div>
       {summary ? <p className="muted">{summary}</p> : null}
       {run.isError ? <p role="alert" className="form-error">{(run.error as Error).message}</p> : null}

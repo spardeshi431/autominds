@@ -1,0 +1,20 @@
+# Suggested role ladders from probe-20261212-115539-01fc. Review, then copy into models.yaml.
+roles:
+  developer:
+  - qwen3-coder-next
+  planner:
+  - qwen3-coder-next
+  analyst:
+  - qwen3-coder-next
+  reviewer:
+  - qwen3-coder-next
+  scout:
+  - qwen3-coder-next
+  standards:
+  - qwen3-coder-next
+  qa:
+  - qwen3-coder-next
+  reporter:
+  - qwen3-coder-next
+  probe:
+  - qwen3-coder-next

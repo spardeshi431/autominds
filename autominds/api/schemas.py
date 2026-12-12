@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from autominds.metrics import RunMetrics
 from autominds.runoptions import RunOptions
@@ -204,6 +204,37 @@ class StatusPost(BaseModel):
     ts: str | None = None
     url: str | None = None
     payload: Any = None
+    http_status: int | None = None
+    error: str | None = None
+
+
+class FloorView(BaseModel):
+    """Factory Floor reporting for one run: the connection, what the big screen holds now (the
+    heartbeat that would go out), and how the last messages fared."""
+    enabled: bool
+    run_status: str
+    url: str
+    token_env: str
+    token_set: bool
+    interval_s: int
+    stall_s: int
+    stages: list[str]
+    preview: dict[str, Any]
+    sent: int = 0
+    failed: int = 0
+    last_sent_at: str | None = None
+    last_ok_at: str | None = None
+    last_http: int | None = None
+    last_error: str | None = None
+    finished_at: str | None = None  # our first done the screen holds (a later working clears it)
+
+
+class FloorSend(BaseModel):
+    type: Literal["heartbeat", "pipeline", "done"]
+    message: str | None = Field(None, max_length=200)
+
+
+class FloorSent(BaseModel):
     http_status: int | None = None
     error: str | None = None
 

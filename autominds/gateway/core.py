@@ -43,6 +43,7 @@ AGENT_ROLE = {r: r for r in (
     "scout", "standards", "analyst", "planner", "developer", "reviewer", "qa", "reporter", "probe",
 )}
 AGENT_ROLE["bakeoff"] = "developer"
+AGENT_ROLE["browser"] = "qa"  # the browser check runs on the QA models
 
 
 class GatewayError(Exception):

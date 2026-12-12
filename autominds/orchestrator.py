@@ -48,6 +48,7 @@ from autominds.stations.analyst import run_analyst, update_spec
 from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult, run_gate
 from autominds.stations.merge import commit_task, run_merge
+from autominds.stations.browser_check import run_browser_check
 from autominds.stations.deployer import run_deploy
 from autominds.stations.developer_reply import run_developer_reply
 from autominds.stations.planner import _task_row, replan, run_planner
@@ -369,7 +370,8 @@ class Orchestrator:
         try:
             row = self._run_row(run_id)
             ctx = self._context(row)
-            reporter = StatusReporter(self.cfg.status, self.db, self.bus, run_id)
+            reporter = StatusReporter(self.cfg.status, self.db, self.bus, run_id,
+                                      models=lambda: self.cfg.models)
             reporter.start()
             if self.cfg.factory.intake_adapters:
                 intake = IntakeRunner(build_adapters(self.cfg.factory.intake_adapters), self.db,
@@ -549,7 +551,7 @@ class Orchestrator:
                 self._late_change_check(ctx)
                 try:
                     self._station(ctx, "deploy",
-                                  lambda: self._deploy(ctx, st.scout.commands, target))
+                                  lambda: self._deploy(ctx, st.scout.commands, target, st.spec))
                 except (_Stop, _LateChange):
                     raise
                 except Exception as exc:  # noqa: BLE001 - the report must still be written
@@ -685,11 +687,16 @@ class Orchestrator:
         return ctx.db.one("SELECT * FROM tasks WHERE run_id=? AND title LIKE ? ORDER BY id LIMIT 1",
                           (ctx.run_id, COVERAGE_TITLE + "%"))
 
-    def _deploy(self, ctx: RunContext, commands: Commands, target: str) -> Any:
-        """Deploy the shipped code: a resume or a failed task can leave another branch checked out."""
+    def _deploy(self, ctx: RunContext, commands: Commands, target: str,
+                spec: Spec | None = None) -> Any:
+        """Deploy the shipped code: a resume or a failed task can leave another branch checked out.
+        A healthy app with a URL is then clicked through in a real browser (browser.json)."""
         ctx.git.reset_hard()
         ctx.git.checkout(target)
-        return run_deploy(ctx, commands)
+        result = run_deploy(ctx, commands)
+        if getattr(result, "healthy", False) and getattr(result, "url", None):
+            run_browser_check(ctx, spec, result.url)
+        return result
 
     def _reconcile_coverage(self, ctx: RunContext, st: _RunState) -> dict | None:
         """Heal a crash between the plan write and the tasks row: the coverage task must exist in

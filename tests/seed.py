@@ -121,9 +121,10 @@ def seed(db: DB, runs_dir: Path) -> str:
               options_json=json.dumps(["yes", "no"]), default_answer="yes", status="open",
               asked_at=_ts(minute + 0.5), deadline=_ts(minute + 10))
     for n in (1, 2):
-        db.insert("status_posts", run_id=run_id, ts=_ts(minute + 0.6 * n), url="https://status.example/api",
-                  payload_json=json.dumps({"run_id": run_id, "percent_complete": 100 if n == 2 else 95}),
-                  http_status=200, error=None)
+        db.insert("status_posts", run_id=run_id, ts=_ts(minute + 0.6 * n), url="http://floor.example:8787/v1/events",
+                  payload_json=json.dumps({"type": "done", "status": "done", "stage": "report"} if n == 2 else
+                                          {"type": "heartbeat", "status": "working", "stage": "report"}),
+                  http_status=202, error=None)
 
     for name, text in {"spec.md": "# Spec\n\n- AC-1: GET /health returns 200\n",
                        "plan.json": json.dumps({"tasks": [t[1] for t in TASKS]}, indent=2),

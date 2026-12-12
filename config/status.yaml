@@ -1,15 +1,10 @@
-enabled: false
-url: ""
-method: POST
-interval_s: 180
-headers: {}
-body_format: json
-fields:
-  team: "AutoMinds"
-  task: "{{ m.current_task_index }} of {{ m.tasks_total }} · {{ m.current_task_title }}"
-  station: "{{ m.station }}"
-  tests: "{{ m.tests_passing }} of {{ m.tests_total }} passing"
-  commits: "{{ m.commits }}"
-  cost: "${{ '%.2f'|format(m.cost_usd) }}"
-  stuck_on: "{{ m.stuck_on }}"
-  percent_complete: "{{ m.percent_complete|round|int }}"
+# Factory Floor reporting: the organizers' big screen (Buildathon reporting guide).
+# Turn on for the event run only, then restart `autominds start`. The team token goes in .env as
+# FACTORY_TOKEN=ft_... (never in this file). Bench runs never report.
+enabled: true
+url: "https://factory-floor.therixai.com/v1/events"
+token_env: FACTORY_TOKEN  # the NAME of the env var in .env (FACTORY_TOKEN=ft_...), never the token itself
+interval_s: 60
+timeout_s: 5
+# extra links shown on our tile (max 5 with the repo, which is added from the run); deploy gives LIVE
+links: {}

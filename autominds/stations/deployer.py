@@ -183,7 +183,7 @@ def _run_cmd(ctx: RunContext, commands: Commands) -> DeployResult:
     run = commands.run
     if port and commands.port and port != commands.port:
         run = substitute_port(run, commands.port, port)
-    env = child_env({"HOME": os.path.expanduser("~"), **build_cache_env(),
+    env = child_env({"HOME": os.path.expanduser("~"), **build_cache_env(), **ctx.shell.repo_env,
                      **({"PORT": str(port), "SERVER_PORT": str(port)} if port else {})})
     log = ctx.art_dir.parent / "deploy.log"
     log.parent.mkdir(parents=True, exist_ok=True)

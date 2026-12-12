@@ -214,3 +214,116 @@ def test_jvm_reports_found_in_every_module(tmp_path):
     (tmp_path / "pom.xml").unlink()
     (tmp_path / "build.gradle").write_text("")
     assert detect_commands(tmp_path).test_report == "**/build/test-results/test/*.xml"
+
+
+def _pkg(path, **pkg):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "package.json").write_text(json.dumps(pkg))
+
+
+def test_pnpm_lockfile_uses_pnpm_for_everything(tmp_path):
+    _pkg(tmp_path, devDependencies={"vitest": "1"},
+         scripts={"lint": "x", "build": "y", "start": "z"})
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    c = detect_commands(tmp_path)
+    assert "npm ci" not in c.install and "corepack enable pnpm" in c.install
+    assert "pnpm install --frozen-lockfile" in c.install and "CI=1" in c.install
+    assert "pnpm exec vitest run" in c.test and c.test_report == ".autominds/junit.xml"
+    assert c.lint.endswith("pnpm run lint") and c.build.endswith("pnpm run build")
+    assert c.run.endswith("pnpm start")
+
+
+@pytest.mark.parametrize("marker", ["workspace", "packageManager"])
+def test_pnpm_found_without_a_lockfile(tmp_path, marker):
+    if marker == "workspace":
+        _pkg(tmp_path)
+        (tmp_path / "pnpm-workspace.yaml").write_text("packages: ['apps/*']\n")
+    else:
+        _pkg(tmp_path, packageManager="pnpm@9.12.0")
+    c = detect_commands(tmp_path)
+    assert c.test.endswith("pnpm test") and "--no-frozen-lockfile" in c.install
+
+
+def test_pnpm_jest_keeps_jest_junit_out_of_the_pnpm_store(tmp_path):
+    _pkg(tmp_path, devDependencies={"jest": "29"})
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    c = detect_commands(tmp_path)
+    assert "npm install --silent --no-save --prefix .autominds/tools jest-junit" in c.install
+    assert '--reporters="$PWD/.autominds/tools/node_modules/jest-junit"' in c.test
+    assert "pnpm exec jest" in c.test
+
+
+def test_typecheck_prefers_the_repo_script_then_tsc(tmp_path):
+    _pkg(tmp_path, devDependencies={"typescript": "5"}, scripts={"typecheck": "tsc -b"})
+    (tmp_path / "tsconfig.json").write_text("{}")
+    assert detect_commands(tmp_path).typecheck == "npm run typecheck"
+    _pkg(tmp_path, devDependencies={"typescript": "5"})
+    assert detect_commands(tmp_path).typecheck == "npx tsc --noEmit -p tsconfig.json"
+    _pkg(tmp_path, devDependencies={"typescript": "5"}, scripts={"build": "tsc -p ."})
+    assert detect_commands(tmp_path).typecheck is None  # the build already type checks
+    (tmp_path / "tsconfig.json").unlink()
+    _pkg(tmp_path, devDependencies={"typescript": "5"})
+    assert detect_commands(tmp_path).typecheck is None
+
+
+def test_postgres_found_in_a_workspace_package(tmp_path):
+    _pkg(tmp_path)
+    (tmp_path / "pnpm-workspace.yaml").write_text("packages: ['apps/*']\n")
+    _pkg(tmp_path / "apps" / "api", dependencies={"pg": "8"}, scripts={"db:migrate": "x"})
+    c = detect_commands(tmp_path)
+    assert c.services == ["postgres"]
+    _pkg(tmp_path, scripts={"db:migrate": "node migrate.js"})
+    assert detect_commands(tmp_path).setup.endswith("pnpm run db:migrate")
+
+
+def test_prisma_on_postgres_gets_its_migrations(tmp_path):
+    _pkg(tmp_path, dependencies={"@prisma/client": "5"}, devDependencies={"prisma": "5"})
+    (tmp_path / "prisma").mkdir()
+    (tmp_path / "prisma" / "schema.prisma").write_text(
+        'datasource db {\n  provider = "postgresql"\n  url = env("DATABASE_URL")\n}\n')
+    c = detect_commands(tmp_path)
+    assert c.services == ["postgres"]
+    assert c.setup == ("npx prisma generate && npx prisma db push --skip-generate "
+                       "--accept-data-loss")
+    (tmp_path / "prisma" / "migrations").mkdir()
+    assert detect_commands(tmp_path).setup == "npx prisma generate && npx prisma migrate deploy"
+
+
+def test_prisma_on_sqlite_needs_no_database(tmp_path):
+    _pkg(tmp_path, dependencies={"@prisma/client": "5"})
+    (tmp_path / "prisma").mkdir()
+    (tmp_path / "prisma" / "schema.prisma").write_text('datasource db {\n  provider = "sqlite"\n}\n')
+    c = detect_commands(tmp_path)
+    assert c.services == [] and c.setup is None
+
+
+def test_python_postgres_and_alembic(tmp_path):
+    (tmp_path / "requirements.txt").write_text("fastapi\npsycopg2-binary==2.9\n")
+    c = detect_commands(tmp_path)
+    assert c.services == ["postgres"] and c.setup is None
+    (tmp_path / "alembic.ini").write_text("[alembic]\n")
+    assert detect_commands(tmp_path).setup == ".venv/bin/python -m alembic upgrade head"
+
+
+@pytest.mark.parametrize("name,text", [
+    (".env.example", "DATABASE_URL=postgresql://u:p@localhost:5432/db\n"),
+    ("docker-compose.yml", "services:\n  db:\n    image: postgres:16-alpine\n"),
+])
+def test_postgres_found_in_env_examples_and_compose(tmp_path, name, text):
+    _pkg(tmp_path)
+    (tmp_path / name).write_text(text)
+    assert detect_commands(tmp_path).services == ["postgres"]
+
+
+def test_sqlite_repo_needs_no_database(tmp_path):
+    (tmp_path / "requirements.txt").write_text("sqlalchemy\n")
+    (tmp_path / ".env.example").write_text("DATABASE_URL=sqlite:///./app.db\n")
+    assert detect_commands(tmp_path).services == []
+
+
+def test_npm_repo_without_typescript_is_unchanged(tmp_path):
+    _pkg(tmp_path, dependencies={"express": "4"}, scripts={"test": "node --test"})
+    (tmp_path / "package-lock.json").write_text("{}")
+    c = detect_commands(tmp_path)
+    assert c.install == "npm ci" and c.test == "CI=1 npm test --silent"
+    assert c.typecheck is None and c.setup is None and c.services == []

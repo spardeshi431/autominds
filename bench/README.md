@@ -14,8 +14,11 @@ Do manual checks in a tmp copy, never inside `repo/`.
 | node-notes-app | `npm ci && npm test` | `npx vitest run hidden_tests` |
 | greenfield-shortener | (empty repo) | start the built service, then `BASE_URL=http://localhost:$PORT uv run --no-project --with requests --with pytest python -m pytest -q hidden_tests/test_blackbox.py` (the bench runs the same command, so no system `pytest` or `requests` is needed) |
 | java-inventory | `./mvnw -q -B test` | copy `hidden_tests/*.java` into `src/test/java/com/example/inventory/`, then `./mvnw -q -B test -Dtest='Hidden*'` |
+| ts-pnpm-notes | start a Postgres and `export DATABASE_URL=...`, then `pnpm install && pnpm run db:migrate && pnpm run typecheck && pnpm test` | copy `hidden_tests/*` into `src/hidden/`, then `npx vitest run src/hidden` |
 
 The Maven wrapper (`mvnw` uses `wget` if installed, otherwise `curl`) downloads Maven 3.9.9 on first run; needs network.
+
+`ts-pnpm-notes` checks pnpm, Postgres and the type check: the factory sees the `pg` dependency, starts a throwaway Postgres in Docker for the run (`factory.postgres_image`, default `postgres:15`) and gives its `DATABASE_URL` to every repo command, the developer and the deployed app; the hidden tests get a database of their own. It needs Docker and network for the first `pnpm install`.
 
 A problem with no change request sets both `change_request_file` and `change_request_after_min` to `null` (and has no change_request.md).
 

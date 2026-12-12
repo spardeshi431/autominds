@@ -12,6 +12,9 @@ Run every command from the repo root. `autominds` below means `uv run autominds`
 - [ ] Push works: in a clone of the fork, `git push --dry-run` succeeds (SSH remote, or `GIT_PUSH_TOKEN` plus the credential helper from the README; never a token in the URL).
 - [ ] Java targets: the machine can download Maven. If `wget` fails TLS, either fix its CA config or pre-warm once with the wget-to-curl shim and `./mvnw -v` (see `bench/README.md`, "mvnw download and wget/TLS"). Hands share `~/.m2`, `~/.gradle` and `~/.cache/pip` while HOME stays isolated.
 - [ ] First OpenCode run needs network (`npx -y opencode-ai@1.19.6` downloads once; cache in `data/npm-cache`).
+- [ ] Postgres targets: Docker is running (`docker info` succeeds) and the image is already pulled (`docker pull postgres:15`), so the first run does not wait on a download. Each run that needs Postgres gets its own throwaway container `autominds-pg-<run_id>` on a free `127.0.0.1` port; it is removed when the run ends. `factory.postgres_image` in `config/factory.yaml` changes the image (default `postgres:15`).
+- [ ] pnpm targets: nothing to install (corepack enables pnpm on first use), but the first pnpm install needs network.
+- [ ] To tell it worked: the scout's events show "postgres started for the run on port N". If Docker is missing or stopped they show "postgres needed but not started: ..." instead, and the tests that need the database will fail. Leftover containers: `docker ps -a --filter name=autominds-pg`, remove with `docker rm -f <name>`.
 - [ ] No stray AutoMinds process is holding `data/autominds.lock`.
 
 ### Friday exit criteria (whole team)

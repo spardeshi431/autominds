@@ -106,7 +106,7 @@ class OpenCodeHands:
             "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(cache),
             "npm_config_cache": str(npm_cache),
-            **build_cache_env(),
+            **build_cache_env(), **brief.env,
         })
         tail = [*self.command, "run", "--pure", "--auto", "-m", f"autominds/{model_key}",
                 "--format", "json", "--title", f"task-{n}", "--dir", str(workdir)]

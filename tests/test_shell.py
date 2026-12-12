@@ -234,3 +234,11 @@ def test_untrusted_env_drops_the_factory_venv(shell, tmp_path, monkeypatch):
     path, virtual_env = out.split("|")
     assert str(venv) not in path and "/usr/bin" in path.split(":")
     assert virtual_env == "none"
+
+
+def test_repo_env_reaches_repo_commands_only(shell, tmp_path, monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    shell.repo_env.update({"DATABASE_URL": "postgresql://u:p@127.0.0.1:5999/app"})
+    show = 'echo "db=${DATABASE_URL:-none}"'
+    assert "db=postgresql://u:p@127.0.0.1:5999/app" in shell.run("r1", "t", show, tmp_path).output
+    assert "db=none" in shell.run("r1", "t", show, tmp_path, trusted=True).output

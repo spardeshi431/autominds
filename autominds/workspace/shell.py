@@ -36,7 +36,7 @@ ENV_NAMES = frozenset({
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"})
 ENV_PREFIXES = ("LC_", "XDG_", "JAVA_", "JDK_", "MAVEN_", "GRADLE_", "NODE_", "NPM_CONFIG_",
                 "npm_config_", "NVM_", "PIP_", "POETRY_", "PYENV_", "UV_", "CARGO_", "RUSTUP_",
-                "SDKMAN_", "DOCKER_", "COMPOSE_")
+                "SDKMAN_", "DOCKER_", "COMPOSE_", "COREPACK_", "PNPM_")
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH", re.IGNORECASE)
 # would point the repo's own tooling at the factory's virtualenv
 _NEVER = frozenset({"UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "POETRY_VIRTUALENVS_PATH"})
@@ -151,6 +151,9 @@ class Shell:
         # and a git write killed half-way would leave a lock or a half-made merge behind), and so
         # do commands run with cancellable=False (clean-up, the factory's read-only queries).
         self.cancel = cancel
+        # what the factory gives the repo's own commands for this run (a database's connection
+        # settings); the factory's trusted commands never see it
+        self.repo_env: dict[str, str] = {}
         self._deny = []
         for p in deny_patterns:
             try:
@@ -172,7 +175,7 @@ class Shell:
             return self._audit(run_id, agent, cmd, cwd, task_id, ABORTED_EXIT, ABORTED_NOTE, 0,
                                timed_out=False, aborted=True)
         timeout = timeout_s if timeout_s is not None else self.default_timeout_s
-        base = dict(os.environ) if trusted else untrusted_env()
+        base = dict(os.environ) if trusted else untrusted_env() | self.repo_env
         tag = new_proc_tag() if cancellable else None
         start = time.monotonic()
         proc = subprocess.Popen(

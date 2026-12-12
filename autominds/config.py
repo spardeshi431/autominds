@@ -168,6 +168,8 @@ class FactoryConfig(BaseModel):
     # review threads: the developer answers every review comment and the next review decides
     # each one; false restores the old review (each review starts fresh, no developer replies)
     review_threads: bool = True
+    # the image of the throwaway Postgres a run gets when its repo needs one (detect.needs_postgres)
+    postgres_image: str = "postgres:15"
     deny_patterns: list[str]
     intake_adapters: list[dict] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)

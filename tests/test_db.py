@@ -75,6 +75,33 @@ def test_migrate_adds_run_id_to_old_probe_results(tmp_path):
     d.close()
 
 
+def test_migrate_adds_run_option_and_task_sha_columns_to_an_old_database(tmp_path):
+    import sqlite3
+
+    from autominds.db import DB
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, created_at TEXT, status TEXT)")
+    conn.execute("CREATE TABLE tasks(run_id TEXT, id INT, title TEXT, status TEXT, "
+                 "merged_sha TEXT, PRIMARY KEY(run_id, id))")
+    conn.execute("INSERT INTO runs VALUES ('r-old', 't', 'done')")
+    conn.execute("INSERT INTO tasks VALUES ('r-old', 1, 'kept', 'merged', 'abc')")
+    conn.commit()
+    conn.close()
+    d = DB(path)
+    d.migrate()
+    d.migrate()  # idempotent
+    assert "options_json" in {r["name"] for r in d.query("PRAGMA table_info(runs)")}
+    assert {"base_sha", "head_sha", "reviewed_at"} <= {
+        r["name"] for r in d.query("PRAGMA table_info(tasks)")}
+    assert d.one("SELECT status, options_json FROM runs") == {"status": "done",
+                                                               "options_json": None}
+    assert d.one("SELECT title, merged_sha, base_sha, head_sha, reviewed_at FROM tasks") == {
+        "title": "kept", "merged_sha": "abc", "base_sha": None, "head_sha": None,
+        "reviewed_at": None}
+    d.close()
+
+
 def test_failed_write_leaves_no_open_transaction(db):
     """A1-M1: a failing write must not hold the write lock for every other thread."""
     import sqlite3

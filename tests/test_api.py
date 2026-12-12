@@ -371,7 +371,8 @@ def test_model_test_never_reports_a_fallback_as_ok(client_seeded):
 
     client_seeded.app_.state.gateway.chat = chat
     assert client_seeded.post("/api/models/qwen3-coder/test").json()["ok"] is True
-    assert seen == {"model": "qwen3-coder", "fallback": False, "retry": False}
+    assert seen == {"model": "qwen3-coder", "fallback": False, "retry": False,
+                    "prompt_name": "model_test"}
 
 
 def test_repeated_stop_click_is_not_counted_again(client_with_fake_orchestrator):

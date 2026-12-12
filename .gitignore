@@ -12,3 +12,6 @@ portal/node_modules/
 node_modules/
 target/
 .autominds/
+
+# generated while rendering the product guide
+docs/product/src/covers.pdf

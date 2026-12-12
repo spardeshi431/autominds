@@ -131,6 +131,30 @@ def test_blocked_task_retry_on_fresh_branch_unblocks_dependent(orch_env):
     assert retry_decision
 
 
+def test_reviewer_sees_the_later_tasks_of_the_plan(orch_env):
+    env = orch_env
+    rid, status = env.run(_plan(_task(1), _task(2, deps=[1])), {(1, 0): MUL, (2, 0): SUB})
+    assert status == "done"
+    prompts = [c["messages"][0]["content"] for c in env.llm.calls if c["agent"] == "reviewer"]
+    assert len(prompts) == 2
+    assert "Later tasks" in prompts[0] and "- 2: task 2" in prompts[0]
+    assert "Later tasks" not in prompts[1]
+
+
+def test_reviewer_gets_the_wide_diff(orch_env, monkeypatch):
+    env = orch_env
+    seen = []
+
+    def wide(git, base):
+        seen.append(base)
+        return "WIDE-DIFF-SENTINEL"
+    monkeypatch.setattr(orch_mod, "review_diff", wide, raising=False)
+    rid, status = env.run(_plan(_task(1)), {(1, 0): MUL})
+    assert status == "done" and len(seen) == 1
+    prompt = next(c["messages"][0]["content"] for c in env.llm.calls if c["agent"] == "reviewer")
+    assert "WIDE-DIFF-SENTINEL" in prompt
+
+
 def test_review_loop_then_merge_with_open_items(orch_env):
     env = orch_env
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL, (1, 2): MUL},
@@ -332,12 +356,12 @@ def test_merge_conflict_counts_as_failed_attempt(orch_env, monkeypatch):
     real_merge = orch_mod.run_merge
     calls = []
 
-    def flaky_merge(ctx, task, target_branch):
+    def flaky_merge(ctx, task, target_branch, *rest):
         calls.append(task.id)
         if len(calls) == 1:
             ctx.git.checkout(target_branch)
             raise GitError("git merge --no-ff autominds/task-1", "CONFLICT (content)")
-        return real_merge(ctx, task, target_branch)
+        return real_merge(ctx, task, target_branch, *rest)
 
     monkeypatch.setattr(orch_mod, "run_merge", flaky_merge)
     rid, status = env.run(_plan(_task(1)), {(1, 0): MUL, (1, 1): MUL},
@@ -841,3 +865,17 @@ def test_mid_run_model_swap_logs_no_false_escalation(orch_env):
     assert status == "done"
     assert [c["model_key"] for c in env.hands.calls] == [env.ladder[0]] + [env.ladder[-1]] * 2
     assert not [e for e in _events(env, rid, "escalation") if e["actor"] == "orchestrator"]
+
+
+def test_threads_off_review_runs_no_unused_diff(orch_env):
+    """With review threads off the review's only diff is the reviewer's own (wide context): the
+    plain diff that feeds developer replies is not computed when nothing uses it."""
+    env = orch_env
+    for threads, change in ((False, MUL), (True, SUB)):  # on, no open thread to answer: same
+        env.cfg.factory.review_threads = threads
+        rid, status = env.run(_plan(_task(1)), {(1, 0): change})
+        assert status == "done" and _tasks(env, rid)[1]["status"] == "merged"
+        diffs = [r["cmd"].split(" diff", 1)[1] for r in env.db.query(
+            "SELECT cmd FROM tool_commands WHERE run_id=? AND agent='git' AND cmd LIKE '% diff %' "
+            "ORDER BY id", (rid,))]
+        assert diffs and all(d.startswith(" -U") for d in diffs), (threads, diffs)

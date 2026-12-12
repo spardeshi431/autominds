@@ -27,6 +27,8 @@ class RunContext:
     art_dir: Path
     human: Any = None
     clock: Any = None
+    station: str | None = None  # the station step being run; set by the orchestrator
+    task_id: int | None = None
 
     def write_artifact(self, name: str, content: str | BaseModel) -> Path:
         self.art_dir.mkdir(parents=True, exist_ok=True)
@@ -38,7 +40,8 @@ class RunContext:
             (self.run_id, name, str(path), path.suffix.lstrip("."), now_iso()),
         )
         self.bus.emit(self.run_id, EventType.ARTIFACT_WRITTEN, "system",
-                      f"artifact written: {name}", name=name, path=str(path))
+                      f"artifact written: {name}", task_id=self.task_id, name=name, path=str(path),
+                      station=self.station)
         return path
 
     def read_artifact(self, name: str) -> str:

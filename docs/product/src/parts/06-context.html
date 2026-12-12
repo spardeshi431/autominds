@@ -1,0 +1,205 @@
+
+<!-- ================================================================ 8. CONTEXT -->
+<section class="chapter" id="s8">
+  <h1 class="ch"><span class="num">Chapter 8</span>Context: what the models see, and how AutoMinds remembers</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">&ldquo;Context&rdquo; means two different things in this project. For a <strong>model</strong>, context is everything written in one request: it has no other memory. For the <strong>factory</strong>, context is everything it has recorded: files, a database and a log. This chapter covers both, down to the file names.</p>
+
+  <h2 id="s8-llm"><span class="n">8.1</span>What each model call sees</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A model forgets everything between two requests. So each time a station calls a model, AutoMinds assembles a fresh package: just the documents needed for that one job, each cut to a fixed size. Nothing is remembered &ldquo;inside&rdquo; the model; the factory remembers, and re-sends what matters, such as the error from the last failed attempt.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:18%">Call</th><th>What goes into the prompt</th><th style="width:25%">Size limits</th></tr></thead>
+    <tbody>
+      <tr><td>Scout: commands <span class="muted">(only if detection fails)</span></td><td>README, manifest files, file tree</td><td>README 4,000 characters; manifests 1,500 each; tree 3 levels, 200 entries</td></tr>
+      <tr><td>Scout: <code>context.md</code></td><td>README, file tree, repo map, detected commands</td><td>Repo map 12,000 characters; asks for at most 60 lines</td></tr>
+      <tr><td>Standards</td><td>The uploaded documents</td><td>30,000 characters per document, about 60,000 in all; asks for at most 25 rules</td></tr>
+      <tr><td>Analyst</td><td>Problem statement (plus change requests received so far), <code>context.md</code>, the spec schema</td><td><code>context.md</code> cut to 6,000 characters</td></tr>
+      <tr><td>Analyst: change request</td><td>The current spec, the change request text, the schema</td><td>Adapter change requests are cut at 8,000 characters</td></tr>
+      <tr><td>Planner</td><td>Spec, <code>context.md</code>, repo map, task limits, the plan schema</td><td><code>context.md</code> 6,000; repo map 8,000 characters</td></tr>
+      <tr><td>Planner: replan</td><td>New spec, a diff of the spec, the old plan, the ids of finished tasks, repo map</td><td>Repo map 8,000 characters</td></tr>
+      <tr><td>Developer (hands)</td><td>The task brief (Figure 10); the agent then opens more files with its own tools</td><td>See Figure 10</td></tr>
+      <tr><td>Reviewer</td><td>Task goal and criteria, contract items, standards checklist, lint result, modified test files, the diff</td><td>Diff 30,000 characters</td></tr>
+      <tr><td>Final QA</td><td>Active criteria, names of all tests found, the mapping schema</td><td>Up to 800 test names</td></tr>
+      <tr><td>Reporter</td><td>A short list of facts from the database (task counts, tests, commits, tokens, cost, deploy, acceptance)</td><td>Asks for at most 150 words; cut to 150</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 8.1. The context of every model call. All limits are constants in the station modules.</p>
+
+  <figure>
+  <svg viewBox="0 0 640 368" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" role="img" aria-label="Task brief assembly">
+    <defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#736A85"/></marker></defs>
+    <g font-size="9.2">
+      <g><rect x="6" y="6" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="23" font-weight="600">Task title and goal</text><text x="320" y="23" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">plan.json</text></g>
+      <g><rect x="6" y="36" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="53" font-weight="600">Acceptance criteria, as &#8220;AC-n: text&#8221;</text><text x="320" y="53" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">spec.json</text></g>
+      <g><rect x="6" y="66" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="83" font-weight="600">This task's contract items</text><text x="320" y="83" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">spec.json</text></g>
+      <g><rect x="6" y="96" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="113" font-weight="600">Files to change: 400 lines each, 40,000 chars</text><text x="320" y="113" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">repo/</text></g>
+      <g><rect x="6" y="126" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="143" font-weight="600">Code map: the 8 most relevant files</text><text x="320" y="143" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">repo_map.json</text></g>
+      <g><rect x="6" y="156" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="173" font-weight="600">Standards: the first 10 rules</text><text x="320" y="173" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">standards_checklist.md</text></g>
+      <g><rect x="6" y="186" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="203" font-weight="600">Matching reference documents</text><text x="320" y="203" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">skills_index.json</text></g>
+      <g><rect x="6" y="216" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="233" font-weight="600">Test command</text><text x="320" y="233" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">commands.json</text></g>
+      <g><rect x="6" y="246" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="263" font-weight="600">Previous failure: last 6,000 characters</text><text x="320" y="263" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">gate result / error</text></g>
+      <g><rect x="6" y="276" width="322" height="26" rx="5" fill="#f5f5f5" stroke="#EBE9EF"/><text x="14" y="293" font-weight="600">Review items to address</text><text x="320" y="293" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">review_&lt;n&gt;_&lt;r&gt;.json</text></g>
+      <g><rect x="6" y="306" width="322" height="26" rx="5" fill="#fff" stroke="#9900E6" stroke-dasharray="4 3"/><text x="14" y="323" font-weight="600">Only on the retry of a blocked task: repo context</text><text x="320" y="323" text-anchor="end" fill="#736A85" font-family="JetBrains Mono, monospace" font-size="8.3">context.md</text></g>
+    </g>
+    <g stroke="#736A85" stroke-width="1.2">
+      <line x1="328" y1="19" x2="344" y2="19"/><line x1="328" y1="49" x2="344" y2="49"/><line x1="328" y1="79" x2="344" y2="79"/><line x1="328" y1="109" x2="344" y2="109"/><line x1="328" y1="139" x2="344" y2="139"/><line x1="328" y1="169" x2="344" y2="169"/><line x1="328" y1="199" x2="344" y2="199"/><line x1="328" y1="229" x2="344" y2="229"/><line x1="328" y1="259" x2="344" y2="259"/><line x1="328" y1="289" x2="344" y2="289"/><line x1="328" y1="319" x2="344" y2="319"/>
+      <line x1="344" y1="19" x2="344" y2="319"/>
+    </g>
+    <line x1="344" y1="166" x2="376" y2="166" stroke="#736A85" stroke-width="1.4" marker-end="url(#a5)"/>
+    <rect x="378" y="120" width="116" height="92" rx="8" fill="#F7F0FD" stroke="#9900E6" stroke-width="1.6"/>
+    <text x="436" y="148" text-anchor="middle" font-size="11" font-weight="700" fill="#9900E6">Task brief</text>
+    <text x="436" y="166" text-anchor="middle" font-size="8.6" fill="#171717">one Markdown prompt,</text>
+    <text x="436" y="178" text-anchor="middle" font-size="8.6" fill="#171717">4 rules at the top</text>
+    <text x="436" y="196" text-anchor="middle" font-size="7.8" fill="#736A85" font-family="JetBrains Mono, monospace">developer_brief.md</text>
+    <line x1="494" y1="166" x2="518" y2="166" stroke="#736A85" stroke-width="1.4" marker-end="url(#a5)"/>
+    <rect x="520" y="128" width="114" height="76" rx="8" fill="#fff" stroke="#9900E6" stroke-width="1.6"/>
+    <text x="577" y="152" text-anchor="middle" font-size="10.5" font-weight="700">Coding agent</text>
+    <text x="577" y="168" text-anchor="middle" font-size="8.4" fill="#736A85">OpenCode or</text>
+    <text x="577" y="180" text-anchor="middle" font-size="8.4" fill="#736A85">mini-swe-agent; opens</text>
+    <text x="577" y="192" text-anchor="middle" font-size="8.4" fill="#736A85">more files with tools</text>
+    <line x1="577" y1="204" x2="577" y2="240" stroke="#736A85" stroke-width="1.4" marker-end="url(#a5)"/>
+    <rect x="520" y="242" width="114" height="52" rx="8" fill="#fff" stroke="#11CAE6" stroke-width="1.6"/>
+    <text x="577" y="263" text-anchor="middle" font-size="10" font-weight="700">Model Gateway</text>
+    <text x="577" y="279" text-anchor="middle" font-size="8.4" fill="#736A85">developer model</text>
+    <text x="6" y="356" font-size="9" fill="#171717">Grey boxes are re-read for every attempt; the last two change from attempt to attempt.</text>
+  </svg>
+  <figcaption><b>Figure 10.</b> How the developer's task brief is assembled. Notice how little of the repository goes in: a handful of files, cut to size, and a one-line-per-file code map. The agent fetches anything else it needs itself, through its tools.</figcaption>
+  </figure>
+
+  <div class="callout hood long"><span class="ttl">Under the hood: <code>autominds/hands/brief.py</code>, <code>build_brief()</code></span>
+    <ul>
+      <li><strong>Files</strong>: the task's <code>files</code>, read in plan order; each is cut to its first 400 lines, and reading stops once 40,000 characters are used.</li>
+      <li><strong>Code map excerpt</strong>: <code>RepoMap.relevant()</code> scores every file against the words of the task title and goal and the task's file names (2 points if a word is in the path, 4 if it equals a symbol, 1 per symbol containing it) and keeps the top 8 as &ldquo;path (language, lines): symbols&rdquo;.</li>
+      <li><strong>Standards</strong>: the first 10 numbered or bulleted lines of <code>standards_checklist.md</code>.</li>
+      <li><strong>Reference documents</strong>: those whose topic equals the task kind or a word of the title; their titles are listed, and OpenCode also gets their text as skills.</li>
+      <li><strong>Failure</strong>: the last 6,000 characters of the previous attempt's failure (Gate reasons, failing tests, test output tail, or the agent's error). On the retry of a blocked task, <code>context.md</code> (6,000 characters) is appended under &ldquo;Repo context&rdquo;.</li>
+      <li><strong>The four rules</strong> at the top of every brief: implement only this task; add at least one new test and cover each criterion, changing an existing test only when a criterion requires it, citing the AC; run the test command and make it pass; never touch git.</li>
+    </ul>
+  </div>
+
+  <h3>Why trimming matters</h3>
+  <ul>
+    <li><strong>Cost.</strong> Input tokens are paid for on every request. Chat APIs keep no memory between requests, so an agent re-sends its conversation at every step: a bloated brief is paid for many times over.</li>
+    <li><strong>Accuracy.</strong> A model given three relevant files and a clear goal does better than one handed the whole repository. Sending the whole repository is listed as an anti-goal in the design.</li>
+    <li><strong>Speed and limits.</strong> Shorter prompts are answered faster and stay well inside every model's context window.</li>
+  </ul>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>Trimming means a model may miss something outside its package. That is why the coding agent can open files itself, why the Gate checks the real code rather than trusting the brief, and why a failed attempt passes its exact error to the next one.</p></div>
+
+  <h3 id="s8-prompts">Prompt templates, and where each prompt is recorded</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Every station writes its request from a <strong>prompt template</strong>: a text file in <code>prompts/</code> with blanks that are filled in for the job at hand (the problem, the diff, the criteria). The template's name is saved with every model call, next to the full request and reply, so anyone can later see exactly what an agent was asked, word for word, and which template the request came from.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:30%">Template (<code>prompt_name</code>)</th><th>Used by</th></tr></thead>
+    <tbody>
+      <tr><td><code>scout_commands</code></td><td>Scout, only when the commands cannot be detected from the files</td></tr>
+      <tr><td><code>scout_summary</code></td><td>Scout: writing <code>context.md</code></td></tr>
+      <tr><td><code>standards</code></td><td>Standards, only when documents were uploaded</td></tr>
+      <tr><td><code>analyst</code>, <code>analyst_change</code></td><td>Analyst: the spec, and applying a change request</td></tr>
+      <tr><td><code>planner</code>, <code>replan</code></td><td>Planner: the plan, and the replan after a change request</td></tr>
+      <tr><td><code>developer_brief</code></td><td>Developer: the task brief; also the label of every call the coding agent makes through the gateway</td></tr>
+      <tr><td><code>reviewer</code></td><td>Reviewer</td></tr>
+      <tr><td><code>qa</code></td><td>Final QA: mapping the criteria to tests</td></tr>
+      <tr><td><code>reporter</code></td><td>Reporter: the summary paragraph</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 8.2. The prompt templates in <code>prompts/</code>. Two labels are not templates: <code>probe:&lt;check&gt;</code> for the probe's checks, and <code>model_test</code> for the <strong>Test</strong> button on the Models page.</p>
+  <div class="callout hood"><span class="ttl">Under the hood: <code>llm_calls.prompt_name</code></span><p>Stations pass the template name to <code>LLM.text()</code> or <code>LLM.json()</code> as <code>prompt_name</code>. The gateway stores it on every <code>llm_calls</code> row it writes for the request (retries, fallbacks and refusals included) and never sends it to the provider. The coding agent's calls arrive over HTTP without a label, so the gateway records them as <code>developer_brief</code>, the prompt the agent works from. The full request (every message with its role) and the full reply are in <code>request_json</code> and <code>response_json</code>; the LLM calls drawer on the Observability page and the Transcripts page show them.</p></div>
+</section>
+
+<section class="sub" id="s8-storage">
+  <h2><span class="n">8.2</span>Where everything is stored</h2>
+  <p>The factory remembers in three places: <strong>configuration files</strong> you edit, a <strong>data folder</strong> with the database and keys, and one <strong>run folder</strong> per run with the working copy of the repository, the artifacts and a plain-text event log. The data and run folders are git-ignored.</p>
+  <pre><code>AutoMinds/
+├── config/                       <span class="c">settings you edit (tracked in git)</span>
+│   ├── models.yaml               <span class="c">competition_mode, providers, models, prices, role ladders</span>
+│   ├── factory.yaml              <span class="c">hands, push, limits, clock, deny-list, intake adapters</span>
+│   ├── status.yaml               <span class="c">status-post URL, method, interval and field templates</span>
+│   └── models.suggested.yaml     <span class="c">written by the probe: suggestions only</span>
+├── .env                          <span class="c">OPENROUTER_API_KEY, OPENCODE_API_KEY (git-ignored)</span>
+├── data/                         <span class="c">the factory's memory (git-ignored)</span>
+│   ├── autominds.db              <span class="c">the SQLite database (with -wal and -shm files beside it)</span>
+│   ├── autominds.lock            <span class="c">single-instance lock</span>
+│   ├── secrets.env               <span class="c">API keys entered in the portal, file mode 0600</span>
+│   ├── models.local.yaml         <span class="c">portal-connected model set; replaces config/models.yaml</span>
+│   ├── standards-cache/          <span class="c">condensed checklists, keyed by a hash of the documents</span>
+│   ├── npm-cache/                <span class="c">OpenCode's one-time download (npx)</span>
+│   └── opencode-cache/           <span class="c">OpenCode's own cache</span>
+└── runs/                         <span class="c">one folder per run (git-ignored)</span>
+    ├── bench-src/                <span class="c">bench copies and their bare "fork" remotes</span>
+    └── r-20261212-103012-4f2a/
+        ├── inputs/               <span class="c">uploaded standards documents</span>
+        ├── repo/                 <span class="c">the git clone all work happens in</span>
+        │   └── .autominds/       <span class="c">JUnit reports (excluded from git)</span>
+        ├── artifacts/            <span class="c">context.md, spec.json, plan.json, gate_1.json, REPORT.md ...</span>
+        ├── hands/                <span class="c">agent home/, opencode.json, transcripts per attempt</span>
+        ├── events.jsonl          <span class="c">plain-text copy of every event of this run</span>
+        └── deploy.log            <span class="c">output of the started app (run-command deploys)</span></code></pre>
+
+  <h3>The database, table by table</h3>
+  <p>All state lives in one SQLite file, <code>data/autominds.db</code>. SQLite is a database in a single file, with no server to run. AutoMinds opens it in WAL mode (readers never block the writer) and commits every write on its own, so a crash never leaves a half-written change.</p>
+  <table class="compact">
+    <thead><tr><th style="width:17%">Table</th><th>What it holds, in plain words</th><th style="width:33%">Main columns</th></tr></thead>
+    <tbody>
+      <tr><td><code>runs</code></td><td>One row per run: what was asked and where it stands.</td><td>status, repo_url, target_branch, problem, current_station, freeze_at, checkpoint_at, human_inputs, external_inputs, push_failing, error, options_json (the run options)</td></tr>
+      <tr><td><code>tasks</code></td><td>The plan's tasks and their progress.</td><td>title, kind, goal, status, attempts, review_rounds, model_key, branch, blocked_reason, merged_sha, base_sha, head_sha, reviewed_at</td></tr>
+      <tr><td><code>stations</code></td><td>Every station visit: when it started and ended, and how.</td><td>name, task_id, status, started_at, ended_at, detail</td></tr>
+      <tr><td><code>events</code></td><td>The append-only audit log: every step and decision.</td><td>ts, actor, type, task_id, summary, payload_json</td></tr>
+      <tr><td><code>llm_calls</code></td><td>Every model call attempt, with the full prompt and reply.</td><td>agent, model_key, provider, prompt_name, latency_ms, prompt/completion tokens, cost_usd, status, error, request_json, response_json</td></tr>
+      <tr><td><code>tool_commands</code></td><td>Every shell command and agent run.</td><td>agent, cmd, cwd, exit_code, duration_ms, timed_out, output_tail</td></tr>
+      <tr><td><code>agent_state</code></td><td>What each agent is doing right now (one row per agent).</td><td>status (idle, working, waiting), task_id, step, model_key</td></tr>
+      <tr><td><code>human_questions</code></td><td>Questions to humans and what happened to them.</td><td>asked_by, question, options, default_answer, status, answer, deadline</td></tr>
+      <tr><td><code>change_requests</code></td><td>The inbox of change requests.</td><td>text, source, status, received_at, applied_at, spec_version</td></tr>
+      <tr><td><code>status_posts</code></td><td>Every status post sent to the organizers.</td><td>url, payload_json, http_status, error</td></tr>
+      <tr><td><code>test_runs</code></td><td>Every test-suite run and its counts.</td><td>phase (baseline, gate, final, hidden), passed, failed, errors, skipped, total, failing_json</td></tr>
+      <tr><td><code>commits</code></td><td>Every commit the factory made.</td><td>sha, message, branch, pushed</td></tr>
+      <tr><td><code>artifacts</code></td><td>The index of artifact files, used by the portal.</td><td>name, path, kind, updated_at</td></tr>
+      <tr><td><code>bench_results</code></td><td>One row per bench problem run.</td><td>problem, profile, hidden_passed, hidden_total, tokens, cost_usd, duration_s</td></tr>
+      <tr><td><code>probe_results</code></td><td>One row per model and probe check.</td><td>model_key, check_name, score, latency_ms, tokens, run_id (batch)</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 8.3. The fifteen tables (<code>autominds/db.py</code>). Every row also carries its run id; every timestamp is UTC.</p>
+
+  <h3>Every artifact, and what it holds</h3>
+  <table class="compact">
+    <thead><tr><th style="width:26%">Artifact</th><th style="width:20%">Written by</th><th>Holds</th></tr></thead>
+    <tbody>
+      <tr><td><code>start.json</code></td><td>Scout</td><td>The commit and branch the run started from: the base of every comparison on the Changes page.</td></tr>
+      <tr><td><code>context.md</code></td><td>Scout</td><td>A short guide to the repository for newcomers.</td></tr>
+      <tr><td><code>commands.json</code></td><td>Scout (again on re-detection)</td><td>Stack; install, test, lint, build and run commands; port; test-report location.</td></tr>
+      <tr><td><code>baseline.json</code></td><td>Scout</td><td>The starting test result, or <code>null</code> (greenfield or no test command).</td></tr>
+      <tr><td><code>repo_map.json</code></td><td>Scout; rebuilt after every merge</td><td>Every source file with its language, line count and symbols.</td></tr>
+      <tr><td><code>standards_checklist.md</code></td><td>Standards</td><td>The numbered review rules.</td></tr>
+      <tr><td><code>skills_index.json</code></td><td>Standards</td><td>Topic, title and path of each uploaded document.</td></tr>
+      <tr><td><code>spec.json</code>, <code>spec.md</code></td><td>Analyst; rewritten per change request</td><td>The current spec, as data and as readable text.</td></tr>
+      <tr><td><code>spec_v1.json</code>, <code>spec_v&lt;n&gt;.json</code></td><td>Analyst</td><td>The first spec, and each later version created by a change request.</td></tr>
+      <tr><td><code>contract.json</code></td><td>Analyst</td><td>The contract items alone.</td></tr>
+      <tr><td><code>plan.json</code>, <code>plan.md</code></td><td>Planner; rewritten on a replan</td><td>The current plan.</td></tr>
+      <tr><td><code>plan_v&lt;n&gt;.json</code></td><td>Replan, or the coverage task</td><td>Each later plan version (from version 2).</td></tr>
+      <tr><td><code>plan_diff.md</code></td><td>Replan</td><td>Tasks added, removed and changed by the last replan.</td></tr>
+      <tr><td><code>task_&lt;n&gt;_state.json</code></td><td>Orchestrator</td><td>Task n's last failure text and open review items, so a restart loses neither.</td></tr>
+      <tr><td><code>gate_&lt;n&gt;.json</code></td><td>Gate</td><td>Task n's latest Gate result (all checks and reasons).</td></tr>
+      <tr><td><code>review_&lt;n&gt;_&lt;round&gt;.json</code></td><td>Reviewer</td><td>The verdict and items of review round <em>round</em> of task n.</td></tr>
+      <tr><td><code>acceptance.json</code></td><td>Final QA</td><td>Each criterion with its covering tests, and the full-suite result.</td></tr>
+      <tr><td><code>deploy.json</code></td><td>Deployer</td><td>Method, URL, healthy, detail, process id, port.</td></tr>
+      <tr><td><code>REPORT.md</code></td><td>Reporter</td><td>The final report.</td></tr>
+    </tbody>
+  </table>
+  <p>The Factory Floor's artifact viewer shows <code>spec.md</code>, <code>plan.md</code>, <code>context.md</code>, <code>REPORT.md</code> and the review files; the Changes page lists every artifact under the station that wrote it. Any artifact can be fetched with <code>GET /api/runs/{id}/artifacts/{name}</code>; only names registered in the <code>artifacts</code> table are served.</p>
+</section>
+
+<section class="sub" id="s8-resume">
+  <h2><span class="n">8.3</span>The audit trail, and resuming after a crash</h2>
+  <p>Every state change is an <strong>event</strong>: a numbered entry with a time (UTC), an actor (which agent or service), a type such as <code>station.enter</code> or <code>gate.result</code>, the task it concerns, a one-line summary and a payload of details. Events are written to the <code>events</code> table and, at the same moment, appended as one JSON line to <code>runs/&lt;run_id&gt;/events.jsonl</code>, a plain-text copy that survives even if the database is lost. The Observability page's <strong>Export JSON</strong> button downloads the whole log of a run (<code>GET /api/runs/{id}/audit.json</code>). Large bodies are not copied into events: an <code>llm.call</code> event points to its <code>llm_calls</code> row by <code>call_id</code>, a <code>tool.command</code> event to its <code>tool_commands</code> row. The full list of event types is in Appendix A.4. The portal's Transcripts page (chapter 11) joins these records per agent: model calls, commands, the coding agent's steps and the key events, in time order.</p>
+
+  <div class="callout plain"><span class="ttl">In plain words: what survives a crash</span><p>Everything that was finished survives, because it was written down the moment it finished: merged work is committed and pushed, completed stations left their files, and every counter is in the database. What is lost is only the attempt that was in the middle of happening; it is started again cleanly on a fresh branch.</p></div>
+  <p>A run resumes in three ways: automatically when the watchdog restarts the server, from the portal's <strong>Resume</strong> button, or with <code>autominds resume RUN_ID</code>. On resume the factory:</p>
+  <ol>
+    <li>Marks runs that were <code>running</code> without a live worker as failed (&ldquo;process restarted while running&rdquo;), then resumes them.</li>
+    <li>Marks stations left <code>running</code> as failed (&ldquo;interrupted; redone on resume&rdquo;), restarts tasks that were in progress on a fresh branch, and expires questions nobody can answer any more.</li>
+    <li>Skips the finished top-level stations and reloads their results from files: Scout from <code>commands.json</code>, <code>baseline.json</code> and <code>repo_map.json</code> (and the greenfield flag kept in its <code>stations</code> row), Standards from <code>standards_checklist.md</code> and <code>skills_index.json</code>, Analyst from <code>spec.json</code>, Planner from <code>plan.json</code>.</li>
+    <li>Cleans the workspace: removes a stale <code>.git/index.lock</code>, runs <code>git reset --hard</code> and <code>git clean</code>, and checks out the target branch.</li>
+    <li>Continues each task where it stopped: status, attempts and review rounds from the <code>tasks</code> table, the last failure and review items from <code>task_&lt;n&gt;_state.json</code>, and the test totals to beat from the last merged task's <code>gate_&lt;n&gt;.json</code>.</li>
+    <li>Recognises a task merged just before the crash from the git history (a merge commit &ldquo;merge: task-&lt;n&gt; &hellip;&rdquo;) and records it instead of doing it again.</li>
+    <li>Reads the clock phase from the last <code>clock.phase</code> event, does not repeat a checkpoint that already succeeded, never adds a second coverage task, and folds change requests still being applied back in.</li>
+  </ol>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>A resume is a human input unless the watchdog did it. Resume from the portal or <code>autominds resume</code> only when the watchdog could not (for example after Ctrl-C), and remember that only one AutoMinds process may own <code>data/</code> at a time.</p></div>
+</section>

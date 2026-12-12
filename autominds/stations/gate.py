@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from autominds.artifacts import ContractItem, PlanTask, Spec
 from autominds.db import now_iso
 from autominds.events import EventType
+from autominds.github.connection import load_token
+from autominds.github.git_auth import GITHUB_TOKEN_RE
 from autominds.workspace.shell import CmdResult, CommandDenied
 from autominds.stations.base import RunContext
 from autominds.stations.scout import MANIFESTS
@@ -24,11 +26,12 @@ AGENT = "gate"
 LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
               "Pipfile.lock", "go.sum", "Cargo.lock"}
 TESTS_REQUIRED_KINDS = {"feature", "fix", "test", "scaffold"}
+GITHUB_TOKEN = "GitHub token"
 SECRET_PATTERNS = {
     "AWS access key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private key": re.compile(r"-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----"),
     "API secret key": re.compile(r"sk-[A-Za-z0-9]{32,}"),
-    "GitHub token": re.compile(r"ghp_[A-Za-z0-9]{36}"),
+    GITHUB_TOKEN: GITHUB_TOKEN_RE,
 }
 OUTPUT_TAIL = 6000
 FAILING_SHOWN = 20
@@ -51,8 +54,13 @@ class GateResult(BaseModel):
     lint_output: str = ""
 
 
-def _scan_diff(diff: str) -> tuple[int, list[str]]:
-    """Returns (added+removed lines excluding lock files, secret findings in added lines)."""
+def _scan_diff(diff: str, github_token: str | None = None) -> tuple[int, list[str]]:
+    """Returns (added+removed lines excluding lock files, secret findings in added lines).
+    `github_token`: the connected account's token, found by exact match whatever its shape and
+    reported only as a GitHub token."""
+    checks = [(name, pat.search) for name, pat in SECRET_PATTERNS.items()]
+    if github_token:
+        checks.append((GITHUB_TOKEN, lambda text: github_token in text))
     lines, secrets, path, seen = 0, [], "", set()
     for line in diff.splitlines():
         if line.startswith("diff --git "):
@@ -63,16 +71,25 @@ def _scan_diff(diff: str) -> tuple[int, list[str]]:
             if PurePosixPath(path).name not in LOCK_FILES:
                 lines += 1
             if line[0] == "+":
-                for name, pat in SECRET_PATTERNS.items():
-                    if pat.search(line) and (path, name) not in seen:
+                for name, found in checks:
+                    if (path, name) not in seen and found(line):
                         seen.add((path, name))
                         secrets.append(f"{path}: {name}")
     return lines, secrets
 
 
+def _stored_github_token(ctx: RunContext) -> str | None:
+    """The connected GitHub token, if any (never printed); unreadable counts as none."""
+    try:
+        return load_token(ctx.cfg.factory.data_dir)
+    except (OSError, ValueError):
+        return None
+
+
 def _merged_contract_items(ctx: RunContext, task: PlanTask) -> set[str]:
-    """Contract item ids delivered by merged tasks and not owned by any task still to do (a
-    change request may have changed them; their follow-up task checks them)."""
+    """Contract item ids delivered by merged (review mode: reviewed, so on the stacked branch)
+    tasks and not owned by any task still to do (a change request may have changed them; their
+    follow-up task checks them)."""
     merged, open_ = set(), set()
     for row in ctx.db.query("SELECT id, status, blocked_reason, spec_json FROM tasks "
                             "WHERE run_id=?", (ctx.run_id,)):
@@ -82,7 +99,7 @@ def _merged_contract_items(ctx: RunContext, task: PlanTask) -> set[str]:
             items = set(json.loads(row["spec_json"]).get("contract_items") or [])
         except ValueError:
             continue
-        if row["status"] == "merged":
+        if row["status"] in ("merged", "reviewed"):
             merged |= items
         elif row["blocked_reason"] != "dropped by replan":
             open_ |= items
@@ -197,7 +214,7 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
     if tests is not None and tests_added <= 0 and task.kind in TESTS_REQUIRED_KINDS:
         reasons.append("no new tests were added")
 
-    diff_lines, secrets = _scan_diff(git.diff(base_ref, None))
+    diff_lines, secrets = _scan_diff(git.diff(base_ref, None), _stored_github_token(ctx))
     if diff_lines > limits.max_diff_lines:
         reasons.append(f"diff too large: {diff_lines} lines > {limits.max_diff_lines}")
     if secrets:

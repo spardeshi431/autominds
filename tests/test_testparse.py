@@ -15,6 +15,8 @@ FIX = Path(__file__).parent / "fixtures" / "testoutput"
         ("vitest.txt", (4, 1, 0), "vitest"),
         ("mocha.txt", (3, 1, 0), "mocha"),
         ("go.jsonl", (2, 1, 0), "go"),
+        ("unittest.txt", (2, 1, 1), "unittest"),
+        ("unittest_quiet.txt", (2, 1, 1), "unittest"),
     ],
 )
 def test_parse_summaries(fixture, expected, source):
@@ -116,3 +118,33 @@ def test_clear_reports_ignores_unsafe_globs(tmp_path):
     assert (outside / "keep.xml").exists()
     res = parse_test_output("", 0, repo, "../x/*.xml")
     assert res.parsed_from == "exit_code"
+
+
+def test_unittest_failing_ids_and_skipped():
+    for name in ("unittest.txt", "unittest_quiet.txt"):
+        r = parse_test_output((FIX / name).read_text(), 1)
+        assert r.failing == ["test_calc.CalcTest.test_io", "test_calc.CalcTest.test_div"]
+        assert (r.skipped, r.total) == (1, 5)
+
+
+def test_unittest_all_ok_with_warnings_between_results():
+    out = ("test_a (t.T.test_a) ... /usr/lib/python3.12/unittest/case.py:589: ResourceWarning: "
+           "unclosed <socket.socket fd=3>\n  if method() is not None:\nok\n\n" + "-" * 70 +
+           "\nRan 21 tests in 8.088s\n\nOK\n")
+    r = parse_test_output(out, 0)
+    assert (r.parsed_from, r.passed, r.total, r.failing) == ("unittest", 21, 21, [])
+    r = parse_test_output("Ran 4 tests in 0.010s\n\nOK (skipped=1)\n", 0)
+    assert (r.passed, r.skipped, r.total) == (3, 1, 4)
+
+
+def test_unittest_old_style_ids():
+    out = ("=" * 70 + "\nFAIL: test_div (test_calc.CalcTest)\n" + "-" * 70 +
+           "\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n")
+    r = parse_test_output(out, 1)
+    assert r.failing == ["test_calc.CalcTest.test_div"] and (r.passed, r.failed) == (1, 1)
+
+
+def test_unittest_no_tests_ran_with_failing_exit_falls_back():
+    out = "\n" + "-" * 70 + "\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n"
+    r = parse_test_output(out, 5)
+    assert (r.parsed_from, r.failed) == ("exit_code", 1)

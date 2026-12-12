@@ -1,9 +1,11 @@
 import pytest
 
-from autominds.artifacts import AcceptanceCriterion, ContractItem, PlanTask, Review, ReviewItem, Spec, TestModApproval
+from autominds.artifacts import (AcceptanceCriterion, ContractItem, Plan, PlanTask, Review, ReviewItem, Spec,
+                                 TestModApproval)
+from autominds.review_threads import Thread
 from autominds.llm import LLMOutputError
 from autominds.stations.gate import GateResult
-from autominds.stations.reviewer import pick_reviewer_model, run_reviewer
+from autominds.stations.reviewer import DIFF_LIMIT, pick_reviewer_model, review_diff, run_reviewer
 from autominds.workspace.testdiff import TestChanges
 
 
@@ -57,6 +59,7 @@ def test_reviewer_accepts_cited_test_mod_and_prompt_contents(ctx_factory):
     assert r.verdict == "approve" and len(r.items) == 0
     call = ctx.llm.calls[0]
     prompt = call["messages"][0]["content"]
+    assert call["prompt_name"] == "reviewer"
     assert call["agent"] == "reviewer" and call["task_id"] == 1 and call["model_key"] == "glm-4.7"
     assert "AC-1: adds" in prompt and "AC-2" not in prompt
     assert "C-1 [symbol] divide" in prompt and "check naming" in prompt
@@ -136,3 +139,77 @@ def test_pick_reviewer_model_tolerates_a_ladder_key_missing_from_the_models(ctx_
     stale = ["ghost", "glm-4.7"]  # the ladder as a reader saw it just before the swap
     object.__setattr__(models, "ladder", lambda role: stale)
     assert pick_reviewer_model(models, "qwen3-coder") == "glm-4.7"
+
+
+def _plan():
+    return Plan(tasks=[_task(), PlanTask(id=2, title="Task routes", kind="feature", goal="g",
+                                         acceptance=["AC-1"], contract_items=[], files=[],
+                                         tests_to_add=[])])
+
+
+def _prompt(ctx, round_no=1, **kw):
+    ctx.llm.script["reviewer"] = [Review(verdict="approve", summary="")]
+    run_reviewer(ctx, _task(), _spec(), "+x", _gate(), "", "qwen3-coder", round_no, **kw)
+    return ctx.llm.calls[-1]["messages"][0]["content"]
+
+
+def test_reviewer_prompt_names_later_tasks_and_shared_acs(ctx_factory):
+    p = _prompt(ctx_factory(), plan=_plan())
+    assert "AC-1: adds (shared with task 2: judge only this task's part)" in p
+    assert "Later tasks" in p and "- 2: Task routes" in p
+    assert "When unsure, use `should`" in p
+    assert "already reviewed this change" not in p
+
+
+def test_reviewer_prompt_without_plan_or_later_tasks_has_no_later_section(ctx_factory):
+    ctx = ctx_factory()
+    for plan in (None, Plan(tasks=[_task()])):
+        p = _prompt(ctx, plan=plan)
+        assert "Later tasks" not in p and "shared with task" not in p
+        assert "- AC-1: adds\n" in p and "When unsure, use `should`" in p
+
+
+def test_reviewer_followup_rule_only_on_followup_rounds(ctx_factory):
+    thread = Thread(id=1, task_id=1, attempt=0, opened_round=1, severity="must", file=None,
+                    line=None, text="bug", status="open", gh_comment_id=None, gh_thread_id=None,
+                    gh_url=None, replies=[])
+    ctx = ctx_factory()
+    assert "already reviewed this change" not in _prompt(ctx, 1, open_threads=[])
+    assert "already reviewed this change" in _prompt(ctx, 2, open_threads=[thread])
+    # threads off: the prompt carries no earlier items, so "already reviewed" cannot be judged
+    assert "already reviewed this change" not in _prompt(ctx, 2)
+    assert "already reviewed this change" not in _prompt(ctx, 1)
+
+
+def test_reviewer_followup_still_blocks_contract_and_build_defects(ctx_factory):
+    thread = Thread(id=1, task_id=1, attempt=0, opened_round=1, severity="must", file=None,
+                    line=None, text="bug", status="open", gh_comment_id=None, gh_thread_id=None,
+                    gh_url=None, replies=[])
+    p = _prompt(ctx_factory(), 2, open_threads=[thread])
+    assert "or one under rule 1 or 2 above" in p
+
+
+def test_reviewer_rule_three_covers_wrong_codes_and_fields(ctx_factory):
+    p = _prompt(ctx_factory())
+    assert "implements differently (another status code, field or output)" in p
+
+
+class _DiffGit:
+    def __init__(self, wide):
+        self.wide, self.calls = wide, []
+
+    def diff(self, base, head="HEAD", context=None):
+        self.calls.append((base, head, context))
+        return self.wide if context is not None else "+x\n"
+
+
+def test_review_diff_uses_wide_context_when_it_fits():
+    git = _DiffGit("w" * DIFF_LIMIT)
+    assert review_diff(git, "abc") == "w" * DIFF_LIMIT
+    assert git.calls == [("abc", None, 20)]
+
+
+def test_review_diff_falls_back_when_too_wide():
+    git = _DiffGit("w" * (DIFF_LIMIT + 1))
+    assert review_diff(git, "abc") == "+x\n"
+    assert git.calls == [("abc", None, 20), ("abc", None, None)]

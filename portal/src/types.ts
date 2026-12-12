@@ -74,6 +74,34 @@ export interface Task {
   branch: string | null;
   blocked_reason: string | null;
   merged_sha: string | null;
+  pr_number: number | null;
+  pr_url: string | null;
+}
+
+export interface ReviewReply {
+  id: number;
+  author: string;
+  round: number;
+  text: string;
+  status: string | null;
+  gh_url: string | null;
+  ts: string | null;
+}
+
+export interface ReviewThread {
+  id: number;
+  task_id: number;
+  attempt: number;
+  opened_round: number;
+  severity: string;
+  file: string | null;
+  line: number | null;
+  text: string;
+  status: string;
+  gh_comment_id: number | null;
+  gh_thread_id: string | null;
+  gh_url: string | null;
+  replies: ReviewReply[];
 }
 
 export interface Artifact {
@@ -82,12 +110,22 @@ export interface Artifact {
   updated_at: string | null;
 }
 
+export type StopAfter = "spec" | "plan" | "review" | "merge" | "full";
+
+export interface RunOptions {
+  stop_after: StopAfter;
+  push: boolean | null;
+  deploy: boolean;
+  final_qa: boolean;
+}
+
 export interface RunDetail {
   run: RunRow;
   metrics: RunMetrics;
   stations: Station[];
   tasks: Task[];
   artifacts: Artifact[];
+  options: RunOptions;
 }
 
 export interface Event {
@@ -319,4 +357,173 @@ export interface AutoLadders {
   roles: Record<string, string[]>;
   reasons: Record<string, string>;
   warnings: string[];
+}
+
+export interface TranscriptMessage {
+  role: string;
+  content: string;
+}
+
+export interface TranscriptItem {
+  kind: "llm_call" | "command" | "agent_step" | "event";
+  id: number;
+  ts: string;
+  cursor: string;
+  ts_start?: string | null;
+  agent?: string | null;
+  task_id?: number | null;
+  truncated?: boolean;
+  model_key?: string | null;
+  prompt_name?: string | null;
+  messages?: TranscriptMessage[] | null;
+  message_count?: number | null;
+  reply?: string | null;
+  tool_calls?: unknown[] | null;
+  tokens_in?: number | null;
+  tokens_out?: number | null;
+  latency_ms?: number | null;
+  status?: string | null;
+  error?: string | null;
+  cmd?: string | null;
+  cwd?: string | null;
+  exit_code?: number | null;
+  duration_ms?: number | null;
+  output_tail?: string | null;
+  attempt?: number | null;
+  step?: "text" | "tool_use" | "step_finish" | null;
+  text?: string | null;
+  tool?: string | null;
+  input?: unknown;
+  tokens_total?: number | null;
+  event_type?: string | null;
+  summary?: string | null;
+}
+
+export interface TranscriptAgent {
+  agent: string;
+  calls: number;
+  commands: number;
+  steps: number;
+}
+
+export interface TranscriptQuery {
+  agent?: string;
+  task?: number;
+  after?: string;
+  limit?: number;
+  bodies?: boolean;
+}
+
+export interface RepoRef {
+  name: string;
+  kind: "target" | "start" | "branch" | "commit";
+  sha: string;
+  label: string;
+  task_id?: number | null;
+  title?: string | null;
+  status?: string | null;
+}
+
+export interface RepoTreeEntry {
+  path: string;
+  size?: number | null;
+}
+
+export interface RepoTree {
+  ref: string;
+  sha: string;
+  entries: RepoTreeEntry[];
+  truncated: boolean;
+}
+
+export interface RepoFile {
+  ref: string;
+  path: string;
+  size?: number | null;
+  binary: boolean;
+  text?: string | null;
+  truncated: boolean;
+}
+
+export interface ChangedFile {
+  path: string;
+  status: string;
+  additions?: number | null;
+  deletions?: number | null;
+}
+
+export interface RepoCompare {
+  base: string;
+  head: string;
+  files: ChangedFile[];
+  truncated: boolean;
+  path?: string | null;
+  diff?: string | null;
+  diff_truncated?: boolean;
+}
+
+export interface StageStation {
+  name: string;
+  task_id?: number | null;
+  status?: string | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+  artifacts: string[];
+}
+
+export interface StageTask {
+  id: number;
+  title?: string | null;
+  status?: string | null;
+  branch?: string | null;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  files: ChangedFile[];
+  files_truncated: boolean;
+}
+
+export interface RunStages {
+  stations: StageStation[];
+  tasks: StageTask[];
+}
+
+export interface AuthMe {
+  enabled: boolean;
+  user: { email: string; name: string | null; picture: string | null } | null;
+}
+
+export interface GithubStatus {
+  connected: boolean;
+  login: string | null;
+  avatar_url: string | null;
+  source: string | null;
+  client_id_set: boolean;
+}
+
+export interface DeviceStart {
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export type DevicePollStatus = "pending" | "slow_down" | "expired" | "denied" | "connected";
+export interface DevicePoll {
+  status: DevicePollStatus;
+  interval?: number;
+  login?: string;
+  avatar_url?: string | null;
+}
+
+export interface GithubRepo {
+  full_name: string;
+  default_branch: string | null;
+  private: boolean;
+  can_push: boolean;
+}
+
+export interface ForkResult {
+  full_name: string;
+  default_branch: string | null;
+  ready: boolean;
 }

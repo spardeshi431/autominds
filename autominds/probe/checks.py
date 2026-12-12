@@ -27,9 +27,10 @@ class ProbeCheck:
     run: Callable[[object, str], float]  # (llm, model_key) -> score in [0, 1]
 
 
-def _ask(llm, model_key: str, prompt: str) -> str:
+def _ask(llm, model_key: str, prompt: str, check: str = "") -> str:
     return llm.text("probe", [{"role": "user", "content": prompt}], model_key=model_key,
-                    max_tokens=MAX_TOKENS, temperature=0.0)
+                    max_tokens=MAX_TOKENS, temperature=0.0,
+                    prompt_name=f"probe:{check}" if check else "probe")
 
 
 def json_plan(llm, model_key: str) -> float:
@@ -38,7 +39,7 @@ def json_plan(llm, model_key: str) -> float:
         '{"version": 1, "tasks": [...]} where each task has: id (int), title, kind '
         "(scaffold|feature|test|deploy|fix), goal, acceptance (list of str), contract_items "
         "(list of str), files (list of str), new_files (list of str), tests_to_add (list of str), "
-        "depends_on (list of int)."))
+        "depends_on (list of int)."), "json_plan")
     try:
         plan = Plan.model_validate(extract_json(reply))
     except ValueError:  # JSON parse failure and pydantic ValidationError are both ValueErrors
@@ -54,7 +55,7 @@ def bugfix(llm, model_key: str) -> float:
     reply = _ask(llm, model_key, (
         "This function is buggy:\n\n```python\ndef add(a, b):\n    return a - b\n```\n\n"
         f"It fails this test:\n\n```python\n{_TEST_ADD}```\n\n"
-        "Reply with the complete fixed solution.py in one ```python block."))
+        "Reply with the complete fixed solution.py in one ```python block."), "bugfix")
     m = _CODE_FENCE.search(reply)
     code = m.group(1) if m else reply
     with tempfile.TemporaryDirectory(prefix="probe-bugfix-") as tmp:
@@ -107,7 +108,7 @@ def review_catch(llm, model_key: str) -> float:
     reply = _ask(llm, model_key, (
         "Review this diff. It should sum the price of every item. Reply with ONLY JSON: "
         '{"verdict": "approve"|"changes_requested", "items": [{"severity": "must"|"should", '
-        '"file": str, "text": str}], "summary": str}.\n\n' + REVIEW_DIFF))
+        '"file": str, "text": str}], "summary": str}.\n\n' + REVIEW_DIFF), "review_catch")
     try:
         review = Review.model_validate(extract_json(reply))
     except ValueError:
@@ -139,7 +140,7 @@ def _module_source() -> str:
 def summarize(llm, model_key: str) -> float:
     src = _module_source()
     reply = _ask(llm, model_key, "Summarise what this Python module does in 3-4 sentences.\n\n"
-                 f"```python\n{src}\n```").lower()
+                 f"```python\n{src}\n```", "summarize").lower()
     return sum(t in reply for t in KEY_TERMS) / len(KEY_TERMS)
 
 

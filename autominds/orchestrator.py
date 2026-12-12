@@ -3,44 +3,57 @@
 scout -> standards -> analyst -> planner, then per task hands -> gate -> reviewer -> merge with
 fix attempts, one model escalation, blocking, one retry of blocked tasks, and skipping of tasks
 whose dependencies never merged. Runs resume from DB state after a crash or a pause.
+
+Per-run options (`RunOptions`) stop a run after the spec, the plan, the reviews (stacked task
+branches, the target untouched) or the merges, and switch push, final QA and deploy off; the
+stations they leave out are recorded as `skipped`, and the report always runs.
 """
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import shlex
 import shutil
 import threading
+import time
 import traceback
 from datetime import timedelta
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from autominds.artifacts import Plan, PlanTask, Spec
+from autominds.artifacts import Plan, PlanTask, Review, Spec
 from autominds.clock import FreezeClock
 from autominds.config import AppConfig, ClockCfg
 from autominds.db import DB, now_iso
 from autominds.events import EventBus, EventType
 from autominds.gateway.core import QUOTA_STATUS, Gateway, GatewayError
+from autominds.github.client import GitHubClient
+from autominds.github.connection import load_token
+from autominds.github.git_auth import redact, remote_env_factory
+from autominds.github.pr_sync import PrRef, PrSync, remote_branch_name
 from autominds.hands.base import Hands
 from autominds.hands.brief import build_brief
 from autominds.human import HumanBroker
 from autominds.intake import IntakeRunner, build_adapters, pending_change_requests
 from autominds.llm import LLM
+from autominds.review_threads import OPEN, ReviewSync, ThreadReply, ThreadStore, brief_line
+from autominds.runoptions import SKIPPABLE, RunOptions
 from autominds.stations.analyst import _write as write_spec
 from autominds.stations.analyst import run_analyst, update_spec
 from autominds.stations.base import RunContext
 from autominds.stations.gate import GateResult, run_gate
-from autominds.stations.merge import run_merge
+from autominds.stations.merge import commit_task, run_merge
 from autominds.stations.deployer import run_deploy
+from autominds.stations.developer_reply import run_developer_reply
 from autominds.stations.planner import _task_row, replan, run_planner
 from autominds.stations.qa import Acceptance, run_final_qa
 from autominds.stations.reporter import run_report
-from autominds.stations.reviewer import run_reviewer
+from autominds.stations.reviewer import review_diff, run_reviewer
 from autominds.stations.scout import ScoutResult, redetect_commands, run_scout
 from autominds.stations.standards import SkillDoc, StandardsResult, run_standards
 from autominds.status_reporter import StatusReporter
@@ -82,6 +95,20 @@ CR_POLL_S = 5.0
 AUTO_RETRIES = 3  # a failure outside a task attempt: run the sequence again before failing
 CR_TRIES = 3  # tries to apply one change request before it is marked failed
 AUTO_RETRY_WAIT_S = 60
+# a task's finished states: `reviewed` is review mode's (its work on a stacked branch, unmerged),
+# and a dependency in either state is satisfied
+DONE = ("merged", "reviewed")
+SKIPPED_BY_OPTION = "run option"
+# review on GitHub (RunOptions.github_review)
+GH_NOT_CONNECTED = "GitHub review off: not connected"
+GH_NEEDS_THREADS = "GitHub review needs review threads; reviewing locally"
+GH_NO_PUSH = "GitHub review off: push is off"
+GH_LOCAL = "GitHub unavailable — reviewed locally"
+GH_RESTARTED = "GitHub PR closed after a restart; reviewed locally"
+GH_SETUP_FAILED = "GitHub review off: setup failed"
+GH_OUTPUT_CHARS = 1000  # of a failed PR-branch push, in the decision
+# a fast-forward push refused because the remote branch holds other commits
+_NON_FAST_FORWARD = re.compile(r"\[rejected\].*\((non-fast-forward|fetch first)\)")
 
 
 class _Stop(Exception):
@@ -130,6 +157,18 @@ class _TaskRun:
     base_ref: str | None = None
     model: str | None = None
     wind_down_attempt: bool = False
+    head_sha: str | None = None  # the merge commit, or in review mode the reviewed branch tip
+    # review threads (factory.review_threads): the key of this branch's threads, the attempt
+    # count when the branch was created; an attempt that fails on the same branch keeps it
+    thread_attempt: int = 0
+    keep_threads: bool = False  # a resume redoes the round on a fresh branch: same threads
+    # the last round's thread changes, for mirroring them (Task 4)
+    developer_replies: list[ThreadReply] = field(default_factory=list)
+    review_sync: ReviewSync | None = None
+    # review on GitHub: this branch's pull request (None: reviewed locally), and the
+    # thread_attempt whose branch fell back to local review after a GitHub failure
+    pr: PrRef | None = None
+    gh_local: int | None = None
 
 
 def _local_now() -> datetime:
@@ -170,6 +209,11 @@ class Orchestrator:
         self._checkpoint_failed: dict[str, datetime] = {}  # run -> time of the failed push
         self._wake: dict[str, threading.Event] = {}  # interrupts an idle wait on pause/abort
         self._push_seen_failing: dict[str, datetime] = {}  # run -> when a retry was last due
+        self._options: dict[str, RunOptions] = {}  # run -> its options (fixed at creation)
+        self._pr_syncs: dict[str, PrSync | None] = {}  # run -> its GitHub mirror (None: off)
+        self.github_transport = None  # tests: an httpx transport faking GitHub
+        self.github_clock: Callable[[], float] = time.monotonic
+        self.github_sleep: Callable[[float], None] = time.sleep
         self.cr_poll_s = CR_POLL_S
         self.auto_retry_wait_s = AUTO_RETRY_WAIT_S
 
@@ -185,9 +229,11 @@ class Orchestrator:
 
     def create_run(self, problem: str, repo_url: str | None, target_branch: str = "main",
                    standards_docs: list[Path] | None = None, freeze_at: str | None = None,
-                   checkpoint_at: str | None = None) -> str:
+                   checkpoint_at: str | None = None, options: RunOptions | None = None,
+                   created_by: str | None = None, github_repo: str | None = None) -> str:
         ClockCfg(freeze_at=freeze_at, checkpoint_at=checkpoint_at)  # a bad HH:MM raises ValueError
         self.check_ladders()
+        options = options or RunOptions()
         run_id = f"r-{self.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
         inputs = self._run_dir(run_id) / "inputs"
         inputs.mkdir(parents=True, exist_ok=True)
@@ -204,9 +250,10 @@ class Orchestrator:
                        repo_url=repo_url, target_branch=target_branch, problem=problem,
                        workdir=str(self._run_dir(run_id) / "repo"), freeze_at=freeze_at,
                        checkpoint_at=checkpoint_at, human_inputs=0, external_inputs=0,
-                       push_failing=0)
+                       push_failing=0, options_json=options.model_dump_json(), github_repo=github_repo)
         self.bus.emit(run_id, EventType.RUN_CREATED, ACTOR, f"run created: {problem[:120]}",
-                      repo_url=repo_url, target_branch=target_branch, standards_docs=copied)
+                      repo_url=repo_url, target_branch=target_branch, standards_docs=copied,
+                      options=options.model_dump(), **({"by": created_by} if created_by else {}))
         return run_id
 
     def start(self, run_id: str) -> threading.Thread:
@@ -286,6 +333,17 @@ class Orchestrator:
             raise ValueError(f"unknown run {run_id}")
         return row
 
+    def _opts(self, run_id: str) -> RunOptions:
+        options = self._options.get(run_id)
+        if options is None:
+            options = RunOptions.from_json(self._run_row(run_id).get("options_json"))
+            self._options[run_id] = options
+        return options
+
+    def _push_on(self, ctx: RunContext) -> bool:
+        """This run pushes the target (its options over `factory.push`)."""
+        return self._opts(ctx.run_id).effective_push(self.cfg)
+
     def _launch(self, run_id: str, allowed: tuple[str, ...], resuming: bool) -> threading.Thread:
         with self._lock:
             status = self._run_row(run_id)["status"]
@@ -342,6 +400,12 @@ class Orchestrator:
                 self._finish(run_id, status, error, tb)
             if reporter is not None:
                 reporter.stop()  # after the run row is final: its last post reports the end state
+            sync = self._pr_syncs.pop(run_id, None)
+            if sync is not None:
+                try:
+                    sync.close()
+                except Exception:  # noqa: BLE001, S110 - the run's end state is already recorded
+                    pass
 
     def _execute_with_retries(self, ctx: RunContext, row: dict, resuming: bool) -> None:
         """A failure outside a task attempt (a clone blip, a model's bad output in a station, a
@@ -397,13 +461,17 @@ class Orchestrator:
         anchor = datetime.fromisoformat(row["created_at"]) if overrides else None
         clock = FreezeClock(factory.clock.model_copy(update=overrides), now=self.now, anchor=anchor)
         return RunContext(run_id=run_id, cfg=self.cfg, db=self.db, bus=self.bus, shell=shell,
-                          git=Git(shell, run_id, workdir), llm=llm, workdir=workdir,
+                          git=Git(shell, run_id, workdir,
+                                  remote_env=remote_env_factory(self.cfg.factory.data_dir),
+                                  expected_remote=row.get("repo_url")),
+                          llm=llm, workdir=workdir,
                           art_dir=run_dir / "artifacts", human=self.human, clock=clock)
 
     # ---------------------------------------------------------------- run sequence
 
     def _execute(self, ctx: RunContext, row: dict, resuming: bool) -> None:
         target = row["target_branch"] or "main"
+        stop_after = self._opts(ctx.run_id).stop_after
         scout = self._station(ctx, "scout", lambda: self._scout(ctx, row["repo_url"], target),
                               load=lambda: self._load_scout(ctx),
                               detail=lambda r: json.dumps({"greenfield": r.greenfield}))
@@ -416,6 +484,9 @@ class Orchestrator:
         spec = self._station(ctx, "analyst", lambda: self._analyse(ctx, row["problem"], context_md),
                              load=lambda: Spec.model_validate_json(ctx.read_artifact("spec.json")))
         self._finish_applying(ctx, spec_version=1)  # the analyst station is recorded done
+        if stop_after == "spec":
+            self._stop_early(ctx)
+            return
         planned: dict[str, Spec] = {}
 
         def plan_fn() -> Plan:
@@ -427,6 +498,9 @@ class Orchestrator:
         if "spec" in planned:  # the planner ran here, on a spec holding these requests
             self._finish_applying(ctx, above=1)
         spec = planned.get("spec", spec)
+        if stop_after == "plan":
+            self._stop_early(ctx)
+            return
         st = _RunState(target=target, scout=scout, standards=standards, spec=spec, plan=plan,
                        context_md=context_md, before=self._before(ctx, target, scout.baseline))
         self._task_loop(ctx, st)
@@ -450,10 +524,13 @@ class Orchestrator:
     def _final_stations(self, ctx: RunContext, st: _RunState) -> bool:
         """Final QA (+ coverage), deploy and report. True when a pending change request sent the
         run back to the task loop before one of them. An error in final QA or deploy is recorded
-        and never skips the report."""
+        and never skips the report. Final QA and deploy run only when the run options keep them."""
         target = st.target
+        options = self._opts(ctx.run_id)
         try:
-            if self._phase(ctx) != "frozen":  # frozen: no final QA and no deploy, only the report
+            self._skip_stations(ctx, upto="final_qa")
+            # frozen: no final QA and no deploy, only the report
+            if self._phase(ctx) != "frozen" and options.runs_final_qa:
                 self._late_change_check(ctx)
                 try:
                     acceptance = self._station(
@@ -466,7 +543,8 @@ class Orchestrator:
                     raise
                 except Exception as exc:  # noqa: BLE001 - the report must still be written
                     self._final_error(ctx, "final QA", exc)
-            if self._phase(ctx) != "frozen":
+            self._skip_stations(ctx, upto="deploy")
+            if self._phase(ctx) != "frozen" and options.runs_deploy:
                 self._late_change_check(ctx)
                 try:
                     self._station(ctx, "deploy",
@@ -480,6 +558,29 @@ class Orchestrator:
         except _LateChange:
             return True
         return False
+
+    def _stop_early(self, ctx: RunContext) -> None:
+        """A run that stops after the spec or the plan: the later stations are recorded skipped,
+        a change request still pending is deferred, and the report is written. Nothing is
+        merged or pushed."""
+        self._skip_stations(ctx)
+        self._defer_change_requests(
+            ctx, f"the run stops after the {self._opts(ctx.run_id).stop_after}")
+        self._station(ctx, "report", lambda: run_report(ctx))
+
+    def _skip_stations(self, ctx: RunContext, upto: str = SKIPPABLE[-1]) -> None:
+        """Once per station the run options leave out, up to `upto` in pipeline order (so the
+        timeline keeps that order): a `skipped` stations row and a decision."""
+        allowed = SKIPPABLE[:SKIPPABLE.index(upto) + 1]
+        for name in (n for n in self._opts(ctx.run_id).skipped_stations() if n in allowed):
+            if ctx.db.one("SELECT 1 FROM stations WHERE run_id=? AND name=? AND task_id IS NULL "
+                          "AND status='skipped'", (ctx.run_id, name)) is not None:
+                continue
+            ts = now_iso()
+            ctx.db.insert("stations", run_id=ctx.run_id, name=name, task_id=None,
+                          status="skipped", started_at=ts, ended_at=ts, detail=SKIPPED_BY_OPTION)
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          f"skipped {name} ({SKIPPED_BY_OPTION})", station=name)
 
     def _final_error(self, ctx: RunContext, what: str, exc: Exception) -> None:
         self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
@@ -513,7 +614,13 @@ class Orchestrator:
     def _await_change_requests(self, ctx: RunContext) -> bool:
         """After the report, with an active clock: stay `running` and wait for a change request
         until the wind-down. True when one arrived; False to finish (no active clock, waiting
-        disabled, or the wind-down began). Pause, abort, the clock and checkpoint still apply."""
+        disabled, the run stops early, or the wind-down began). Pause, abort, the clock and
+        checkpoint still apply. A review or merge run finishes after its report; a change
+        request still pending is deferred, never left silently pending."""
+        stop_after = self._opts(ctx.run_id).stop_after
+        if stop_after != "full":
+            self._defer_change_requests(ctx, f"the run stops after the {stop_after}")
+            return False
         if (not self.cfg.factory.await_change_requests or ctx.clock is None
                 or ctx.clock.minutes_left() is None):
             return False
@@ -542,19 +649,22 @@ class Orchestrator:
             if announced:
                 ctx.agent(ACTOR, "idle")
 
-    def _defer_change_requests(self, ctx: RunContext) -> None:
-        """Past the normal phase no change request is applied: say so instead of leaving it
-        silently pending."""
+    def _defer_change_requests(self, ctx: RunContext, why: str | None = None) -> None:
+        """Past the normal phase (or in a run that stops early) no change request is applied:
+        say so instead of leaving it silently pending."""
+        phase = self._phase(ctx)
+        why = why or f"the {phase} phase starts no new work"
         for c in self._crs(ctx, "pending"):
             ctx.db.update("change_requests", {"id": c["id"]}, status="deferred")
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
-                          f"change request {c['id']} deferred: the {self._phase(ctx)} phase "
-                          "starts no new work", cr_id=c["id"], phase=self._phase(ctx))
+                          f"change request {c['id']} deferred: {why}", cr_id=c["id"],
+                          phase=phase)
 
     def _final_push(self, ctx: RunContext, target: str) -> None:
         """Always push the target at the end, whatever the phase and even when a station raised:
-        it retries any earlier failed push, a few times unless frozen. Never raises."""
-        if not self.cfg.factory.push:
+        it retries any earlier failed push, a few times unless frozen. Never raises. Only when the
+        run pushes (its options over `factory.push`)."""
+        if not self._push_on(ctx):
             return
         try:
             if not ctx.git.has_remote():
@@ -726,9 +836,9 @@ class Orchestrator:
             old_spec = Spec.model_validate_json(ctx.read_artifact(f"spec_v{first - 1}.json"))
         except (FileNotFoundError, ValueError):
             pass
-        merged = {i for i, r in self._task_rows(ctx).items() if r["status"] == "merged"}
+        done = {i for i, r in self._task_rows(ctx).items() if r["status"] in DONE}
         try:
-            plan = replan(ctx, old_spec, new_spec, st.plan, merged,
+            plan = replan(ctx, old_spec, new_spec, st.plan, done,
                           greenfield=st.scout.greenfield, repo_map=st.scout.repo_map)
         except Exception as exc:  # noqa: BLE001 - continue on the old spec and plan
             write_spec(ctx, old_spec)  # spec.json must keep matching plan.json
@@ -785,12 +895,18 @@ class Orchestrator:
         return run_planner(ctx, spec, context_md, scout.repo_map, scout.greenfield)
 
     def _before(self, ctx: RunContext, target: str, baseline: TestResult | None) -> TestResult | None:
-        """Gate tests of the most recently merged task, else the baseline."""
-        last = ctx.db.one("SELECT task_id FROM commits WHERE run_id=? AND branch=? AND task_id IS "
-                          "NOT NULL ORDER BY id DESC LIMIT 1", (ctx.run_id, target))
-        if last is None:
+        """Gate tests of the most recently merged task (review mode: the newest reviewed one, the
+        top of the stack), else the baseline."""
+        if self._opts(ctx.run_id).merges:
+            last = ctx.db.one("SELECT task_id FROM commits WHERE run_id=? AND branch=? AND task_id "
+                              "IS NOT NULL ORDER BY id DESC LIMIT 1", (ctx.run_id, target))
+            task_id = None if last is None else last["task_id"]
+        else:
+            top = self._newest_reviewed(ctx)
+            task_id = None if top is None else top["id"]
+        if task_id is None:
             return baseline
-        gate = GateResult.model_validate_json(ctx.read_artifact(f"gate_{last['task_id']}.json"))
+        gate = GateResult.model_validate_json(ctx.read_artifact(f"gate_{task_id}.json"))
         return gate.tests or baseline
 
     def _recover_db(self, ctx: RunContext) -> None:
@@ -839,6 +955,8 @@ class Orchestrator:
                       task_id=task_id, station=name)
         ctx.agent(agent, "working", name, task_id, model_key)
         kills = self.stops.kills(ctx.run_id)
+        outer = ctx.station, ctx.task_id
+        ctx.station, ctx.task_id = name, task_id
         try:
             result = fn()
         except Exception as exc:
@@ -852,6 +970,7 @@ class Orchestrator:
                 raise _Stop(STOP_STATUS[stop]) from exc
             raise
         finally:
+            ctx.station, ctx.task_id = outer
             ctx.agent(agent, "idle", "", task_id)
         if self.stops.kills(ctx.run_id) != kills and (stop := self._pending_stop(ctx.run_id)):
             # a stop killed this step's processes mid-way: the result is not trusted, the step
@@ -929,7 +1048,7 @@ class Orchestrator:
 
     def _retry_failed_push(self, ctx: RunContext) -> None:
         """While `push_failing` is set, push the target again at most once a minute."""
-        if not self.cfg.factory.push or not self._run_row(ctx.run_id).get("push_failing"):
+        if not self._push_on(ctx) or not self._run_row(ctx.run_id).get("push_failing"):
             self._push_seen_failing.pop(ctx.run_id, None)
             return
         now = ctx.clock.now()
@@ -948,8 +1067,9 @@ class Orchestrator:
         self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "push retried", pushed=pushed)
 
     def _checkpoint(self, ctx: RunContext) -> None:
-        """Push the target; the `checkpoint` event (the resume guard) is emitted only on success."""
-        if not self.cfg.factory.push:
+        """Push the target; the `checkpoint` event (the resume guard) is emitted only on success.
+        A run that does not push (review mode, `push` off) records the checkpoint unpushed."""
+        if not self._push_on(ctx):
             self.bus.emit(ctx.run_id, EventType.CHECKPOINT, ACTOR, "checkpoint: push disabled",
                           pushed=False, reason="push disabled")
             return
@@ -1018,7 +1138,7 @@ class Orchestrator:
         for t in plan.tasks:
             row = rows.get(t.id)
             if (row and row["status"] in RUNNABLE
-                    and all(rows.get(d, {}).get("status") == "merged" for d in t.depends_on)):
+                    and all(rows.get(d, {}).get("status") in DONE for d in t.depends_on)):
                 return t
         for t in plan.tasks:
             row = rows.get(t.id)
@@ -1042,12 +1162,13 @@ class Orchestrator:
                     continue
                 break
             self._do_task(ctx, st, task)
+        self._github_flush(ctx)
         rows = self._task_rows(ctx)
         for t in st.plan.tasks:
             row = rows.get(t.id)
             if row is None or row["status"] not in RUNNABLE:
                 continue
-            dep = next((d for d in t.depends_on if rows.get(d, {}).get("status") != "merged"), None)
+            dep = next((d for d in t.depends_on if rows.get(d, {}).get("status") not in DONE), None)
             if dep is None:
                 continue
             reason = f"dependency {dep} {rows.get(dep, {}).get('status', 'missing')}"
@@ -1067,25 +1188,31 @@ class Orchestrator:
         self.bus.emit(ctx.run_id, EventType.TASK_STATUS, ACTOR, f"task {tr.task.id}: {status}",
                       task_id=tr.task.id, status=status, attempts=tr.attempts)
 
-    def _load_task_state(self, ctx: RunContext, task_id: int) -> tuple[str | None, list[str]]:
-        """Failure text and review items persisted in task_<id>_state.json; missing -> (None, [])."""
+    def _load_task_state(self, ctx: RunContext,
+                         task_id: int) -> tuple[str | None, list[str], int | None]:
+        """Failure text, review items and (review threads) the thread attempt persisted in
+        task_<id>_state.json; missing -> (None, [], None)."""
         try:
             data = json.loads(ctx.read_artifact(f"task_{task_id}_state.json"))
-            return data.get("failure"), [str(i) for i in data.get("review_items") or []]
+            thread_attempt = data.get("thread_attempt")
+            return (data.get("failure"), [str(i) for i in data.get("review_items") or []],
+                    thread_attempt if isinstance(thread_attempt, int) else None)
         except FileNotFoundError:
-            return None, []
+            return None, [], None
         except (ValueError, AttributeError, TypeError) as exc:
             self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
                           f"unreadable task_{task_id}_state.json; starting without it",
                           task_id=task_id, error=str(exc))
-            return None, []
+            return None, [], None
 
     def _save_progress(self, ctx: RunContext, tr: _TaskRun) -> None:
         """Persist counters and failure context so a pause or crash loses neither."""
         ctx.db.update("tasks", {"run_id": ctx.run_id, "id": tr.task.id}, attempts=tr.attempts,
                       review_rounds=tr.rounds)
-        ctx.write_artifact(f"task_{tr.task.id}_state.json", json.dumps(
-            {"failure": tr.failure, "review_items": tr.review_items}, indent=2))
+        state: dict = {"failure": tr.failure, "review_items": tr.review_items}
+        if self.cfg.factory.review_threads:  # off: the file stays exactly the old one
+            state["thread_attempt"] = tr.thread_attempt
+        ctx.write_artifact(f"task_{tr.task.id}_state.json", json.dumps(state, indent=2))
 
     def _developer_model(self, ctx: RunContext, attempts: int, retry: bool) -> str:
         ladder = self.cfg.models.ladder("developer")
@@ -1098,11 +1225,27 @@ class Orchestrator:
             return ladder[1]
         return ladder[0]
 
-    def _fresh_branch(self, ctx: RunContext, branch: str, target: str) -> str:
-        """(Re)create the task branch from the target head; returns that head (the gate base)."""
+    def _fresh_branch(self, ctx: RunContext, branch: str, start: str) -> str:
+        """(Re)create the task branch at `start`; returns that commit (the gate base)."""
         ctx.git.reset_hard()
-        ctx.git.checkout_new(branch, target)
+        ctx.git.checkout_new(branch, start)
         return ctx.git.head_sha()
+
+    def _newest_reviewed(self, ctx: RunContext) -> dict | None:
+        """Review mode: the task reviewed last (`id`, `head_sha`), the top of the branch stack.
+        From the task row alone: its status, head_sha and reviewed_at are written in one UPDATE,
+        so a crash before the task.status event cannot hide it."""
+        return ctx.db.one(
+            "SELECT id, head_sha FROM tasks WHERE run_id=? AND status='reviewed' AND "
+            "head_sha IS NOT NULL ORDER BY reviewed_at DESC, id DESC LIMIT 1", (ctx.run_id,))
+
+    def _task_start(self, ctx: RunContext, st: _RunState) -> str:
+        """Where a task branch starts: the target head, or in review mode the newest reviewed
+        task's tip (stacked branches: later tasks see earlier work; the target is never touched)."""
+        if self._opts(ctx.run_id).merges:
+            return st.target
+        top = self._newest_reviewed(ctx)
+        return st.target if top is None else top["head_sha"]
 
     def _recover_workspace(self, ctx: RunContext) -> None:
         """Undo a failed attempt's workspace damage: a stale index.lock, then reset --hard."""
@@ -1154,7 +1297,7 @@ class Orchestrator:
         if not sha:
             return False
         ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, status="merged",
-                      merged_sha=sha)
+                      merged_sha=sha, head_sha=sha)
         if ctx.db.one("SELECT 1 FROM commits WHERE run_id=? AND sha=?", (ctx.run_id, sha)) is None:
             ctx.db.insert("commits", run_id=ctx.run_id, task_id=task.id, sha=sha,
                           message=f"merge: task-{task.id} {task.title}", branch=st.target,
@@ -1179,21 +1322,32 @@ class Orchestrator:
         attempts, rounds = row["attempts"] or 0, row["review_rounds"] or 0
         starting_retry = row["status"] == "blocked"
         retry = starting_retry or (row["status"] in IN_FLIGHT and self._retried(ctx, task.id))
-        failure, review_items = self._load_task_state(ctx, task.id)
+        failure, review_items, thread_attempt = self._load_task_state(ctx, task.id)
         tr = _TaskRun(task=task, branch=f"autominds/task-{task.id}", attempts=attempts,
                       rounds=rounds, rounds_base=rounds if retry else 0,
                       invocation=attempts + rounds, retry=retry, failure=failure,
                       review_items=review_items)
+        if self.cfg.factory.review_threads:
+            if thread_attempt is None:  # not persisted yet: the newest threads, if any
+                thread_attempt = ThreadStore(ctx.db, ctx.run_id).last_attempt(task.id)
+            tr.thread_attempt = attempts if thread_attempt is None else thread_attempt
+            tr.keep_threads = row["status"] in IN_FLIGHT  # resuming: the same conversation
         limit = attempts + 1 if retry else limits.max_fix_attempts + 1
         if starting_retry:
             tr.failure = tr.failure or row["blocked_reason"] or ""
             tr.review_items = []  # they described code the fresh branch no longer has
+            tr.thread_attempt = tr.attempts  # and their threads stay behind as history
+            if self.cfg.factory.review_threads and thread_attempt is not None:
+                # past the blocked branch's key (a FREEZE block counts no attempt): new threads,
+                # a new remote branch
+                tr.thread_attempt = max(tr.attempts, thread_attempt + 1)
             self._save_progress(ctx, tr)
             self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, RETRY.format(id=task.id),
                           task_id=task.id)
         escalated = False
         while tr.attempts < limit:
             self._boundary(ctx)
+            self._github_flush(ctx)  # a round boundary: retry what GitHub refused
             phase = self._phase(ctx)
             if phase in ("final", "frozen") or (phase == "wind_down" and tr.wind_down_attempt):
                 self._block(ctx, st, tr, FREEZE)  # the one wind-down attempt is spent
@@ -1219,7 +1373,8 @@ class Orchestrator:
                     self._quota_pause(ctx, f"task {task.id}")
                 tr.failure = f"{type(exc).__name__}: {exc}"
                 tr.attempts += 1
-                tr.base_ref = None  # the next attempt starts again from the current target
+                tr.base_ref = None  # the next attempt starts again on a fresh branch
+                tr.thread_attempt = tr.attempts  # with no open threads
                 self._save_progress(ctx, tr)
                 self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR,
                               f"task {task.id}: attempt failed with {type(exc).__name__}",
@@ -1233,8 +1388,9 @@ class Orchestrator:
                     self._block(ctx, st, tr, _first_line(reason))
                     return
                 continue
-            if outcome == "merged":
-                self._status(ctx, tr, "merged")
+            if outcome in DONE:  # one UPDATE: the review-mode stack top is read from this row
+                stamp = {"reviewed_at": now_iso()} if outcome == "reviewed" else {}
+                self._status(ctx, tr, outcome, head_sha=tr.head_sha, **stamp)
                 return
             if outcome == "failed" and self._out_of_developer_quota():
                 # the coding agent failed because no model would answer: not the code's fault
@@ -1243,19 +1399,29 @@ class Orchestrator:
                 tr.rounds += 1
             else:
                 tr.attempts += 1
+                if tr.base_ref is None:  # a merge conflict: a fresh branch, no open threads
+                    tr.thread_attempt = tr.attempts
             self._save_progress(ctx, tr)
         self._block(ctx, st, tr, _first_line(tr.failure))
 
     def _attempt(self, ctx: RunContext, st: _RunState, tr: _TaskRun) -> str:
-        """One hands -> gate -> reviewer -> merge pass. Returns "merged", "review" or "failed"."""
+        """One hands -> gate -> reviewer -> merge pass. Returns "merged", "review" or "failed";
+        in review mode "reviewed" instead of "merged" (the work stays on the task branch)."""
         limits = self.cfg.factory.limits
         task = tr.task
+        merges = self._opts(ctx.run_id).merges
         self._freeze_check(ctx)
         if tr.base_ref is None:
-            tr.base_ref = self._fresh_branch(ctx, tr.branch, st.target)
-        self._status(ctx, tr, "developing")
+            tr.base_ref = self._fresh_branch(ctx, tr.branch, self._task_start(ctx, st))
+            if not tr.keep_threads:  # a fresh branch starts with no open threads (never an
+                tr.thread_attempt = max(tr.attempts, tr.thread_attempt)  # older key: a retry's)
+            tr.keep_threads = False
+        self._status(ctx, tr, "developing", base_sha=ctx.git.resolve(tr.base_ref))
+        store = ThreadStore(ctx.db, ctx.run_id) if self.cfg.factory.review_threads else None
+        review_items = tr.review_items if store is None else [
+            brief_line(t) for t in store.open_threads(task.id, tr.thread_attempt)]
         brief = build_brief(ctx, task, st.spec, st.scout.repo_map, failure=tr.failure,
-                            review_items=tr.review_items)
+                            review_items=review_items)
         if tr.retry:  # ruling 6: last failure plus repo context
             brief.failure = (brief.failure or "") + "\n\n## Repo context\n" + st.context_md
         index = tr.invocation
@@ -1284,46 +1450,240 @@ class Orchestrator:
 
         self._freeze_check(ctx)
         self._status(ctx, tr, "reviewing")
+        tr.pr = self._publish(ctx, st, tr)  # review on GitHub: commit, push, PR (else None)
+        open_threads = None
+        if store is not None:
+            tr.developer_replies = self._developer_replies(ctx, tr, store, gate)
+            self._mirror_replies(ctx, tr)
+            tr.review_sync = None  # set by _decide_threads inside the reviewer station
+            open_threads = store.open_threads(task.id, tr.thread_attempt)
         review = self._station(
             ctx, "reviewer",
-            partial(run_reviewer, ctx, task, st.spec, ctx.git.diff(tr.base_ref, None), gate,
-                    st.standards.checklist, tr.model, tr.rounds + 1),
+            partial(run_reviewer, ctx, task, st.spec, review_diff(ctx.git, tr.base_ref), gate,
+                    st.standards.checklist,
+                    tr.model, tr.rounds + 1, open_threads=open_threads,
+                    on_review=None if store is None else partial(
+                        self._decide_threads, store, tr, tr.rounds + 1), plan=st.plan),
             task.id, skip_done=False)
+        self._mirror_review(ctx, tr, review)
         open_items: list[str] = []
         if review.verdict == "changes_requested":
             # in the wind-down another round would lose the green work: merge it now (A2-I7)
             rounds_left = tr.rounds - tr.rounds_base < limits.max_review_rounds
             if rounds_left and self._phase(ctx) == "normal":
-                tr.review_items = [i.text for i in review.items]
+                tr.review_items = self._review_items(store, tr, review)
                 tr.failure = None
                 return "review"
-            open_items = [i.text for i in review.items]
+            open_items = ([i.text for i in review.items] if store is None else
+                          [t.text for t in store.open_threads(task.id, tr.thread_attempt)])
             test_mods = [i.text for i in review.items if i.test_mod]
             if test_mods:  # an unapproved test change is never merged (A2-I6)
-                tr.review_items = [i.text for i in review.items]
+                tr.review_items = self._review_items(store, tr, review)
                 tr.failure = "unapproved test modifications:\n" + "\n".join(test_mods)
                 return "failed"
 
         self._freeze_check(ctx)
-        try:
-            self._station(ctx, "merge", partial(run_merge, ctx, task, st.target), task.id,
-                          skip_done=False)
-        except GitError as exc:
-            tr.failure = f"merge conflict: {exc}"
-            tr.base_ref = None  # the next attempt starts again from the current target
-            return "failed"
+        if merges:
+            try:
+                tr.head_sha = self._station(
+                    ctx, "merge", partial(run_merge, ctx, task, st.target, self._push_on(ctx)),
+                    task.id, skip_done=False)
+            except GitError as exc:
+                tr.failure = f"merge conflict: {exc}"
+                tr.base_ref = None  # the next attempt starts again from the current target
+                return "failed"
+        else:  # review mode: the reviewed work stays on its branch, the next task stacks on it
+            commit_task(ctx, ctx.git, task, tr.branch)
+            tr.head_sha = ctx.git.head_sha()
+        outcome = "merged" if merges else "reviewed"
         if review.verdict == "changes_requested":
-            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, "merged with open review items",
-                          task_id=task.id, items=open_items)
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR,
+                          f"{outcome} with open review items", task_id=task.id, items=open_items)
         if gate.tests is not None:
             st.before = gate.tests
         if not st.scout.commands.test:  # greenfield: keep trying until the stack is known
             self._redetect(ctx, st, task.id)
         self._refresh_repo_map(ctx, st)
-        return "merged"
+        return outcome
+
+    # ---------------------------------------------------------------- review threads
+    # (factory.review_threads; off, none of these run and the review flow is the old one)
+
+    def _developer_replies(self, ctx: RunContext, tr: _TaskRun, store: ThreadStore,
+                           gate: GateResult) -> list[ThreadReply]:
+        """The developer answers the branch's open threads; returns the replies stored, each
+        with its thread. Not in the wind-down or later: a reply can no longer change the outcome
+        (a requested change merges anyway), and the time is the merge's."""
+        round_no = tr.rounds + 1
+        threads = store.open_threads(tr.task.id, tr.thread_attempt)
+        if not threads or self._phase(ctx) != "normal":
+            return []
+        diff = ctx.git.diff(tr.base_ref, None)  # only when someone answers: it feeds the replies
+        by_id = {t.id: t for t in threads}
+        return [ThreadReply(thread=by_id[r.thread_id],
+                            reply=store.add_reply(r.thread_id, "developer", round_no, r.reply,
+                                                  r.status))
+                for r in run_developer_reply(ctx, tr.task, threads, diff, gate, tr.model,
+                                             round_no)]
+
+    def _decide_threads(self, store: ThreadStore, tr: _TaskRun, round_no: int,
+                        review: Review) -> Review:
+        """Apply the reviewer's decisions, open threads for the new items (the code-enforced
+        test-modification items among them), and set the verdict from the open musts."""
+        tr.review_sync = store.record_review(tr.task.id, tr.thread_attempt, round_no,
+                                             review.thread_decisions, review.items)
+        return review.model_copy(update={"verdict": tr.review_sync.verdict})
+
+    def _review_items(self, store: ThreadStore | None, tr: _TaskRun, review: Review) -> list[str]:
+        """What the next brief asks the developer to address (kept in task_<id>_state.json)."""
+        if store is None:
+            return [i.text for i in review.items]
+        return [brief_line(t) for t in store.open_threads(tr.task.id, tr.thread_attempt)]
+
+    # ---------------------------------------------------------------- review on GitHub
+    # (RunOptions.github_review; off, none of these do anything and the flow is the local one)
+
+    def _github(self, ctx: RunContext) -> PrSync | None:
+        """The run's GitHub mirror, made once per process: on when the run asks for it, has a
+        GitHub repo, pushes, uses review threads and GitHub is connected; otherwise one decision
+        says why the review stays local."""
+        if ctx.run_id in self._pr_syncs:
+            return self._pr_syncs[ctx.run_id]
+        sync = None
+        try:
+            sync = self._new_pr_sync(ctx)
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a run
+            self._decide_once(ctx, GH_SETUP_FAILED,
+                              error=redact(f"{type(exc).__name__}: {exc}")[:300])
+        self._pr_syncs[ctx.run_id] = sync
+        return sync
+
+    def _new_pr_sync(self, ctx: RunContext) -> PrSync | None:
+        options = self._opts(ctx.run_id)
+        if not options.github_review:
+            return None
+        data_dir = self.cfg.factory.data_dir
+        repo = self._run_row(ctx.run_id).get("github_repo")
+        token = load_token(data_dir)
+        if not self.cfg.factory.review_threads:
+            self._decide_once(ctx, GH_NEEDS_THREADS)
+        elif not (repo and token):
+            self._decide_once(ctx, GH_NOT_CONNECTED)
+        elif not (self.cfg.factory.push if options.push is None else options.push):
+            self._decide_once(ctx, GH_NO_PUSH)
+        else:
+            return PrSync(GitHubClient(token, self.github_transport), ctx.db, self.bus,
+                          ctx.run_id, repo, repo.partition("/")[0], clock=self.github_clock,
+                          sleep=self.github_sleep,
+                          connected=lambda: load_token(data_dir) is not None)
+        return None
+
+    def _github_token(self) -> str | None:
+        """The stored token, only to redact it from output; unreadable counts as none."""
+        try:
+            return load_token(self.cfg.factory.data_dir)
+        except (OSError, ValueError):
+            return None
+
+    def _github_flush(self, ctx: RunContext) -> None:
+        sync = self._github(ctx)
+        if sync is not None:
+            sync.flush()
+
+    def _publish(self, ctx: RunContext, st: _RunState, tr: _TaskRun) -> PrRef | None:
+        """After the gate: commit the round, push the branch (fast-forward only) to its remote
+        name and make sure its PR exists. A failure sends this branch to local review for good,
+        with one decision; a fresh branch tries GitHub again."""
+        sync = self._github(ctx)
+        if sync is None or tr.gh_local == tr.thread_attempt:
+            return None
+        task, attempt = tr.task, tr.thread_attempt + 1
+        remote = remote_branch_name(ctx.run_id, task.id, attempt)
+        pr, reason, pushed, output = None, "push failed", False, ""
+        try:
+            commit_task(ctx, ctx.git, task, tr.branch)
+            sha = ctx.git.head_sha()
+            pushed, output = ctx.git.push_ref(tr.branch, remote)
+            if pushed:
+                reason = "pull request unavailable"
+                pr = sync.ensure_pr(task, attempt, self._pr_base(ctx, st),
+                                    self._pr_body(ctx, st, task))
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            reason = redact(f"{type(exc).__name__}: {exc}")[:300]
+        if pr is not None:
+            return replace(pr, head_sha=sha)
+        tr.gh_local = tr.thread_attempt
+        tail = redact(output, self._github_token())[-GH_OUTPUT_CHARS:]
+        stale = None if pushed or not _NON_FAST_FORWARD.search(output) else ctx.db.one(
+            "SELECT pr_number FROM tasks WHERE run_id=? AND id=? AND remote_branch=? AND "
+            "pr_number IS NOT NULL", (ctx.run_id, task.id, remote))
+        if stale is None:
+            self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, GH_LOCAL, task_id=task.id,
+                          branch=remote, reason=reason, output=tail)
+            return None
+        # a restart recreated this branch, so it cannot reach its PR without a force-push: the
+        # PR goes (best-effort), the task forgets it and its branch, and the review goes on locally
+        try:
+            sync.close_stale(task.id, stale["pr_number"])
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"GitHub mirror failed: {exc}",
+                          task_id=task.id)
+        ctx.db.update("tasks", {"run_id": ctx.run_id, "id": task.id}, pr_number=None, pr_url=None,
+                      remote_branch=None)  # a later stacked PR bases on the target, not this
+        self.bus.emit(ctx.run_id, EventType.DECISION, ACTOR, GH_RESTARTED, task_id=task.id,
+                      pr_number=stale["pr_number"], branch=remote, output=tail)
+        return None
+
+    def _pr_base(self, ctx: RunContext, st: _RunState) -> str:
+        """The target, or in review mode the newest reviewed task's remote branch (stacked)."""
+        if self._opts(ctx.run_id).merges:
+            return st.target
+        top = self._newest_reviewed(ctx)
+        row = None if top is None else ctx.db.one(
+            "SELECT remote_branch FROM tasks WHERE run_id=? AND id=?", (ctx.run_id, top["id"]))
+        return (row or {}).get("remote_branch") or st.target
+
+    def _pr_body(self, ctx: RunContext, st: _RunState, task: PlanTask) -> str:
+        texts = {a.id: a.text for a in st.spec.acceptance}
+        acs = [f"- {a}: {texts[a]}" if a in texts else f"- {a}" for a in task.acceptance]
+        link = f"Opened by AutoMinds for run `{ctx.run_id}`: {self.gateway_url}/runs/{ctx.run_id}"
+        return "\n".join([task.goal, "", "**Acceptance criteria**", *(acs or ["- none listed"]), "",
+                          link])
+
+    def _mirror_replies(self, ctx: RunContext, tr: _TaskRun) -> None:
+        """The developer's replies of this round, on their PR threads."""
+        sync = self._pr_syncs.get(ctx.run_id)
+        if tr.pr is None or sync is None:
+            return
+        try:
+            for x in tr.developer_replies:
+                sync.post_reply(tr.pr, x.thread, x.reply)
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"GitHub mirror failed: {exc}",
+                          task_id=tr.task.id)
+
+    def _mirror_review(self, ctx: RunContext, tr: _TaskRun, review: Review) -> None:
+        """The reviewer's decisions on the PR: accepted threads resolved, kept-open ones get the
+        follow-up, new ones posted as one review."""
+        sync = self._pr_syncs.get(ctx.run_id)
+        rs = tr.review_sync
+        if tr.pr is None or sync is None or rs is None:
+            return
+        try:
+            for t in rs.changed:
+                if t.status != OPEN:
+                    sync.resolve(tr.pr, t)
+            for x in rs.reviewer_replies:
+                sync.post_reply(tr.pr, x.thread, x.reply)
+            if rs.new:
+                sync.post_review(tr.pr, tr.pr.head_sha or "", rs.new, review.summary)
+        except Exception as exc:  # noqa: BLE001 - GitHub review never fails a task
+            self.bus.emit(ctx.run_id, EventType.ERROR, ACTOR, f"GitHub mirror failed: {exc}",
+                          task_id=tr.task.id)
 
     def _refresh_repo_map(self, ctx: RunContext, st: _RunState) -> None:
-        """Later briefs and replans see the merged code (a greenfield run starts empty)."""
+        """Later briefs and replans see the merged (review mode: stacked) code (a greenfield run
+        starts empty)."""
         try:
             st.scout.repo_map = build_repo_map(ctx.workdir)
             ctx.write_artifact("repo_map.json", st.scout.repo_map)

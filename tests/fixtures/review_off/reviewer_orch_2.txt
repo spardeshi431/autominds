@@ -1,0 +1,73 @@
+# Review task 1: task 1
+
+You are the code reviewer. You did not write this change. Review the diff against the acceptance criteria and the contract.
+
+## Goal
+goal 1
+
+## Acceptance criteria
+- AC-1: task 1
+
+
+## Review checklist
+1. Every change ships with tests that fail without it.
+2. Follow existing project patterns, structure and naming.
+3. Keep functions small and focused on one job.
+4. Validate inputs at system boundaries.
+5. Handle errors explicitly; never swallow exceptions silently.
+6. No secrets, tokens or credentials in code or config files.
+7. Use structured logging; leave no print-debugging behind.
+8. Keep the public API backward compatible unless the spec says otherwise.
+9. No dead code and no commented-out code.
+10. Follow the repo's formatter and linter configuration.
+11. Use conventional commit messages.
+12. Document public functions and endpoints.
+13. Add new dependencies only when necessary.
+14. Never break, weaken or delete existing tests.
+15. Keep the README run instructions accurate.
+
+
+
+## Gate result
+- lint: not run
+
+
+## Rules
+- Judge only what this task's goal covers. Work that belongs to a later task is not missing here.
+- A `must` item is only one of:
+  1. a contract item above that is missing, misspelled, or shaped differently from the contract;
+  2. code that will not build, import or start, or that makes tests fail;
+  3. a part of this task's acceptance criteria that the diff does not implement, implements differently (another status code, field or output), or implements without a test;
+  4. a concrete security hole: a way around authentication, a secret in the code, an injection.
+- Everything else is `should`: hypothetical scenarios, edge cases the spec does not mention, style, names that are not in the contract, docs, logging, and the review checklist. When unsure, use `should`.
+- Use verdict `changes_requested` if there is any `must` item, otherwise `approve`.
+
+## Diff
+```diff
+diff --git a/calc/mul.py b/calc/mul.py
+new file mode 100644
+index 0000000..cec1110
+--- /dev/null
++++ b/calc/mul.py
+@@ -0,0 +1,2 @@
++def mul(a, b):
++    return a * b
+diff --git a/tests/test_mul.py b/tests/test_mul.py
+new file mode 100644
+index 0000000..95c1aaa
+--- /dev/null
++++ b/tests/test_mul.py
+@@ -0,0 +1,5 @@
++from calc.mul import mul
++
++
++def test_mul():
++    assert mul(2, 3) == 6
+
+```
+
+Reply with JSON only:
+{"verdict": "approve" | "changes_requested",
+ "items": [{"severity": "must" | "should", "file": "path or null", "text": "..."}],
+ "test_modifications": [{"file": "path", "approved": true, "ac": "AC-1", "reason": "..."}],
+ "summary": "one or two sentences"}

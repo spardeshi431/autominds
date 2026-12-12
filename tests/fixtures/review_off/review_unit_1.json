@@ -1,0 +1,25 @@
+{
+  "verdict": "changes_requested",
+  "items": [
+    {
+      "severity": "must",
+      "file": "calc/mul.py",
+      "text": "rename mul to multiply",
+      "test_mod": false
+    },
+    {
+      "severity": "must",
+      "file": null,
+      "text": "add a docstring",
+      "test_mod": false
+    },
+    {
+      "severity": "must",
+      "file": "tests/test_calc.py",
+      "text": "test file tests/test_calc.py was modified without an approved AC citation",
+      "test_mod": true
+    }
+  ],
+  "test_modifications": [],
+  "summary": "no"
+}

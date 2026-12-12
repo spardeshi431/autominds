@@ -11,6 +11,7 @@ def test_standards_condenses_and_caches(ctx_factory, tmp_path):
     first = run_standards(ctx, [doc])
     second = run_standards(ctx, [doc])
     assert len(ctx.llm.calls) == 1
+    assert ctx.llm.calls[0]["prompt_name"] == "standards"
     assert first.checklist == second.checklist == "1. Use blue."
     assert [(s.topic, s.title) for s in first.skills] == [("ui", "brand-guidelines")]
     assert ctx.read_artifact("standards_checklist.md") == "1. Use blue."

@@ -1,0 +1,50 @@
+# Task 3: t
+
+You are the developer for one task of a larger plan. Rules:
+1. Implement ONLY this task. Do not start on other tasks or refactor unrelated code.
+2. Add at least one NEW test (the factory checks that the number of tests grows) and cover each acceptance criterion below. Change an existing test only when a criterion below requires it, and say which AC in a comment.
+3. Run the test command `pytest -q` and make it pass before you finish.
+4. NEVER touch git: no commit, checkout, reset, push, branch or stash. The factory commits for you.
+
+## Goal
+g
+
+## Acceptance criteria
+- AC-1: adds
+
+## Contract (must hold exactly)
+- C-1 [symbol] divide - d
+
+
+## Standards
+- be nice
+
+
+## Relevant code map
+a.py (python, 1 lines): x
+
+
+## Files you will likely change
+### a.py
+```
+x = 1
+```
+
+
+## Reference documents available
+- T (feature)
+
+
+## Previous attempt failed
+Fix this failure (last output):
+```
+boom
+```
+
+
+## Review items to address
+- rename mul to multiply
+- add a docstring
+
+
+Test command: pytest -q

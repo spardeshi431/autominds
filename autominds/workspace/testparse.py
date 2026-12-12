@@ -21,7 +21,8 @@ class TestResult(BaseModel):
     skipped: int
     total: int
     failing: list[str]
-    parsed_from: Literal["junit", "pytest", "jest", "vitest", "mocha", "go", "exit_code"]
+    parsed_from: Literal["junit", "pytest", "jest", "vitest", "mocha", "go", "unittest",
+                         "exit_code"]
     exit_code: int
 
 
@@ -158,6 +159,34 @@ def _go(output: str, code: int) -> TestResult | None:
     )
 
 
+_UT_RAN = re.compile(r"^Ran (\d+) tests? in [\d.]+s\s*$", re.M)
+_UT_STATUS = re.compile(r"^(?:OK|FAILED)(?: \(([^)]*)\))?\s*$", re.M)
+_UT_HEADER = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)\s]+)\)", re.M)
+
+
+def _unittest(output: str, code: int) -> TestResult | None:
+    """Python's unittest runner (also Django's): `Ran N tests`, then `OK` or
+    `FAILED (failures=1, errors=2, skipped=3)`; failing ids from the `FAIL:`/`ERROR:` headers."""
+    runs = _UT_RAN.findall(output)
+    if not runs or (sum(map(int, runs)) == 0 and code != 0):  # `NO TESTS RAN` fails as exit code
+        return None
+    counts = {"failures": 0, "errors": 0, "skipped": 0}
+    for detail in _UT_STATUS.findall(output):
+        for part in detail.split(","):
+            key, _, value = part.strip().partition("=")
+            if key in counts and value.isdigit():
+                counts[key] += int(value)
+    failing: list[str] = []
+    for name, where in _UT_HEADER.findall(output):
+        # Python 3.11+ prints `test_x (mod.Class.test_x)`, older ones `test_x (mod.Class)`
+        test_id = where if where.endswith("." + name) else f"{where}.{name}"
+        if test_id not in failing:
+            failing.append(test_id)
+    failed, errors, skipped = counts["failures"], counts["errors"], counts["skipped"]
+    passed = max(sum(map(int, runs)) - failed - errors - skipped, 0)
+    return _result(passed, failed, errors, skipped, failing, "unittest", code)
+
+
 def parse_test_output(
     output: str, exit_code: int, repo: Path | None = None, report_glob: str | None = None
 ) -> TestResult:
@@ -167,7 +196,7 @@ def parse_test_output(
         res = _junit(repo, report_glob, exit_code)
         if res:
             return res
-    for parser in (_pytest, _jest, _vitest, _mocha, _go):
+    for parser in (_pytest, _jest, _vitest, _mocha, _go, _unittest):
         res = parser(output, exit_code)
         if res:
             return res

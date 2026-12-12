@@ -1,7 +1,16 @@
+import os
+
 import pytest
 
 from autominds.db import DB
 from autominds.events import EventBus
+
+
+@pytest.fixture(autouse=True)
+def _no_potato_env(monkeypatch):
+    """A developer's own POTATO_* variables must never change what the tests do."""
+    for name in [n for n in os.environ if n.startswith("POTATO_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture

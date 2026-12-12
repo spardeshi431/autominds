@@ -9,40 +9,82 @@ import re
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from dataclasses import asdict
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from pydantic import ValidationError
-
-from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import ValidationError
 
 from autominds.api import schemas as S
+from autominds.api.auth_routes import current_email
+from autominds.api.github_routes import valid_full_name
 from autominds.app import config_dir
 from autominds.config import ModelsConfig, load_config
 from autominds.db import DB
 from autominds.events import EventType
+from autominds.github.connection import load_connection
 from autominds.human import record_human_intervention
 from autominds.intake import submit_change_request
-from autominds.ladders import (LADDER_EXPLAINER, ROLE_DESCRIPTIONS, ROLES, AutoLadders,
-                               auto_ladders, guess_family)
+from autominds.ladders import (
+    LADDER_EXPLAINER,
+    ROLE_DESCRIPTIONS,
+    ROLES,
+    AutoLadders,
+    auto_ladders,
+    guess_family,
+)
 from autominds.metrics import compute_metrics
-from autominds.modelset import (commit_overlay, delete_overlay, key_hint,
-                                provider_env_name, restore_secrets, save_secret, snapshot_secrets,
-                                stage_overlay)
-from autominds.probe.runner import LADDER_LEN
+from autominds.modelset import (
+    commit_overlay,
+    delete_overlay,
+    key_hint,
+    provider_env_name,
+    restore_secrets,
+    save_secret,
+    snapshot_secrets,
+    stage_overlay,
+)
 from autominds.orchestrator import STATION_AGENT
+from autominds.probe.runner import LADDER_LEN
+from autominds.review_threads import ThreadStore
+from autominds.runoptions import RunOptions, StopAfter
+from autominds.transcript import (
+    LIMIT_DEFAULT,
+    LIMIT_MAX,
+    BadCursor,
+    transcript_agents,
+    transcript_call,
+)
+from autominds.transcript import transcript as build_transcript
+from autominds.workspace import gitread
 
 api_router = APIRouter(prefix="/api")
 
 TITLE_MAX = 80
 EVENT_LIMIT_MAX = 2000
 STREAM_POLL_S, METRICS_EVERY_S, HEARTBEAT_EVERY_S = 1.0, 2.0, 15.0  # tests monkeypatch these
+
+
+def _by(request: Request) -> dict:
+    email = current_email(request)
+    return {"by": email} if email else {}
 
 
 def _db(request: Request) -> DB:
@@ -62,7 +104,7 @@ def _parse(ts: str | None) -> datetime | None:
     except ValueError:
         return None
     if dt is not None and dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -102,7 +144,7 @@ def _summary(db: DB, run: dict) -> S.RunSummary:
     tokens = db.one("SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM llm_calls "
                     "WHERE run_id=?", (run["id"],))["n"]
     created = _parse(run["created_at"])
-    end = datetime.now(timezone.utc)
+    end = datetime.now(UTC)
     if run["status"] != "running":
         last = db.one("SELECT ts FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", (run["id"],))
         end = _parse(last["ts"]) if last else None
@@ -134,14 +176,41 @@ async def create_run(
     target_branch: Annotated[str, Form()] = "main",
     freeze_at: Annotated[str | None, Form()] = None,
     checkpoint_at: Annotated[str | None, Form()] = None,
+    stop_after: Annotated[StopAfter, Form()] = "full",
+    push: Annotated[bool | None, Form()] = None,
+    deploy: Annotated[bool, Form()] = True,
+    final_qa: Annotated[bool, Form()] = True,
+    github_repo: Annotated[str | None, Form()] = None,
+    github_review: Annotated[bool, Form()] = False,
     standards: Annotated[list[UploadFile] | None, File()] = None,
 ):
     repo_url = (repo_url or "").strip() or None
+    github_repo = (github_repo or "").strip() or None
+    if github_repo:
+        if not valid_full_name(github_repo):
+            raise HTTPException(422, "invalid repository name")
+        canonical = f"https://github.com/{github_repo}.git"
+        if repo_url and repo_url.rstrip("/").removesuffix(".git").lower() != canonical.removesuffix(".git").lower():
+            raise HTTPException(422, "repo_url and github_repo disagree")
+        repo_url = canonical
+    if github_review:
+        cfg = request.app.state.cfg
+        if load_connection(cfg.factory.data_dir) is None:
+            raise HTTPException(422, "Connect GitHub first to review on pull requests")
+        if not github_repo:
+            raise HTTPException(422, "Review on GitHub needs a repo picked from GitHub")
+        if not (cfg.factory.push if push is None else push):
+            raise HTTPException(422, "Review on GitHub needs push on")
+        if stop_after in ("spec", "plan"):
+            raise HTTPException(422, "Review on GitHub needs the run to reach review")
     if not problem.strip():
         raise HTTPException(422, "problem must not be empty")
     if bool(repo_url) == empty:
         raise HTTPException(422, "give exactly one of repo_url or empty=true")
+    options = RunOptions(stop_after=stop_after, push=push, deploy=deploy, final_qa=final_qa,
+                          github_review=github_review)
     orch = request.app.state.orchestrator
+    email = current_email(request)
     uploads = [(_safe_name(f.filename), await f.read()) for f in standards or [] if f.filename]
 
     def create() -> str:
@@ -153,7 +222,8 @@ async def create_run(
                 (folder / name).write_bytes(data)
                 docs.append(folder / name)
             run_id = orch.create_run(problem, repo_url, target_branch, docs,
-                                     (freeze_at or None), (checkpoint_at or None))
+                                     (freeze_at or None), (checkpoint_at or None), options=options,
+                                     created_by=email, github_repo=github_repo)
         orch.start(run_id)
         return run_id
 
@@ -174,7 +244,8 @@ def run_detail(run_id: str, request: Request):
         stations=db.query("SELECT * FROM stations WHERE run_id=? ORDER BY id", (run_id,)),
         tasks=db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY id", (run_id,)),
         artifacts=db.query("SELECT name, kind, updated_at FROM artifacts WHERE run_id=? ORDER BY name",
-                           (run_id,)))
+                           (run_id,)),
+        options=RunOptions.from_json(run.get("options_json")), github_repo=run.get("github_repo"))
 
 
 @api_router.get("/runs/{run_id}/events", response_model=list[S.Event])
@@ -250,7 +321,7 @@ def agents(run_id: str, request: Request):
         "SELECT agent, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS tin, "
         "COALESCE(SUM(completion_tokens),0) AS tout, COALESCE(SUM(cost_usd),0) AS cost, "
         "COALESCE(AVG(latency_ms),0) AS lat FROM llm_calls WHERE run_id=? GROUP BY agent", (run_id,))}
-    now, spent = datetime.now(timezone.utc), {}
+    now, spent = datetime.now(UTC), {}
     for st in db.query("SELECT name, started_at, ended_at FROM stations WHERE run_id=?", (run_id,)):
         a, b = _parse(st["started_at"]), _parse(st["ended_at"]) or now  # a running station counts up to now
         if a:
@@ -312,6 +383,36 @@ def llm_calls(run_id: str, request: Request, agent: str | None = None, model: st
     return db.query(sql + " ORDER BY id", tuple(args))
 
 
+@api_router.get("/runs/{run_id}/transcript", response_model=list[S.TranscriptItem])
+def run_transcript(run_id: str, request: Request, agent: str | None = None, task: int | None = None,
+                   after: str | None = None, limit: int = Query(LIMIT_DEFAULT, ge=1, le=LIMIT_MAX),
+                   bodies: bool = True):
+    db = _db(request)
+    _run_row(db, run_id)
+    try:
+        return build_transcript(db, request.app.state.cfg.factory.runs_dir, run_id, agent, task,
+                                after, limit, bodies)
+    except BadCursor as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@api_router.get("/runs/{run_id}/transcript/llm-calls/{call_id}", response_model=S.TranscriptItem)
+def run_transcript_call(run_id: str, call_id: int, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    item = transcript_call(db, run_id, call_id)
+    if item is None:
+        raise HTTPException(404, "llm call not found in this run")
+    return item
+
+
+@api_router.get("/runs/{run_id}/transcript/agents", response_model=list[S.TranscriptAgent])
+def run_transcript_agents(run_id: str, request: Request):
+    db = _db(request)
+    _run_row(db, run_id)
+    return transcript_agents(db, request.app.state.cfg.factory.runs_dir, run_id)
+
+
 @api_router.get("/llm-calls/{call_id}", response_model=S.LlmCallDetail)
 def llm_call(call_id: int, request: Request):
     row = _db(request).one("SELECT * FROM llm_calls WHERE id=?", (call_id,))
@@ -342,6 +443,14 @@ def status_posts(run_id: str, request: Request):
             for r in db.query("SELECT * FROM status_posts WHERE run_id=? ORDER BY id", (run_id,))]
 
 
+@api_router.get("/runs/{run_id}/review-threads", response_model=list[S.ReviewThread])
+def review_threads(run_id: str, request: Request, task: int | None = None):
+    """The run's review threads (or one task's) with their replies, by task, attempt and id."""
+    db = _db(request)
+    _run_row(db, run_id)
+    return [S.ReviewThread.model_validate(asdict(t)) for t in ThreadStore(db, run_id).threads(task)]
+
+
 # ------------------------------------------------------------------ human input and control
 
 @api_router.get("/runs/{run_id}/questions", response_model=list[S.Question])
@@ -357,7 +466,7 @@ def answer_question(qid: int, body: S.AnswerBody, request: Request):
     if _db(request).one("SELECT id FROM human_questions WHERE id=?", (qid,)) is None:
         raise HTTPException(404, f"unknown question {qid}")
     try:
-        request.app.state.orchestrator.human.answer(qid, body.answer)
+        request.app.state.orchestrator.human.answer(qid, body.answer, current_email(request))
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     return Response(status_code=204)
@@ -369,7 +478,8 @@ def change_request(run_id: str, body: S.ChangeRequestBody, request: Request):
     if _run_row(db, run_id)["status"] == "aborted":
         raise HTTPException(409, f"run {run_id} was aborted; a change request would never apply")
     try:
-        cr_id = submit_change_request(db, request.app.state.bus, run_id, body.text, "portal")
+        cr_id = submit_change_request(db, request.app.state.bus, run_id, body.text, "portal",
+                                   by=current_email(request))
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     return S.ChangeRequestCreated(id=cr_id)
@@ -392,7 +502,8 @@ def control(run_id: str, action: Literal["pause", "resume", "abort"], request: R
         getattr(orch, action)(run_id)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
-    record_human_intervention(db, request.app.state.bus, run_id, action, "api")
+    record_human_intervention(db, request.app.state.bus, run_id, action, "api",
+                             by=current_email(request))
     return Response(status_code=204)
 
 
@@ -428,7 +539,8 @@ async def model_test(key: str, request: Request):
     try:
         # this model only, one attempt: a fallback's answer would hide a down model
         data = await run_in_threadpool(partial(gateway.chat, "api-test", "probe", None, body,
-                                               fallback=False, retry=False))
+                                               fallback=False, retry=False,
+                                               prompt_name="model_test"))
     except Exception as e:  # noqa: BLE001 - any failure is reported to the portal, not raised
         return S.ModelTestResult(ok=False, error=str(e) or type(e).__name__)
     usage_ = (data or {}).get("usage") or {}
@@ -445,7 +557,9 @@ def probe_latest(request: Request):
 
 @api_router.get("/probe/suggested")
 def probe_suggested(request: Request):
-    from autominds.probe.runner import suggest_ladders  # lazy: the probe module is optional
+    from autominds.probe.runner import (
+        suggest_ladders,  # lazy: the probe module is optional
+    )
 
     rows = probe_latest(request)
     if not rows:
@@ -699,7 +813,8 @@ def model_set_put(draft: S.ModelSetDraft, request: Request):
         state.cfg.models.replace_with(cand)
         state.model_source = "portal"
     state.bus.emit("system", EventType.DECISION, "api", "model set updated",
-                   providers=len(cand.providers), models=len(cand.models))
+                   providers=len(cand.providers), models=len(cand.models),
+                   **_by(request))
     return _model_set_view(request)
 
 
@@ -714,5 +829,145 @@ def model_set_delete(request: Request):
         delete_overlay(state.cfg.factory.data_dir)
         state.cfg.models.replace_with(base)
         state.model_source = "config"
-    state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config")
+    state.bus.emit("system", EventType.DECISION, "api", "model set reverted to config",
+                   **_by(request))
     return _model_set_view(request)
+
+
+# ---- repo browser, comparisons and stage outputs (read-only) ----
+
+def _git_http(e: gitread.GitReadError) -> HTTPException:
+    return HTTPException(504 if isinstance(e, gitread.GitReadTimeout) else 500, str(e))
+
+
+def _repo(request: Request, run_id: str) -> tuple[Path, dict]:
+    run = _run_row(_db(request), run_id)
+    repo = request.app.state.cfg.factory.runs_dir / run_id / "repo"
+    if not (repo / ".git").exists():
+        raise HTTPException(404, "the run has no repository yet")
+    return repo, run
+
+
+def _start_sha(db: DB, run_id: str) -> str | None:
+    row = db.one("SELECT path FROM artifacts WHERE run_id=? AND name='start.json'", (run_id,))
+    try:
+        sha = json.loads(Path(row["path"]).read_text(encoding="utf-8")).get("sha") if row else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    return sha if isinstance(sha, str) else None
+
+
+def _refs(request: Request, run_id: str) -> tuple[Path, list[gitread.Ref]]:
+    repo, run = _repo(request, run_id)
+    db = _db(request)
+    tasks = db.query("SELECT id, title, status, merged_sha, head_sha, base_sha FROM tasks WHERE run_id=? ORDER BY id",
+                     (run_id,))
+    try:
+        return repo, gitread.known_refs(repo, run["target_branch"], tasks, _start_sha(db, run_id))
+    except gitread.GitReadError as e:
+        raise _git_http(e) from e
+
+
+def _pick(refs: list[gitread.Ref], name: str) -> str:
+    sha = gitread.pick(refs, name)
+    if sha is None:
+        raise HTTPException(422, "unknown ref")
+    return sha
+
+
+@api_router.get("/runs/{run_id}/repo/refs", response_model=list[S.RepoRef])
+def repo_refs(run_id: str, request: Request):
+    _, refs = _refs(request, run_id)
+    return [S.RepoRef(**vars(r)) for r in refs]
+
+
+@api_router.get("/runs/{run_id}/repo/tree", response_model=S.RepoTree)
+def repo_tree(run_id: str, request: Request, ref: str):
+    repo, refs = _refs(request, run_id)
+    sha = _pick(refs, ref)
+    try:
+        entries = gitread.listing(repo, sha)
+    except gitread.GitReadError as e:
+        raise _git_http(e) from e
+    return S.RepoTree(ref=ref, sha=sha, truncated=len(entries) > gitread.TREE_MAX,
+                      entries=[S.RepoTreeEntry(path=e.path, size=e.size) for e in entries[:gitread.TREE_MAX]])
+
+
+@api_router.get("/runs/{run_id}/repo/file", response_model=S.RepoFile)
+def repo_file(run_id: str, request: Request, ref: str, path: str):
+    repo, refs = _refs(request, run_id)
+    sha = _pick(refs, ref)
+    try:
+        entry = next((e for e in gitread.listing(repo, sha) if e.path == path), None)
+        if entry is None:
+            raise HTTPException(404, "no such file in this ref")
+        data, truncated = gitread.read_blob(repo, entry.blob)
+    except gitread.GitReadError as e:
+        raise _git_http(e) from e
+    if gitread.is_binary(data):
+        return S.RepoFile(ref=ref, path=path, size=entry.size, binary=True)
+    return S.RepoFile(ref=ref, path=path, size=entry.size, text=data.decode("utf-8", "replace"),
+                      truncated=truncated or (entry.size or 0) > gitread.FILE_MAX)
+
+
+@api_router.get("/runs/{run_id}/repo/compare", response_model=S.RepoCompare)
+def repo_compare(run_id: str, request: Request, base: str, head: str, path: str | None = None):
+    repo, refs = _refs(request, run_id)
+    b, h = _pick(refs, base), _pick(refs, head)
+    try:
+        files, truncated = gitread.changes(repo, b, h)
+        out = S.RepoCompare(base=base, head=head, truncated=truncated,
+                            files=[S.ChangedFile(**vars(c)) for c in files])
+        if path is not None:
+            if not any(c.path == path for c in files):
+                raise HTTPException(404, "that file is not changed between these refs")
+            out.path = path
+            out.diff, out.diff_truncated = gitread.file_diff(repo, b, h, path)
+    except gitread.GitReadError as e:
+        raise _git_http(e) from e
+    return out
+
+
+@api_router.get("/runs/{run_id}/stages", response_model=S.RunStages)
+def run_stages(run_id: str, request: Request):
+    db = _db(request)
+    run = _run_row(db, run_id)
+    written = []  # (ts, name, station, task_id); events of older runs carry no station
+    for r in db.query("SELECT ts, task_id, payload_json FROM events WHERE run_id=? AND type=? ORDER BY id",
+                      (run_id, EventType.ARTIFACT_WRITTEN.value)):
+        p = _json(r["payload_json"], {})
+        written.append((r["ts"], p.get("name"), p.get("station"), r["task_id"]))
+    stations = []
+    for r in db.query("SELECT * FROM stations WHERE run_id=? ORDER BY id", (run_id,)):
+        lo, hi = r["started_at"], r["ended_at"]
+        names = []
+        for ts, n, st, tid in written:
+            if not n:
+                continue
+            if st is not None:
+                mine = st == r["name"] and tid == r["task_id"] and lo and lo <= ts and (hi is None or ts <= hi)
+            else:
+                mine = lo and ts >= lo and (hi is None or ts <= hi)
+            if mine:
+                names.append(n)
+        stations.append(S.StageStation(name=r["name"], task_id=r["task_id"], status=r["status"],
+                                       started_at=lo, ended_at=hi, artifacts=list(dict.fromkeys(names))))
+    repo = request.app.state.cfg.factory.runs_dir / run_id / "repo"
+    have_repo = (repo / ".git").exists()
+    tasks = []
+    for t in db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY id", (run_id,)):
+        item = S.StageTask(id=t["id"], title=t["title"], status=t["status"], branch=t["branch"])
+        head = t["merged_sha"] or t["head_sha"]
+        if have_repo and head:
+            try:
+                item.head_sha = gitread.resolve(repo, head)
+                item.base_sha = gitread.task_base(repo, run["target_branch"], t)
+                if item.base_sha and item.head_sha:
+                    files, item.files_truncated = gitread.changes(repo, item.base_sha, item.head_sha)
+                    item.files = [S.ChangedFile(**vars(c)) for c in files]
+            except gitread.GitReadTimeout as e:
+                raise _git_http(e) from e
+            except gitread.GitReadError:
+                pass  # the repo may have been removed or rewritten; list the task without files
+        tasks.append(item)
+    return S.RunStages(stations=stations, tasks=tasks)

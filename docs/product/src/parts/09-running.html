@@ -1,0 +1,130 @@
+
+<!-- ================================================================ 12. RUNNING IT -->
+<section class="chapter" id="s12">
+  <h1 class="ch"><span class="num">Chapter 12</span>Running it</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">Everything needed to install, start and operate AutoMinds: prerequisites, setup, the three ways to start it, every command and option, every configuration file, the Saturday runbook in brief, and a troubleshooting table. Run every command from the repository root.</p>
+
+  <h2><span class="n">12.1</span>Prerequisites and setup</h2>
+  <div class="grid2">
+    <div class="card"><h4>You need</h4>
+      <ul style="margin-bottom:0">
+        <li>Python 3.12 and <code>uv</code></li>
+        <li>Node 24 and npm (to build the portal; OpenCode also runs through <code>npx</code>)</li>
+        <li>git</li>
+        <li>Java 21, only if a target repo is Java</li>
+        <li>Docker, optional: used by the Deployer only if the target has a compose file or a <code>Dockerfile</code></li>
+      </ul></div>
+    <div class="card"><h4>Network on first use</h4>
+      <p>The first coding-agent run downloads OpenCode once (<code>npx -y opencode-ai@1.19.6</code>) into <code>data/npm-cache</code>. A Java target's Maven wrapper downloads Maven on its first run (see <code>bench/README.md</code> if <code>wget</code> fails TLS checks).</p></div>
+  </div>
+  <pre><code>uv sync
+cd portal &amp;&amp; npm ci &amp;&amp; npm run build &amp;&amp; cd ..   <span class="c"># required: the build output autominds/static/ is git-ignored</span>
+cp .env.example .env                            <span class="c"># then fill in the keys</span></code></pre>
+  <ul>
+    <li><code>.env</code> holds <code>OPENROUTER_API_KEY</code>, and <code>OPENCODE_API_KEY</code> only for models on the <code>opencode_zen</code> provider. Write <code>KEY=value</code> with no comment after the value; comments go on their own line. A variable already set in the shell wins over <code>.env</code>. Keys for the organizers' provider are usually entered in the portal instead (chapter 6).</li>
+    <li>Without the portal build, the server's home page returns <code>{"name": "AutoMinds", "portal": "not built"}</code>.</li>
+    <li><strong>Git push credentials:</strong> an SSH remote with a key loaded in the ssh agent, or an HTTPS remote plus a git credential helper that reads <code>GIT_PUSH_TOKEN</code> (see <code>README.md</code>). Check with <code>git push --dry-run</code> in a clone of the fork.</li>
+  </ul>
+
+  <h2><span class="n">12.2</span>Three ways to start</h2>
+  <table class="compact">
+    <thead><tr><th style="width:22%">Command</th><th>What it does</th><th style="width:24%">Use it for</th></tr></thead>
+    <tbody>
+      <tr><td><code>autominds start</code></td><td>Starts the watchdog, which starts the server (gateway, API and portal at <code>http://localhost:8100</code>) and restarts it if it dies. Interrupted runs resume automatically.</td><td>Saturday. Run it inside <code>tmux</code> or <code>screen</code>.</td></tr>
+      <tr><td><code>autominds serve</code></td><td>The same server, without the watchdog.</td><td>Development and debugging.</td></tr>
+      <tr><td><code>autominds run --repo URL --problem FILE</code></td><td>Creates a run and starts it in the same process, serving the portal on the same port while it runs, and prints progress lines until the run ends.</td><td>Headless use, scripts, organizers trying the factory on new inputs.</td></tr>
+    </tbody>
+  </table>
+  <table class="compact">
+    <thead><tr><th style="width:15%">Exit code</th><th>Meaning (for <code>run</code> and <code>resume</code>)</th></tr></thead>
+    <tbody>
+      <tr><td>0</td><td>The run is <code>done</code>, including a run that stopped early where its options said.</td></tr>
+      <tr><td>1</td><td>Any other end state (<code>failed</code>, <code>aborted</code>).</td></tr>
+      <tr><td>2</td><td>Bad arguments (for example both or neither of <code>--repo</code> and <code>--empty</code>, a bad HH:MM, an unknown <code>--stop-after</code> value), or an unknown run id for <code>resume</code>.</td></tr>
+      <tr><td>3</td><td>Another AutoMinds process holds the lock on <code>data/</code>.</td></tr>
+      <tr><td>4</td><td>The run was paused (continue with <code>autominds resume RUN_ID</code>).</td></tr>
+      <tr><td>130</td><td>Interrupted with Ctrl-C; the run is paused first.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="s12-cli"><span class="n">12.3</span>Command reference</h2>
+  <table class="compact">
+    <thead><tr><th style="width:30%">Command and options</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>autominds start [--port N] [--host H]</code></td><td>Run the server under the watchdog, restarting it if it dies. Exit 3 from the server (lock held or start-up failure) is final: the watchdog stops.</td></tr>
+      <tr><td><code>autominds serve [--port N] [--host H]</code></td><td>Run the server (gateway, API, portal). <code>--port</code> defaults to <code>port</code> in <code>factory.yaml</code> (8100); <code>--host</code> to <code>127.0.0.1</code>; <code>0.0.0.0</code> exposes the gateway to the network without authentication.</td></tr>
+      <tr><td><code>autominds run --problem FILE (--repo URL | --empty) [--standards FILE]... [--branch main] [--freeze HH:MM] [--checkpoint HH:MM] [--stop-after STAGE] [--no-push] [--no-qa] [--no-deploy] [--port N]</code></td><td>Create and run a run in-process, printing progress. <code>--standards</code> can be repeated. <code>--freeze</code> and <code>--checkpoint</code> make it a rehearsal with its own clock. <code>--stop-after</code> sets how far it goes: <code>spec</code>, <code>plan</code>, <code>review</code> (no merge), <code>merge</code> (no final QA or deploy) or <code>full</code> (the default). <code>--no-push</code> never pushes the target branch, <code>--no-qa</code> skips final QA and its coverage task, <code>--no-deploy</code> skips the deploy (section 5.2).</td></tr>
+      <tr><td><code>autominds resume RUN_ID [--port N]</code></td><td>Resume a failed or paused run and follow it. Counts as a human input.</td></tr>
+      <tr><td><code>autominds bench [--problems GLOB] [--profile NAME] [--models PATH] [--port N]</code></td><td>Run bench problems one after another (default glob <code>bench/problems/*</code>); status posts and intake adapters are forced off.</td></tr>
+      <tr><td><code>autominds probe [--keys a,b]</code></td><td>Run the four capability checks per model (default: all allowed models) and write <code>config/models.suggested.yaml</code>.</td></tr>
+      <tr><td><code>autominds models test KEY</code></td><td>One tiny chat to exactly that model (one attempt, no fallback); prints latency and tokens, exits 1 on any failure.</td></tr>
+      <tr><td><code>autominds status test RUN_ID</code></td><td>Post the status payload once and print it with the HTTP status; exits 1 on no reply or HTTP 400 and above. Posts even when <code>enabled: false</code>.</td></tr>
+    </tbody>
+  </table>
+  <p><code>serve</code>, <code>run</code>, <code>resume</code> and <code>bench</code> take the single-instance lock; while a server is up, use its portal (or <code>POST /api/runs</code>) instead. <code>models test</code>, <code>probe</code> and <code>status test</code> do not take the lock and can run beside a server. <code>models test</code>, <code>probe</code>, <code>run</code>, <code>resume</code> and <code>serve</code> all use the active model set: the portal-connected set if there is one, otherwise <code>config/models.yaml</code>; <code>bench --models PATH</code> uses the file it is given.</p>
+
+  <h2 id="s12-config"><span class="n">12.4</span>Configuration files</h2>
+  <p>All in <code>config/</code>; set <code>AUTOMINDS_CONFIG</code> to use another folder. Files are read when the server starts, so a change needs a restart (model sets connected in the portal are the exception: they apply live).</p>
+  <h4><code>config/models.yaml</code></h4>
+  <table class="compact">
+    <thead><tr><th style="width:30%">Key</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>competition_mode</code></td><td><code>true</code>: refuse any model with <code>open_weight: false</code>. Always taken from this file, even when a portal set is active.</td></tr>
+      <tr><td><code>providers.&lt;name&gt;</code></td><td><code>base_url</code>, <code>api_key_env</code> (the environment variable holding the key), optional <code>usage_accounting</code> (OpenRouter cost reporting) and <code>extra_headers</code>.</td></tr>
+      <tr><td><code>models.&lt;key&gt;</code></td><td><code>provider</code>, <code>model_id</code>, <code>open_weight</code>, <code>family</code>, <code>price_in_per_m</code> and <code>price_out_per_m</code> (USD per million tokens), <code>context</code> (default 32768), <code>json_mode</code> (default true).</td></tr>
+      <tr><td><code>roles.&lt;role&gt;</code></td><td>The ladder: a list of model keys, tried in order. A key that is not defined under <code>models</code> is an error at load time.</td></tr>
+    </tbody>
+  </table>
+  <h4><code>config/factory.yaml</code></h4>
+  <table class="compact">
+    <thead><tr><th style="width:30%">Key</th><th>Meaning (shipped value)</th></tr></thead>
+    <tbody>
+      <tr><td><code>data_dir</code>, <code>runs_dir</code>, <code>port</code></td><td>Folders and port (<code>data</code>, <code>runs</code>, 8100).</td></tr>
+      <tr><td><code>hands</code></td><td>Coding agent: <code>opencode</code> or <code>miniswe</code> (<code>opencode</code>).</td></tr>
+      <tr><td><code>push</code></td><td>Push the target branch after merges, at the checkpoint and at the end (<code>true</code>).</td></tr>
+      <tr><td><code>await_change_requests</code></td><td>After the report, with an active clock, wait for late change requests until the wind-down (<code>true</code>).</td></tr>
+      <tr><td><code>deny_patterns</code></td><td>Regular expressions of commands that are never run (chapter 9).</td></tr>
+      <tr><td><code>intake_adapters</code></td><td><code>poll_url</code> and <code>watch_file</code> change-request adapters (<code>[]</code>).</td></tr>
+      <tr><td><code>limits</code></td><td><code>max_fix_attempts</code> 3, <code>max_review_rounds</code> 2, <code>question_timeout_s</code> 180, <code>command_timeout_s</code> 900, <code>hands_timeout_s</code> 1200, <code>plan_min_tasks</code> 1, <code>plan_max_tasks</code> 8, <code>max_diff_lines</code> 3000, <code>run_token_budget</code> 5,000,000.</td></tr>
+      <tr><td><code>clock</code></td><td><code>checkpoint_at</code> "13:30", <code>freeze_at</code> "15:30", <code>tz</code> Asia/Kolkata, <code>wind_down_min</code> 30, <code>final_min</code> 10, <code>date</code> "2026-12-12".</td></tr>
+    </tbody>
+  </table>
+  <h4><code>config/status.yaml</code></h4>
+  <p><code>enabled</code> (shipped <code>false</code>), <code>url</code>, <code>method</code> (POST), <code>interval_s</code> (180), <code>headers</code>, <code>body_format</code> (<code>json</code> or <code>form</code>), and <code>fields</code>: field name to template, over the metrics listed in Appendix A.2. The shipped fields are <code>team</code>, <code>task</code>, <code>station</code>, <code>tests</code>, <code>commits</code>, <code>cost</code>, <code>stuck_on</code> and <code>percent_complete</code>.</p>
+
+  <h2 id="s12-runbook"><span class="n">12.5</span>The Saturday runbook, in brief</h2>
+  <p>The full checklist is <code>docs/RUNBOOK.md</code>. In short:</p>
+  <table class="compact">
+    <thead><tr><th style="width:17%">When</th><th>What to do</th></tr></thead>
+    <tbody>
+      <tr><td>Friday or 9:00</td><td>Build (<code>uv sync</code>, portal build). <code>.env</code> in place. <code>autominds models test KEY</code> for every open-weight model. Confirm the <code>clock</code> block (date 2026-12-12, Asia/Kolkata, 13:30, 15:30). Point <code>status.yaml</code> at the organizers' URL but keep it disabled. <code>git push --dry-run</code> works on the fork. Java: Maven pre-warmed. No stray process holds <code>data/autominds.lock</code>.</td></tr>
+      <tr><td>9:00 &ndash; 9:45</td><td>Collect the model endpoints and key, the status URL and format, the standards documents, and how change requests will be delivered.</td></tr>
+      <tr><td>9:45 &ndash; 10:30</td><td>Start <code>autominds start</code>. Models page: <strong>Connect models</strong>, <strong>Discover</strong>, <strong>Save &amp; use</strong>, check <strong>Role ladders</strong>, <strong>Test</strong> each model. Optionally <strong>Run probe</strong> and <strong>Auto-assign</strong>. Add intake adapters if the organizers give a URL or file. Dry run on <code>py-todo-api</code> with the bench (abort it if not done by 10:20; never Ctrl-C it). Then set <code>enabled: true</code> and the <code>fields</code>, and check with <code>autominds status test RUN_ID</code>.</td></tr>
+      <tr><td>10:30</td><td>Fork the target repo. In the portal: <strong>New Run</strong> with the fork URL, the problem statement and the standards documents. Leave the times empty and the Pipeline at its defaults (<em>Everything</em>, push ticked), so the run merges, pushes, checks and deploys.</td></tr>
+      <tr><td>During the run</td><td>Watch the Observability page; Transcripts, Repo and Changes are read-only and safe to open. Do not touch: answering, pausing, resuming, aborting and manual restarts are counted. Paste the organizers' change request into the Floor's box (or let the adapter fetch it).</td></tr>
+      <tr><td>13:30</td><td>Check the <code>checkpoint</code> event in the audit log and compare its <code>sha</code> with the remote branch.</td></tr>
+      <tr><td>15:00, 15:20</td><td>Check the <code>clock.phase</code> events: wind-down, then final. Both may lag by one agent run.</td></tr>
+      <tr><td>15:30</td><td>Freeze. Confirm the final push on the remote, then leave the run alone.</td></tr>
+    </tbody>
+  </table>
+
+  <h2><span class="n">12.6</span>Troubleshooting</h2>
+  <table class="compact">
+    <thead><tr><th style="width:33%">Symptom</th><th>What to do</th></tr></thead>
+    <tbody>
+      <tr><td>A model is down or slow</td><td>Portal set: <strong>Test</strong> it, then move it down or remove it in <strong>Role ladders</strong> and <strong>Save ladders</strong>; it applies live, no restart. Config set: <code>autominds models test KEY</code>, <code>autominds probe --keys a,b</code>, edit <code>config/models.yaml</code> and restart (a manual restart that resumes runs counts as a human input). The gateway also falls back down the ladder on its own.</td></tr>
+      <tr><td>A run will not start: &ldquo;no allowed model for role(s) &hellip;&rdquo;</td><td>A station role has no usable model. Fill its ladder; in competition mode only open-weight models count.</td></tr>
+      <tr><td>Discover says &ldquo;enter the API key to discover models at a new URL&rdquo;</td><td>The base URL changed (or the provider was renamed). A stored key is only reused for the same URL and name: type the key again.</td></tr>
+      <tr><td>The Analyst fails with HTTP 400 mentioning <code>response_format</code></td><td>The server rejects JSON mode. Untick <strong>JSON mode</strong> for that model and <strong>Save &amp; use</strong>. <strong>Test</strong> on a JSON-mode model shows the same error.</td></tr>
+      <tr><td>The <em>push failing</em> badge is on</td><td><code>git push --dry-run</code> in <code>runs/&lt;run_id&gt;/repo</code>. Check the SSH key, or that <code>GIT_PUSH_TOKEN</code> is exported where <code>autominds start</code> was launched and the credential helper is set. Pushes keep being retried meanwhile.</td></tr>
+      <tr><td>A run failed or is paused</td><td>Press <strong>Resume</strong> on the Floor (or <code>autominds resume RUN_ID</code> when no server is running). Counted as a human input.</td></tr>
+      <tr><td>&ldquo;watchdog: server exited with 3 &hellip; not restarting&rdquo;</td><td>Another AutoMinds process holds <code>data/autominds.lock</code>, or the port is taken. Find it with <code>pgrep -af autominds</code>, stop it, start again.</td></tr>
+      <tr><td>Exit code 3, &ldquo;lock held&rdquo;</td><td>Another process owns <code>data/</code>. Use its portal, or stop it first.</td></tr>
+      <tr><td>The page shows <code>{"name": "AutoMinds", "portal": "not built"}</code></td><td><code>cd portal &amp;&amp; npm ci &amp;&amp; npm run build</code>, then restart.</td></tr>
+      <tr><td>An error event &ldquo;models.local.yaml ignored, using config/models.yaml&rdquo;</td><td>The saved portal set could not be read at start-up. Connect and save the models again in the portal, or press <strong>Use config file instead</strong>.</td></tr>
+      <tr><td><code>status test</code> prints HTTP 4xx/5xx or no code</td><td>Check <code>url</code>, <code>headers</code>, <code>method</code>, <code>body_format</code> and the printed payload against the organizers' format.</td></tr>
+      <tr><td>A Java target fails downloading Maven</td><td>Fix <code>wget</code>'s certificates or pre-warm Maven with the shim in <code>bench/README.md</code>.</td></tr>
+    </tbody>
+  </table>
+</section>

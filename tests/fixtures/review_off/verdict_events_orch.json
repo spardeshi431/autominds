@@ -1,0 +1,27 @@
+[
+  {
+    "verdict": "changes_requested",
+    "round": 1,
+    "model": "glm-4.7",
+    "items": [
+      {
+        "severity": "must",
+        "file": "calc/mul.py",
+        "text": "rename mul to multiply",
+        "test_mod": false
+      },
+      {
+        "severity": "must",
+        "file": null,
+        "text": "add a docstring",
+        "test_mod": false
+      }
+    ]
+  },
+  {
+    "verdict": "approve",
+    "round": 2,
+    "model": "glm-4.7",
+    "items": []
+  }
+]

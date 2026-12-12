@@ -1,9 +1,10 @@
 import type { Task } from "../types";
+import { safeHref } from "../format";
 import { Badge, type BadgeTone } from "./Badge";
 
 function tone(status: string | null): BadgeTone {
   switch (status) {
-    case "merged": case "done": return "ok";
+    case "merged": case "done": case "reviewed": return "ok";
     case "blocked": case "failed": return "error";
     case "in_progress": case "developing": case "reviewing": case "running": return "info";
     case "pending": case null: return "neutral";
@@ -23,6 +24,11 @@ export function TaskList({ tasks }: { tasks: Task[] }) {
           <span className="task-meta">
             {plural(t.attempts, "attempt")} · {plural(t.review_rounds, "review round")}
           </span>
+          {t.pr_number != null ? (
+            safeHref(t.pr_url)
+              ? <a className="task-pr" href={safeHref(t.pr_url)!} target="_blank" rel="noopener noreferrer">{`PR #${t.pr_number}`}</a>
+              : <span className="task-pr">{`PR #${t.pr_number}`}</span>
+          ) : null}
           {t.blocked_reason ? <span className="task-blocked">{t.blocked_reason}</span> : null}
         </li>
       ))}

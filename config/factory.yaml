@@ -6,6 +6,8 @@ push: true
 # after the report, a run with an active clock (event day or per-run times) waits for late
 # change requests until the wind-down, then finishes; false: finish right after the report
 await_change_requests: true
+# false restores the old review behaviour: no review threads and no developer replies
+review_threads: true
 
 deny_patterns:
   - '\bsudo\b'

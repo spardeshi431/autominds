@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, field_validator
 
 from autominds.metrics import RunMetrics
+from autominds.runoptions import RunOptions
 
 
 class RunSummary(BaseModel):
@@ -58,6 +59,8 @@ class Task(BaseModel):
     branch: str | None = None
     blocked_reason: str | None = None
     merged_sha: str | None = None
+    pr_number: int | None = None  # review on GitHub: the task's pull request
+    pr_url: str | None = None
 
 
 class Artifact(BaseModel):
@@ -72,6 +75,8 @@ class RunDetail(BaseModel):
     stations: list[Station]
     tasks: list[Task]
     artifacts: list[Artifact]
+    options: RunOptions
+    github_repo: str | None = None
 
 
 class Event(BaseModel):
@@ -140,6 +145,58 @@ class LlmCallDetail(LlmCallSummary):
     response: Any = None
 
 
+class TranscriptMessage(BaseModel):
+    role: str
+    content: str = ""
+
+
+class TranscriptItem(BaseModel):
+    """One row of an agent transcript; the fields set depend on `kind`."""
+    kind: Literal["llm_call", "command", "agent_step", "event"]
+    id: int
+    ts: str
+    cursor: str
+    ts_start: str | None = None
+    agent: str | None = None
+    task_id: int | None = None
+    truncated: bool = False
+    # llm_call
+    model_key: str | None = None
+    prompt_name: str | None = None
+    messages: list[TranscriptMessage] | None = None
+    message_count: int | None = None
+    reply: str | None = None
+    tool_calls: list[Any] | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    latency_ms: int | None = None
+    status: str | None = None
+    error: str | None = None
+    # command
+    cmd: str | None = None
+    cwd: str | None = None
+    exit_code: int | None = None
+    duration_ms: int | None = None
+    output_tail: str | None = None
+    # agent_step
+    attempt: int | None = None
+    step: Literal["text", "tool_use", "step_finish"] | None = None
+    text: str | None = None
+    tool: str | None = None
+    input: Any = None
+    tokens_total: int | None = None
+    # event
+    event_type: str | None = None
+    summary: str | None = None
+
+
+class TranscriptAgent(BaseModel):
+    agent: str
+    calls: int = 0
+    commands: int = 0
+    steps: int = 0
+
+
 class StatusPost(BaseModel):
     id: int
     ts: str | None = None
@@ -147,6 +204,32 @@ class StatusPost(BaseModel):
     payload: Any = None
     http_status: int | None = None
     error: str | None = None
+
+
+class ReviewReply(BaseModel):
+    id: int
+    author: str
+    round: int
+    text: str
+    status: str | None = None  # the developer's fixed | wont_fix | not_addressed
+    gh_url: str | None = None
+    ts: str | None = None
+
+
+class ReviewThread(BaseModel):
+    id: int
+    task_id: int
+    attempt: int
+    opened_round: int
+    severity: str
+    file: str | None = None
+    line: int | None = None
+    text: str
+    status: str  # open | resolved | wont_fix
+    gh_comment_id: int | None = None
+    gh_thread_id: str | None = None
+    gh_url: str | None = None
+    replies: list[ReviewReply] = []
 
 
 class Question(BaseModel):
@@ -279,3 +362,76 @@ class ModelSetDraft(BaseModel):
     providers: list[ProviderIn]
     models: list[ModelIn]
     roles: dict[str, list[str]] | None = None
+
+
+class RepoRef(BaseModel):
+    name: str
+    kind: Literal["target", "start", "branch", "commit"]
+    sha: str
+    label: str
+    task_id: int | None = None
+    title: str | None = None
+    status: str | None = None
+
+
+class RepoTreeEntry(BaseModel):
+    path: str
+    size: int | None = None
+
+
+class RepoTree(BaseModel):
+    ref: str
+    sha: str
+    entries: list[RepoTreeEntry]
+    truncated: bool = False
+
+
+class RepoFile(BaseModel):
+    ref: str
+    path: str
+    size: int | None = None
+    binary: bool = False
+    text: str | None = None
+    truncated: bool = False
+
+
+class ChangedFile(BaseModel):
+    path: str
+    status: str
+    additions: int | None = None
+    deletions: int | None = None
+
+
+class RepoCompare(BaseModel):
+    base: str
+    head: str
+    files: list[ChangedFile]
+    truncated: bool = False
+    path: str | None = None
+    diff: str | None = None
+    diff_truncated: bool = False
+
+
+class StageStation(BaseModel):
+    name: str
+    task_id: int | None = None
+    status: str | None = None
+    started_at: str | None = None
+    ended_at: str | None = None
+    artifacts: list[str] = []
+
+
+class StageTask(BaseModel):
+    id: int
+    title: str | None = None
+    status: str | None = None
+    branch: str | None = None
+    base_sha: str | None = None
+    head_sha: str | None = None
+    files: list[ChangedFile] = []
+    files_truncated: bool = False
+
+
+class RunStages(BaseModel):
+    stations: list[StageStation]
+    tasks: list[StageTask]

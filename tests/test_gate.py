@@ -160,6 +160,43 @@ def test_secret_scan(gate_env):
     assert "ABCDEFGHIJKLMNOP" not in " ".join(r.reasons)
 
 
+@pytest.mark.parametrize("prefix", ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"])
+def test_secret_scan_github_token_formats(gate_env, prefix):
+    _add_mul(gate_env)
+    fake = prefix + "A1b2" * 9  # built at run time: no token-shaped string in the repo
+    (gate_env.repo / "conf.txt").write_text(f"token={fake}\n")
+    r = gate_env.gate()
+    assert not r.passed and r.secrets == ["conf.txt: GitHub token"]
+    assert fake not in r.failure_text and fake not in " ".join(r.reasons)
+
+
+def test_secret_scan_fine_grained_github_token(gate_env):
+    _add_mul(gate_env)
+    fake = "github_pat_" + "A1b2c3D4e5" * 2 + "_" + "Z9y8x7W6v5" * 6
+    (gate_env.repo / "calc" / "settings.py").write_text(f'TOKEN = "{fake}"\n')
+    r = gate_env.gate()
+    assert not r.passed and r.secrets == ["calc/settings.py: GitHub token"]
+    assert fake not in r.failure_text
+
+
+def test_secret_scan_stored_github_token(gate_env):
+    """The connected account's own token, whatever its shape, is caught by exact match; the
+    failure text names only a GitHub token."""
+    from autominds.github.connection import save_connection
+    stored = "t0k-stored-" + "q" * 8  # no known token format: only the exact match finds it
+    save_connection(gate_env.ctx.cfg.factory.data_dir, stored, {"login": "me"}, "token", None)
+    _add_mul(gate_env)
+    (gate_env.repo / "calc" / "leak.py").write_text(f"X = {stored!r}\n")
+    r = gate_env.gate()
+    assert not r.passed and r.secrets == ["calc/leak.py: GitHub token"]
+    assert stored not in r.failure_text and stored not in " ".join(r.reasons)
+    events = gate_env.ctx.db.query("SELECT summary, payload_json FROM events")
+    assert all(stored not in e["summary"] + (e["payload_json"] or "") for e in events)
+    # without the token in the diff the same gate passes
+    (gate_env.repo / "calc" / "leak.py").write_text("X = 1\n")
+    assert gate_env.gate().passed
+
+
 def test_diff_size_ignores_lock_files_and_caps(gate_env):
     _add_mul(gate_env)
     (gate_env.repo / "uv.lock").write_text("x\n" * 5000)

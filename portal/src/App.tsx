@@ -6,6 +6,9 @@ import Observability from "./pages/Observability";
 import Runs from "./pages/Runs";
 import Models from "./pages/Models";
 import Bench from "./pages/Bench";
+import Transcripts from "./pages/Transcripts";
+import Repo from "./pages/Repo";
+import Changes from "./pages/Changes";
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -31,6 +34,9 @@ export default function App() {
             <Route path="/new" element={<NewRun />} />
             <Route path="/runs/:id" element={<FactoryFloor />} />
             <Route path="/runs/:id/observability" element={<Observability />} />
+            <Route path="/runs/:id/transcripts" element={<Transcripts />} />
+            <Route path="/runs/:id/repo" element={<Repo />} />
+            <Route path="/runs/:id/changes" element={<Changes />} />
             <Route path="/models" element={<Models />} />
             <Route path="/bench" element={<Bench />} />
             <Route path="*" element={<Placeholder title="Not found" />} />

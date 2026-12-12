@@ -1,0 +1,193 @@
+
+<!-- ================================================================ 9. SAFETY -->
+<section class="chapter" id="s9">
+  <h1 class="ch"><span class="num">Chapter 9</span>Safety, honesty and the rules</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">A factory that runs code written by a model, on the team's own machine, with the team's API keys, needs firm rules. This chapter lists them, and how each one is enforced in code rather than left to good intentions.</p>
+
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Three promises. Keys stay secret: they are never shown, logged, committed or handed to the coding agent. Untrusted commands run with as little as possible: no keys in their environment and a list of commands they may never run. And every number the factory reports is counted, not claimed.</p></div>
+
+  <h2><span class="n">9.1</span>Keys and secrets</h2>
+  <table class="compact">
+    <thead><tr><th style="width:28%">Rule</th><th>How it is enforced</th></tr></thead>
+    <tbody>
+      <tr><td>Keys are never committed</td><td><code>.env</code> and the whole <code>data/</code> folder are in <code>.gitignore</code>. Portal-entered keys live only in <code>data/secrets.env</code>.</td></tr>
+      <tr><td>Keys are never shown</td><td>The API returns only <code>key_set</code> and a hint with the last 4 characters. The key box in the portal is a password field and is emptied after saving.</td></tr>
+      <tr><td>Keys are never logged</td><td>The gateway adds the <code>Authorization</code> header itself; <code>llm_calls</code> stores only the request body. The &ldquo;model set updated&rdquo; event records counts, not keys.</td></tr>
+      <tr><td>Key file is private</td><td><code>data/secrets.env</code> is created with mode 0600 (readable by its owner only) and replaced atomically. The coding agent runs as that same user, so it could read the file: keep every key and token as narrow as possible (9.6).</td></tr>
+      <tr><td>Keys stay with their URL</td><td>A stored key is reused for model discovery and saving only when the provider name and base URL are unchanged; discovery refuses redirects, so a stored key is never sent to another address.</td></tr>
+      <tr><td>Agents and repo commands get no keys</td><td>The coding agent gets a short allow-list of variables and the placeholder key <code>local</code>. Repo commands get an allow-list from which every name containing KEY, TOKEN, SECRET, PASSW, CREDENTIAL or AUTH is removed.</td></tr>
+      <tr><td>No secrets in commits</td><td>The Gate fails a change that adds something that looks like an AWS access key, a private key, an <code>sk-</code> API key or a GitHub token (any of GitHub&rsquo;s formats: <code>ghp_</code>, <code>gho_</code>, <code>ghu_</code>, <code>ghs_</code>, <code>ghr_</code>, <code>github_pat_</code>), and a change that contains the connected account&rsquo;s own token. The failure names only &ldquo;GitHub token&rdquo;, never the value.</td></tr>
+      <tr><td>No token in the repo URL</td><td>The repository URL is stored in the database and shown in the portal, so it must never contain a token. Use an SSH remote, or an HTTPS remote with a git credential helper that reads <code>GIT_PUSH_TOKEN</code> from the environment. AutoMinds itself never reads <code>GIT_PUSH_TOKEN</code>.</td></tr>
+    </tbody>
+  </table>
+
+  <h2><span class="n">9.2</span>Running untrusted commands</h2>
+  <p>The repository's own commands (install, build, lint, test, run) and the coding agent's actions are code nobody on the team has read. They run on the host machine, not in a container, so AutoMinds limits what they can see and do.</p>
+  <ul>
+    <li><strong>Deny-list.</strong> Before a repo command runs, it is checked against the patterns in <code>deny_patterns</code> (<code>config/factory.yaml</code>): <code>sudo</code>, <code>rm -rf /</code>, <code>git push &hellip; --force</code>, <code>mkfs</code>, the shell fork bomb <code>:(){</code>, and piping <code>curl</code> into a shell. A match is refused, logged as a <code>tool.denied</code> event, and reported by the Gate (&ldquo;command denied: test&rdquo;).</li>
+    <li><strong>Environment allow-list.</strong> Repo commands see only harmless and build-tool variables (<code>PATH</code>, <code>HOME</code>, locale, proxies, certificate paths, and prefixes such as <code>JAVA_</code>, <code>MAVEN_</code>, <code>NODE_</code>, <code>PIP_</code>, <code>UV_</code>, <code>DOCKER_</code>), minus anything that looks like a secret, and never AutoMinds' own Python environment.</li>
+    <li><strong>Timeouts and process groups.</strong> Every command has a timeout (900 s by default) and runs in its own process group, which is killed on exit, so a hung test server cannot outlive its command.</li>
+    <li><strong>Non-interactive git.</strong> Git runs with prompts disabled (<code>GIT_TERMINAL_PROMPT=0</code>, SSH in batch mode), so a missing credential fails fast instead of hanging.</li>
+    <li><strong>The agent cannot commit.</strong> OpenCode is denied <code>git commit</code>, <code>git push</code>, <code>git checkout</code>, <code>git reset</code> and <code>sudo</code>. The factory stages and commits only after the Gate has passed.</li>
+  </ul>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The deny-list is a seatbelt, not a sandbox: a determined command can do harm that no pattern names. Docker sandboxing was explicitly left out of version 1. Run AutoMinds on a machine and account set up for this purpose, not on one with production credentials. The factory's own fixed git commands are marked trusted and skip the deny-list; they are written in code, not supplied by the repo.</p></div>
+
+  <h2><span class="n">9.3</span>Honesty</h2>
+  <ul>
+    <li><strong>Numbers come from the database.</strong> Status posts, the Floor's tiles, the Runs list and <code>REPORT.md</code> are all computed by <code>compute_metrics()</code> and the Reporter's SQL queries over recorded rows. Models write prose, never figures.</li>
+    <li><strong>Every model call is recorded.</strong> Because the coding agent is pointed at the gateway, its calls are recorded like everyone else's; there is no unmetered path to a model.</li>
+    <li><strong>Inputs are kept apart.</strong> Human inputs (answers, manual pause, resume, abort, manual restarts), external inputs (change requests) and watchdog restarts are three separate counts (chapter 3). The portal reminds users under the controls: &ldquo;Manual controls are recorded as human interventions.&rdquo;</li>
+    <li><strong>Only open-weight models.</strong> Competition mode refuses closed models at every level: ladders, gateway and Test button.</li>
+    <li><strong>Nothing is hidden.</strong> Every decision (an ambiguity resolved, an escalation, a skipped task, a deferred change request, &ldquo;merged with open review items&rdquo;) is a <code>decision</code> event with its reason, and <code>REPORT.md</code> lists them.</li>
+  </ul>
+
+  <h2><span class="n">9.4</span>One instance, on this machine</h2>
+  <ul>
+    <li><strong>Single-instance lock.</strong> Only one AutoMinds process may own <code>data/</code> (<code>data/autominds.lock</code>). A second <code>serve</code>, <code>run</code>, <code>resume</code> or <code>bench</code> exits with code 3: &ldquo;another AutoMinds process is using data &mdash; use the portal or POST /api/runs&rdquo;.</li>
+    <li><strong>Localhost by default.</strong> The server listens on <code>127.0.0.1</code>. By default the portal and the gateway have no login: <code>--host 0.0.0.0</code> shares the portal on the network but also lets anyone there use the gateway and spend the provider keys, and the server prints a warning. Use it only on a network you trust, or switch on the optional login in section 9.5.</li>
+  </ul>
+
+  <h2><span class="n">9.5</span>Optional: Login with Coditas</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>By default anyone who can open the portal can use it. If the portal is shared, you can require a Coditas account: people click &ldquo;sign in&rdquo; and prove who they are to <strong>Potato</strong>, Coditas&rsquo;s identity service, the same way &ldquo;Sign in with Google&rdquo; works on other sites. It is off unless you switch it on.</p></div>
+  <p><strong>Set up.</strong> Register a non-production app at <code>https://potato.coditas.org/register-app</code> (instant credentials, no approval) with the callback <code>http://localhost:8100/auth/callback</code>, then add to <code>.env</code> and restart. Write each as <code>NAME=value</code> with no comment after the value: a trailing <code># comment</code> becomes part of the value, and <code>POTATO_AUTH=true # on</code> would silently leave login off.</p>
+  <table class="compact">
+    <thead><tr><th style="width:34%">Variable</th><th>Meaning and default</th></tr></thead>
+    <tbody>
+      <tr><td><code>POTATO_AUTH</code></td><td>Login is on only for <code>1</code>, <code>true</code>, <code>yes</code> or <code>on</code> (any case). Default: off.</td></tr>
+      <tr><td><code>POTATO_CLIENT_ID</code>, <code>POTATO_CLIENT_SECRET</code></td><td>From the registration. Both are required when login is on.</td></tr>
+      <tr><td><code>POTATO_BASE_URL</code></td><td>Default <code>https://potato.coditas.org</code>.</td></tr>
+      <tr><td><code>POTATO_REDIRECT_URI</code></td><td>Default <code>http://localhost:&lt;port&gt;/auth/callback</code>. If people open the portal from other machines, set it to the address they use, for example <code>http://&lt;laptop-ip&gt;:8100/auth/callback</code>, and register that exact URL as a callback in Potato.</td></tr>
+      <tr><td><code>POTATO_ALLOWED_EMAILS</code></td><td>Comma-separated, case-insensitive. Empty means any account Potato signs in (Potato only accepts Coditas Google Workspace accounts).</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>What stays open.</strong> The sign-in pages (<code>/auth/*</code>), <code>/api/auth/me</code> (it tells the portal whether login is on) and the portal&rsquo;s static files. Everything else in the API answers &ldquo;login required&rdquo; (401) and portal pages redirect to the sign-in.</li>
+    <li><strong>One host name.</strong> The sign-in is tied to the host name in the browser&rsquo;s address bar, so everyone, including you, must open the portal at the same host as <code>POTATO_REDIRECT_URI</code>. With the default, open <code>http://localhost:8100</code> on the laptop, not <code>127.0.0.1</code>, or you will see &ldquo;Sign-in expired&rdquo;.</li>
+    <li><strong>The gateway.</strong> The coding agent calls it without a login, so while login is on it accepts only callers on the same machine; anyone else gets 403.</li>
+    <li><strong>Who did what.</strong> Answers, change requests, run creation and pause, resume or abort record the signed-in user&rsquo;s email as <code>by</code> in the audit log. With login off the field is absent.</li>
+    <li><strong>If Potato is down.</strong> Nobody is signed out. Network errors, timeouts and 5xx answers keep existing sessions, and Potato is asked again after 60 seconds; only a refusal from Potato ends a session (an expired or revoked token it will not refresh, a blocked account, or an email removed from <code>POTATO_ALLOWED_EMAILS</code>). A 408, 429 or 5xx counts as an outage. New sign-ins show a &ldquo;Couldn&rsquo;t reach Potato&rdquo; page with a retry link.</li>
+    <li><strong>Misconfigured.</strong> With login on and the client id or secret missing, the server refuses to start, prints &ldquo;POTATO_AUTH is on but POTATO_CLIENT_ID and POTATO_CLIENT_SECRET must both be set&rdquo; and exits with code 3, which the watchdog does not restart.</li>
+  </ul>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>Sign-in uses OAuth 2.0 with PKCE: the server sends the browser to Potato with a one-time challenge, Potato returns a code, and the server swaps the code plus the matching secret verifier for tokens. The browser only ever holds a random <code>autominds_session</code> cookie (HttpOnly); the browser keeps it for 30 days and Potato&rsquo;s refresh token expires after 30 days without use. The database stores its hash, and the tokens stay on the server. Each session is re-checked with Potato every 10 minutes, and removing an email from <code>POTATO_ALLOWED_EMAILS</code> ends that user&rsquo;s session on the next request after a restart.</p></div>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>For a localhost-only, unattended run on event day, leave login off: it adds a dependency on Potato for no benefit. If Potato misbehaves, set <code>POTATO_AUTH=false</code> and restart.</p></div>
+</section>
+
+<!-- ================================================================ 10. TIME -->
+<section class="chapter" id="s10">
+  <h1 class="ch"><span class="num">Chapter 10</span>Time: checkpoint, freeze and late change requests</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">Only what is pushed before 15:30 counts. AutoMinds therefore knows the time of day and behaves differently as the freeze approaches: it keeps the target branch green and pushed at all times, stops starting new work half an hour before the end, and makes sure the final state is pushed before the clock runs out.</p>
+
+  <figure>
+  <svg viewBox="0 0 640 232" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" role="img" aria-label="Freeze clock">
+    <text x="20" y="16" font-size="10" font-weight="700" fill="#171717">The run window (Saturday, Asia/Kolkata)</text>
+    <rect x="40" y="30" width="504" height="18" fill="#d4f5fa"/>
+    <rect x="544" y="30" width="37" height="18" fill="#ffc2d1"/>
+    <rect x="581" y="30" width="19" height="18" fill="#FF174F"/>
+    <g font-size="8.8" fill="#171717" text-anchor="middle">
+      <line x1="40" y1="26" x2="40" y2="56" stroke="#171717"/><text x="40" y="68">10:30</text><text x="40" y="79" fill="#736A85">run starts</text>
+      <line x1="376" y1="26" x2="376" y2="56" stroke="#9900E6" stroke-width="1.6"/><text x="376" y="68" fill="#9900E6" font-weight="700">13:30</text><text x="376" y="79" fill="#736A85">checkpoint push</text>
+      <line x1="544" y1="26" x2="544" y2="56" stroke="#171717"/><text x="522" y="68">15:00</text>
+      <line x1="600" y1="26" x2="600" y2="56" stroke="#171717" stroke-width="1.6"/><text x="606" y="68" font-weight="700">15:30</text><text x="606" y="79" fill="#736A85">freeze</text>
+    </g>
+    <text x="200" y="43" font-size="9" text-anchor="middle" fill="#0a6f7f">normal: every merge is pushed at once</text>
+    <path d="M544,84 L40,110 M600,84 L600,110" stroke="#c9c3d3" stroke-dasharray="3 3"/>
+    <text x="20" y="104" font-size="10" font-weight="700" fill="#171717">The last 40 minutes, zoomed in</text>
+    <rect x="40" y="114" width="112" height="26" fill="#d4f5fa"/>
+    <rect x="152" y="114" width="224" height="26" fill="#ffc2d1"/>
+    <rect x="376" y="114" width="112" height="26" fill="#FF174F"/>
+    <rect x="488" y="114" width="112" height="26" fill="#736A85"/>
+    <g font-size="9.5" font-weight="700" text-anchor="middle">
+      <text x="96" y="131" fill="#0a6f7f">normal</text>
+      <text x="264" y="131" fill="#9a0f33">wind_down</text>
+      <text x="432" y="131" fill="#fff">final</text>
+      <text x="544" y="131" fill="#fff">frozen</text>
+    </g>
+    <g font-size="8.8" text-anchor="middle"><text x="152" y="153">15:00</text><text x="376" y="153">15:20</text><text x="488" y="153" font-weight="700">15:30</text></g>
+    <g font-size="8.4" fill="#171717">
+      <text x="160" y="172">No new task starts. A task in progress gets</text>
+      <text x="160" y="184">one last attempt, without escalation.</text>
+      <text x="160" y="196">Change requests are deferred.</text>
+      <text x="384" y="172">In-progress work is parked.</text>
+      <text x="384" y="184">Final QA, deploy, report,</text>
+      <text x="384" y="196">final push.</text>
+      <text x="496" y="172">Report only.</text>
+      <text x="496" y="184">Nothing more is</text>
+      <text x="496" y="196">committed.</text>
+    </g>
+    <text x="20" y="224" font-size="8.8" fill="#736A85">Times are the defaults in config/factory.yaml: checkpoint_at 13:30, freeze_at 15:30, wind_down_min 30, final_min 10, date 2026-12-12.</text>
+  </svg>
+  <figcaption><b>Figure 11.</b> The freeze clock's phases. Notice that the last half hour is split into three phases, each stricter than the one before.</figcaption>
+  </figure>
+
+  <h2><span class="n">10.1</span>The four phases</h2>
+  <table class="compact">
+    <thead><tr><th style="width:14%">Phase</th><th style="width:18%">Starts</th><th>What changes</th></tr></thead>
+    <tbody>
+      <tr><td><code>normal</code></td><td>&mdash;</td><td>Everything runs. Each merge is pushed at once; the checkpoint push happens at 13:30.</td></tr>
+      <tr><td><code>wind_down</code></td><td>Freeze &minus; 30 min (15:00)</td><td>No new task starts; tasks not started are skipped (&ldquo;freeze&rdquo;). A task in progress gets one last attempt on the first developer model, then is blocked if it still fails. A review that asks for changes is merged as it is, if the Gate passed, unless a test modification is unapproved. No coverage task. Change requests are no longer applied (&ldquo;deferred&rdquo;), and a run waiting for change requests finishes. Once the task in progress ends, the run moves on to Final QA, deploy and the report.</td></tr>
+      <tr><td><code>final</code></td><td>Freeze &minus; 10 min (15:20)</td><td>Work still in progress is parked on its branch. The coding agent's time limit never reaches into this phase. Final QA, deploy and the report run (if they have not already), then the final push.</td></tr>
+      <tr><td><code>frozen</code></td><td>Freeze (15:30)</td><td>No Final QA and no deploy, only the report. Parked edits are dropped rather than committed. The final push is tried once, without waiting.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The orchestrator looks at the clock at every step boundary, not continuously. A phase change or the checkpoint can therefore lag by as much as one coding-agent run (up to 20 minutes by default), which is why the agent's time limit is cut to end before the final phase.</p></div>
+
+  <h2><span class="n">10.2</span>Which days the clock applies to</h2>
+  <ul>
+    <li><strong>The event date.</strong> With the default settings, the phases apply only on <code>clock.date</code> (<code>2026-12-12</code>) in <code>Asia/Kolkata</code> time. On any other day the clock always says <code>normal</code>, so testing on Friday is never cut short.</li>
+    <li><strong>Per-run times for rehearsals.</strong> A run created with a freeze or checkpoint time (the New Run form's fields, <code>--freeze</code> and <code>--checkpoint</code>, or the bench) uses those times instead, <strong>anchored to the run's start</strong>: each HH:MM means its first occurrence at or after the moment the run was created, and the date check is skipped. A rehearsal can be run on any day, even across midnight.</li>
+  </ul>
+
+  <h2><span class="n">10.3</span>Checkpoint and pushes</h2>
+  <ul>
+    <li><strong>Every merge is pushed</strong> immediately (chapter 5), so the remote branch is always the latest green state.</li>
+    <li><strong>Checkpoint.</strong> At <code>checkpoint_at</code> (13:30) the factory pushes the target branch once more and logs a <code>checkpoint</code> event with the pushed commit's SHA. A failed checkpoint push is logged as the decision &ldquo;checkpoint push failed&rdquo; and retried a minute later. After a restart the checkpoint is not repeated if the event exists.</li>
+    <li><strong>Failed pushes are retried.</strong> A failed push sets <code>push_failing</code> (the Commits tile shows a &ldquo;push failing&rdquo; badge); it is retried about once a minute at step boundaries, before the final stations, and at the very end.</li>
+    <li><strong>Final push.</strong> Always attempted at the end of the run, whatever happened before: up to 3 tries 15 s apart (one try when frozen).</li>
+    <li><strong>Run options.</strong> A run with push switched off, or one that stops before merging, makes none of these pushes; its checkpoint is logged as &ldquo;checkpoint: push disabled&rdquo; (section 5.2).</li>
+  </ul>
+  <p>To check the 13:30 checkpoint on the day, find the <code>checkpoint</code> event in the Observability audit log and compare its <code>sha</code> with the remote branch (<code>git ls-remote &lt;fork&gt; &lt;branch&gt;</code>).</p>
+
+  <h2><span class="n">10.4</span>Change requests, early and late</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A change request is like a client calling the factory mid-shift: &ldquo;tags must be case-insensitive&rdquo;. The factory does not start over. It updates the written spec, keeps every finished piece, re-plans only what is left (adding a follow-up job if a finished piece must change), and carries on. Until 15:00 a change request is always applied; after that it is noted as deferred, because there is no time left to do it safely.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:27%">When it arrives</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td>Before the Analyst has finished</td><td>It is simply added to the problem statement under a &ldquo;Change request&rdquo; heading.</td></tr>
+      <tr><td>During the task loop</td><td>At the next task boundary, the Analyst writes a new spec version (criteria marked added, changed or removed; ids kept stable), and the Planner replans only the unfinished work. Finished tasks stay; a finished task whose criteria changed gets a follow-up task. <code>plan_diff.md</code> and a <code>replan</code> event (with the plan before and after) record the change.</td></tr>
+      <tr><td>During the final stations (normal phase)</td><td>The run goes back to the task loop. The final stations then run again; their earlier rows are marked <code>superseded</code>, and the report is rewritten.</td></tr>
+      <tr><td>After the report, before 15:00</td><td>On the event day (or with per-run times), the run does not end after the report. It stays <code>running</code> in the state <em>awaiting change requests</em>, checking the inbox every 5 s, and applies a change request exactly as above. At the wind-down it finishes.</td></tr>
+      <tr><td>During the wind-down or later</td><td>Marked <code>deferred</code> with a decision event, and not applied.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>A change request moves through <code>pending</code> &#8594; <code>applying</code> (tagged with its spec version) &#8594; <code>applied</code>, or ends as <code>deferred</code>, or as <code>failed</code> after 3 failed tries (counted from its error events). If the replan fails, the old spec and plan are kept, <code>spec.json</code> is restored so it still matches <code>plan.json</code>, and the request returns to <code>pending</code> for the next boundary. Requests are applied strictly in order: a failing one holds back later ones. The replan's validation adds a rule: every criterion or contract item the change added or changed must be covered by a task that is not yet done. Waiting after the report is controlled by <code>await_change_requests</code> in <code>config/factory.yaml</code> (default <code>true</code>); a run without an active clock always ends right after the report.</p></div>
+  <h2><span class="n">9.6</span>GitHub: connection, pull requests and the review conversation</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>AutoMinds can work with your GitHub account. You connect once from the New Run page, pick a repository and branch from a list (or fork the organizers&rsquo; repository into your own account with one click), and the factory clones and pushes as you. Optionally it also opens one <strong>pull request</strong> per task and holds the code review there: the Reviewer&rsquo;s comments, the Developer&rsquo;s answers and the resolved points all appear on the pull request, as they do between people. Without any of this, runs work exactly as before.</p></div>
+  <p><strong>Connect.</strong> On New Run choose the <em>GitHub</em> source and press <strong>Connect with GitHub</strong>. There are two ways.</p>
+  <ul>
+    <li><strong>Sign in with GitHub</strong> (device flow). The portal shows a short code and a link; open the link on GitHub, type the code and approve. It needs a one-time registration: GitHub &rarr; Settings &rarr; Developer settings &rarr; OAuth Apps &rarr; New OAuth App. Any homepage and callback URL work (for example <code>http://localhost:8100</code>); tick <strong>Enable Device Flow</strong>. Copy the Client ID into <code>.env</code> as <code>GITHUB_CLIENT_ID=...</code>, with no comment after the value, and restart. The access asked for is the <code>repo</code> scope, which can write to every repository of the account; for event day prefer a token limited to the fork (next item). Without <code>GITHUB_CLIENT_ID</code> the dialog says &ldquo;Set GITHUB_CLIENT_ID to enable Sign in with GitHub&rdquo; and offers the token form only.</li>
+    <li><strong>Paste a token</strong> (<em>Use a token instead</em>). Recommended: a <strong>fine-grained token limited to the fork only</strong>, with <em>Contents</em> read/write, <em>Pull requests</em> read/write and <em>Metadata</em> read. A classic token needs <code>repo</code>, which reaches every repository of the account. A token GitHub rejects is refused with &ldquo;GitHub rejected this token&rdquo;.</li>
+  </ul>
+  <p><strong>Where the token lives.</strong> Only in <code>data/secrets.env</code> as <code>AUTOMINDS_GITHUB_TOKEN</code> (readable only by its owner, git-ignored); a <code>GITHUB_TOKEN</code> in your shell is never used. <code>data/github.json</code> keeps the non-secret part: login, avatar, how you connected, scopes and time. The portal never shows the token back; it shows only &ldquo;Connected as @login&rdquo; and a <strong>Disconnect</strong> button, which removes the token entry from <code>data/secrets.env</code> and deletes <code>data/github.json</code>. To revoke it on GitHub, remove the app under Settings &rarr; Applications &rarr; Authorized OAuth Apps, or delete the personal access token.</p>
+  <p><strong>Use the narrowest token.</strong> The token is never in the coding agent&rsquo;s environment, but the agent and the repository&rsquo;s own commands run as the same user as the factory, so they could read local files, <code>data/secrets.env</code> included. The Gate stops a change that contains the token, yet the safe choice is a token that can do as little as possible: fine-grained, limited to the fork, with <em>Contents</em> and <em>Pull requests</em> read/write and <em>Metadata</em> read.</p>
+  <p><strong>Pick, fork, start.</strong> The picker filters your repositories as you type; type <code>owner/repo</code> or paste a GitHub URL and press Enter to look up any repository you can see (otherwise &ldquo;repo not found or not visible to this account&rdquo;), then choose the branch. For a repository you cannot push to, such as the organizers&rsquo;, press <strong>Fork to my account</strong>: AutoMinds waits up to 60 seconds for GitHub to finish; if it is not ready the portal says &ldquo;GitHub is still creating the fork &mdash; try again in a minute.&rdquo; The run uses the chosen repository, and clones and pushes as you.</p>
+  <p><strong>Review on GitHub.</strong> A tick box in the Pipeline box, per run (<em>Review on GitHub (pull requests)</em>). It is ticked by default when available, except for <em>Run until: Review &mdash; no merge</em>, and greyed out, with the reason shown, unless a GitHub repository is picked, <em>Push to remote</em> has not been switched off and the run goes at least to development. The server enforces the same rules (&ldquo;Connect GitHub first to review on pull requests&rdquo;, &ldquo;Review on GitHub needs a repo picked from GitHub&rdquo;, &ldquo;&hellip; needs push on&rdquo;, &ldquo;&hellip; needs the run to reach review&rdquo;). When ticked, each task that passes the Gate is pushed to its own branch, <code>autominds/&lt;run_id&gt;/task-&lt;N&gt;</code> (<code>-a2</code>, <code>-a3</code> for later attempts), and gets one pull request titled <code>AutoMinds: task &lt;N&gt; &mdash; &lt;title&gt;</code>.</p>
+  <ul>
+    <li><strong>The conversation.</strong> The Reviewer&rsquo;s findings become one pull-request review, at most 12 new points per review, musts first, written as <code>**AutoMinds reviewer** (must|should): ...</code>; a point whose line is not in the diff goes into the review text. After each fix round the Developer replies on every open thread (<code>**AutoMinds developer** (fixed|won&rsquo;t fix|not yet): ...</code>, 600 characters at most); the next review resolves the thread or keeps it open with <code>**AutoMinds reviewer**: still open &mdash; ...</code>. Comments appear as your connected account, because that is who posts them.</li>
+    <li><strong>Merging.</strong> The factory never clicks Merge. In a normal run it merges locally and pushes the target branch, and GitHub then shows the pull request as merged. In review mode the target is untouched and the pull requests are stacked: each is based on the previous task&rsquo;s branch.</li>
+    <li><strong>Restarts.</strong> History is never rewritten: no force-push. A new attempt on a fresh branch (its branch name ends in <code>-a2</code>, <code>-a3</code>&hellip;) gets a new pull request, and the old one is closed with &ldquo;Superseded by #&lt;m&gt; &mdash; the factory restarted this task from the latest target.&rdquo; After a pause and resume or a crash restart, a task in the middle of its review redoes the round on a fresh branch under the <em>same</em> name, which its pull request cannot follow without a force-push. That pull request is closed with &ldquo;Closed &mdash; the factory restarted this task and continued locally; this branch could not be updated without a force-push.&rdquo;, the task no longer lists it, and its review finishes locally (decision &ldquo;GitHub PR closed after a restart; reviewed locally&rdquo;).</li>
+  </ul>
+  <p><strong>The review conversation in the portal.</strong> It does not depend on GitHub. By default every run keeps review threads: on the Changes page each task lists its comments with <em>open</em>, <em>resolved</em> or <em>won&rsquo;t fix</em>, severity, file and line, the replies, and a <em>View on GitHub</em> link when there is a pull request; the task list shows a <em>PR #&lt;n&gt;</em> link. A task with nothing to show says &ldquo;No review comments yet.&rdquo;</p>
+  <table class="compact">
+    <thead><tr><th style="width:34%">If&hellip;</th><th>Then&hellip;</th></tr></thead>
+    <tbody>
+      <tr><td>GitHub is slow, down or rate-limited</td><td>The run carries on locally and the decision log says &ldquo;GitHub unavailable &mdash; reviewed locally&rdquo;. Changes are sent at most once a second per run, <code>Retry-After</code> is obeyed, and a failed update (<code>github.sync_failed</code>) is retried at later review rounds, up to 3 times. A GitHub failure never fails, pauses or stalls a task.</td></tr>
+      <tr><td>GitHub refuses permission (a 403 that is not a rate limit)</td><td>One <code>github.sync_failed</code> is recorded, then the run makes no more pull-request calls and reviews locally. Check the token&rsquo;s permissions on the fork.</td></tr>
+      <tr><td>The token is removed mid-run</td><td>Pushes fail as for any push (the <em>push failing</em> badge), the pull-request updates are recorded as failed, and tasks still finish locally.</td></tr>
+      <tr><td><code>factory.review_threads: false</code> in <code>config/factory.yaml</code></td><td>The kill switch: no threads, no replies, no GitHub conversation; the reviewer and the brief behave exactly as before this feature. Default <code>true</code>.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>Git never sees the token in a command line or a remote URL. For <code>clone</code>, <code>fetch</code>, <code>push</code> and <code>ls-remote</code> against <code>github.com</code> only, the factory sets environment variables that add one <code>Authorization</code> header (<code>http.https://github.com/.extraheader</code>), switch off git&rsquo;s tracing so no output can echo it, and set <code>core.hooksPath</code> to <code>/dev/null</code> so no hook of the repository runs with the credential. The coding agent&rsquo;s environment never contains the token (though it runs as the same user: see &ldquo;Use the narrowest token&rdquo;). Before an authenticated push the factory checks the repository for local git settings that could redirect or capture the connection (proxy, URL rewrites, includes, worktree config, credential helpers, ask-pass), and any push URL other than the run&rsquo;s repository; the agent could have planted either. A hooks path in the repository&rsquo;s config (husky sets one on every <code>npm install</code>) is fine: the push runs with <code>core.hooksPath</code> set to <code>/dev/null</code> anyway. Settings in your own global or system git config (a company proxy or CA) are fine. If the check finds something, or cannot run, the push goes without GitHub credentials and the decision log says &ldquo;local git config overrides network settings; pushing without GitHub credentials&rdquo; or &ldquo;push URL is not the run&rsquo;s repository; pushing without GitHub credentials&rdquo;. Without a GitHub connection none of this runs and a push is exactly the plain one. Calls go to <code>api.github.com</code> with a 10-second timeout.</p></div>
+  <div class="callout watch"><span class="ttl">Watch out on event day</span><p>Connect and fork the organizers&rsquo; repository on <strong>Friday</strong>, and start one small rehearsal run through it, so Saturday has no sign-in to do. If GitHub misbehaves, runs carry on locally. If the review conversation itself causes trouble, set <code>review_threads: false</code> and restart; <em>Review on GitHub</em> is a per-run tick box, so simply leave it unticked. With <code>review_threads: false</code>, <em>Review on GitHub</em> stays local (the decision note reads &ldquo;GitHub review needs review threads; reviewing locally&rdquo;) and no pull-request conversation is mirrored. Do not disconnect or revoke the token until the final push is verified on GitHub, and remember that a restart that resumes runs is recorded as an intervention.</p></div>
+</section>

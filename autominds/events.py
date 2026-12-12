@@ -48,6 +48,7 @@ class EventType(StrEnum):
     ESCALATION = "escalation"
     ERROR = "error"
     WATCHDOG_RESTART = "watchdog.restart"
+    GITHUB_SYNC_FAILED = "github.sync_failed"
 
 
 class EventBus:

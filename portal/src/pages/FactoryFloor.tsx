@@ -13,6 +13,7 @@ import { QuestionBanner } from "../components/QuestionBanner";
 import { ChangeRequestBox } from "../components/ChangeRequestBox";
 import { ArtifactViewer } from "../components/ArtifactViewer";
 import { Controls } from "../components/Controls";
+import { optionSkipped, optionsSummary } from "../runOptions";
 import type { Event } from "../types";
 
 const STATIONS = ["Scout", "Standards", "Analyst", "Planner", "Develop", "Gate", "Review", "Merge", "QA", "Deploy", "Report"];
@@ -73,6 +74,11 @@ export default function FactoryFloor() {
   const detail = run.data;
   const status = detail?.run.status ?? null;
   const awaiting = status === "running" && (m?.station ?? detail?.run.current_station) === "awaiting_change_requests";
+  const skipped = [...new Set([
+    ...(detail ? optionSkipped(detail.options) : []),
+    ...(detail?.stations ?? []).filter((r) => r.status === "skipped").map((r) => STATION_LABEL[r.name]).filter(Boolean),
+  ])];
+  const summary = detail ? optionsSummary(detail.options) : "";
   const taskTile = m ? `${m.current_task_index} of ${m.tasks_total}${m.current_task_title ? ` · ${m.current_task_title}` : ""}` : dash;
 
   return (
@@ -83,9 +89,10 @@ export default function FactoryFloor() {
         {status ? <Badge tone={status === "running" ? "info" : status === "done" ? "ok" : status === "paused" ? "warn" : status === "created" ? "neutral" : "error"}>{awaiting ? "awaiting change requests" : status}</Badge> : null}
         <span className="conn">{stream.connected ? "live" : "reconnecting…"}</span>
       </div>
+      {summary ? <p className="muted">{summary}</p> : null}
       {run.isError ? <p role="alert" className="form-error">{(run.error as Error).message}</p> : null}
 
-      <StationStrip current={m ? (STATION_LABEL[m.station] ?? "") : ""} stations={STATIONS} allDone={status === "done"} />
+      <StationStrip current={m ? (STATION_LABEL[m.station] ?? "") : ""} stations={STATIONS} allDone={status === "done"} skipped={skipped} />
       {m?.stuck_on && m.stuck_on !== "nothing" ? <p role="status" className="form-warn">Stuck on: {m.stuck_on}</p> : null}
       {awaiting ? <p role="status" className="muted">Awaiting change requests until the wind-down. A change request sent now is still applied.</p> : null}
 

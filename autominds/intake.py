@@ -21,7 +21,7 @@ MAX_CR_CHARS = 8000
 
 
 def submit_change_request(db: DB, bus: EventBus, run_id: str, text: str,
-                          source: Literal["portal", "api", "adapter"]) -> int:
+                          source: Literal["portal", "api", "adapter"], by: str | None = None) -> int:
     text = text.strip()
     if not text:
         raise ValueError("change request text is empty")
@@ -31,7 +31,7 @@ def submit_change_request(db: DB, bus: EventBus, run_id: str, text: str,
                (run_id,))
     bus.emit(run_id, EventType.CHANGE_REQUEST_RECEIVED, source,
              f"change request received via {source}: {text[:120]}",
-             cr_id=cr_id, source=source, text=text)
+             cr_id=cr_id, source=source, text=text, **({"by": by} if by else {}))
     return cr_id
 
 

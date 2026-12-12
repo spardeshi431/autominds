@@ -74,7 +74,7 @@ def _ask_commands(ctx: RunContext, detected: Commands, readme: str, tree: str) -
     prompt = render("scout_commands", readme=readme, manifests=_manifests(ctx.workdir), tree=tree)
     try:
         commands = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}],
-                                schema=Commands)
+                                schema=Commands, prompt_name="scout_commands")
     except (LLMOutputError, ValueError) as exc:  # FakeLLM and bad schemas raise ValueError
         ctx.bus.emit(ctx.run_id, EventType.ERROR, AGENT,
                      "could not obtain commands from the model; continuing without tests",
@@ -130,6 +130,9 @@ def run_scout(ctx: RunContext, repo_url: str | None, target: str | None = None) 
     ctx.git.exclude(SCRATCH_EXCLUDES)
     if target:  # the baseline belongs to the branch the factory will merge into
         ctx.git.ensure_branch(target)
+        # the run's start commit: the base every later comparison starts from
+        ctx.write_artifact("start.json", json.dumps(
+            {"sha": ctx.git.head_sha(), "branch": target}, indent=2))
     greenfield = is_greenfield(ctx.workdir)
     readme, tree = _readme(ctx.workdir), _tree(ctx.workdir)
 
@@ -160,7 +163,8 @@ def run_scout(ctx: RunContext, repo_url: str | None, target: str | None = None) 
     ctx.agent(AGENT, "working", "writing context")
     prompt = render("scout_summary", readme=readme, tree=tree, repo_map=repo_map.render(),
                     commands=commands.model_dump_json(indent=2))
-    summary = ctx.llm.text(agent=AGENT, messages=[{"role": "user", "content": prompt}])
+    summary = ctx.llm.text(agent=AGENT, messages=[{"role": "user", "content": prompt}],
+                           prompt_name="scout_summary")
 
     ctx.write_artifact("context.md", summary)
     ctx.write_artifact("commands.json", commands)

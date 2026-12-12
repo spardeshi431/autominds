@@ -1,0 +1,42 @@
+# Review task 1: t
+
+You are the code reviewer. You did not write this change. Review the diff against the acceptance criteria and the contract.
+
+## Goal
+g
+
+## Acceptance criteria
+- AC-1: adds
+
+## Contract (must hold exactly)
+- C-1 [symbol] divide
+
+
+
+## Gate result
+- lint: not run
+
+
+## Rules
+- Judge only what this task's goal covers. Work that belongs to a later task is not missing here.
+- A `must` item is only one of:
+  1. a contract item above that is missing, misspelled, or shaped differently from the contract;
+  2. code that will not build, import or start, or that makes tests fail;
+  3. a part of this task's acceptance criteria that the diff does not implement, implements differently (another status code, field or output), or implements without a test;
+  4. a concrete security hole: a way around authentication, a secret in the code, an injection.
+- Everything else is `should`: hypothetical scenarios, edge cases the spec does not mention, style, names that are not in the contract, docs, logging, and the review checklist. When unsure, use `should`.
+- Use verdict `changes_requested` if there is any `must` item, otherwise `approve`.
+
+## Diff
+```diff
+diff --git a/calc/mul.py b/calc/mul.py
++def mul(a, b):
++    return a * b
+
+```
+
+Reply with JSON only:
+{"verdict": "approve" | "changes_requested",
+ "items": [{"severity": "must" | "should", "file": "path or null", "text": "..."}],
+ "test_modifications": [{"file": "path", "approved": true, "ac": "AC-1", "reason": "..."}],
+ "summary": "one or two sentences"}

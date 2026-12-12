@@ -30,6 +30,7 @@ def test_analyst_writes_spec_and_contract(ctx_factory):
     assert "/api/todos" in ctx.read_artifact("contract.json")
     assert "AC-1" in ctx.read_artifact("spec.md")
     assert Spec.model_validate_json(ctx.read_artifact("spec.json")) == spec
+    assert ctx.llm.calls[0]["prompt_name"] == "analyst"
     prompt = ctx.llm.calls[0]["messages"][0]["content"]
     assert "Build /api/todos" in prompt and "acceptance" in prompt
 
@@ -71,6 +72,7 @@ def test_update_spec_bumps_version_and_writes_v2(ctx_factory):
     assert json.loads(ctx.read_artifact("spec_v2.json"))["version"] == 2
     assert "AC-2" in ctx.read_artifact("spec.md")
     assert "/api/todos" in ctx.read_artifact("contract.json")
+    assert ctx.llm.calls[0]["prompt_name"] == "analyst_change"
     prompt = ctx.llm.calls[0]["messages"][0]["content"]
     assert "add delete" in prompt
 
@@ -104,3 +106,13 @@ def test_max_questions_zero_never_asks(ctx_factory):
     ctx.human = FakeHuman()
     assert "Which product? → api" in run_analyst(ctx, "p", "c").assumptions
     assert ctx.human.calls == []
+
+
+@pytest.mark.parametrize("name, kw", [
+    ("analyst", dict(problem="p", context_md="c", schema="{}")),
+    ("analyst_change", dict(spec_json="{}", change_request="cr", schema="{}")),
+])
+def test_analyst_prompts_ask_for_testable_acs(name, kw):
+    from autominds.prompts import render
+    text = render(name, **kw)
+    assert "exact status code" in text and "No project-wide criteria" in text

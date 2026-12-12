@@ -83,6 +83,7 @@ def test_planner_retries_with_errors_then_succeeds(ctx_factory):
     assert all(r["status"] == "pending" for r in rows)
     second = ctx.llm.calls[1]["messages"]
     assert "depends on unknown task 3" in second[-1]["content"]
+    assert [c["prompt_name"] for c in ctx.llm.calls] == ["planner", "planner"]
     assert second[-2]["role"] == "assistant"
     assert "plan.md" in {p.name for p in ctx.art_dir.iterdir()}
     assert (ctx.art_dir / "plan.json").exists()
@@ -204,6 +205,7 @@ def test_replan_empty_plan_reasked(ctx_factory):
     out = replan(ctx, SPEC, SPEC.model_copy(deep=True), old, set(), repo_map=rmap)
     assert [t.id for t in out.tasks] == [1, 2, 4]
     assert len(ctx.llm.calls) == 2
+    assert [c["prompt_name"] for c in ctx.llm.calls] == ["replan", "replan"]
     assert "must be between" in ctx.llm.calls[1]["messages"][-1]["content"]
 
 
@@ -306,3 +308,15 @@ def test_validate_plan_moves_missing_files_to_new_files(tmp_path):
     p.tasks[0].files = ["calc/ops.py", "./calc/new.py"]
     assert validate_plan(p, SPEC, tmp_path, Limits(), False) == []
     assert p.tasks[0].files == ["calc/ops.py"] and p.tasks[0].new_files == ["calc/new.py"]
+
+
+@pytest.mark.parametrize("name, kw", [
+    ("planner", dict(min_tasks=1, max_tasks=8, greenfield=False, schema="{}", spec_json="{}",
+                     context_md="c", repo_map="m")),
+    ("replan", dict(max_tasks=8, schema="{}", spec_json="{}", spec_diff="d", old_plan_json="{}",
+                    done_ids="[]", repo_map="m")),
+])
+def test_planner_prompts_ask_for_vertical_single_owner_tasks(name, kw):
+    from autominds.prompts import render
+    text = render(name, **kw)
+    assert "vertical slice" in text and "exactly one task" in text

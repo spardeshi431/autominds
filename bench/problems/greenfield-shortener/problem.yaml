@@ -6,5 +6,5 @@ change_request_after_min: 25
 time_budget_min: 60
 hidden_tests_dir: hidden_tests
 hidden_copy_to: hidden_tests
-hidden_cmd: "python3 -m pytest -q hidden_tests/test_blackbox.py"
+hidden_cmd: "uv run --no-project --with requests --with pytest python -m pytest -q hidden_tests/test_blackbox.py"
 needs_deploy: true

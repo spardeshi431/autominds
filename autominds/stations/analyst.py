@@ -27,7 +27,8 @@ def _write(ctx: RunContext, spec: Spec) -> None:
 def run_analyst(ctx: RunContext, problem: str, context_md: str) -> Spec:
     ctx.agent(AGENT, "working", "analysing problem")
     prompt = render("analyst", problem=problem, context_md=context_md, schema=_schema_text())
-    spec = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}], schema=Spec)
+    spec = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}], schema=Spec,
+                       prompt_name="analyst")
     limit = ctx.cfg.factory.limits.max_questions
     asked = 0
     for q in spec.ambiguities:
@@ -56,7 +57,8 @@ def update_spec(ctx: RunContext, spec: Spec, change_request: str) -> Spec:
     ctx.agent(AGENT, "working", "applying change request")
     prompt = render("analyst_change", spec_json=spec.model_dump_json(),
                     change_request=change_request, schema=_schema_text())
-    new = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}], schema=Spec)
+    new = ctx.llm.json(agent=AGENT, messages=[{"role": "user", "content": prompt}], schema=Spec,
+                      prompt_name="analyst_change")
     new.version = spec.version + 1
     _write(ctx, new)
     ctx.write_artifact(f"spec_v{new.version}.json", new)

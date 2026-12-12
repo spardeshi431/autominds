@@ -66,6 +66,13 @@ beforeEach(() => {
   ]);
 });
 
+test("each agent card links to its transcript", async () => {
+  renderPage();
+  await screen.findByLabelText("scout agent");
+  const link = within(screen.getByLabelText("scout agent")).getByRole("link", { name: "Transcript" });
+  expect(link).toHaveAttribute("href", "/runs/r1/transcripts?agent=scout");
+});
+
 test("renders one card per agent with tokens and model", async () => {
   renderPage();
   const dev = await screen.findByLabelText("developer agent");

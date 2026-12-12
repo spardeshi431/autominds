@@ -55,6 +55,7 @@ def test_scout_asks_llm_when_no_test_command(ctx_factory, tmp_path):
     res = run_scout(ctx, url)
     assert res.commands.test == "bash test.sh"
     assert [c["kind"] for c in ctx.llm.calls] == ["json", "text"]
+    assert [c["prompt_name"] for c in ctx.llm.calls] == ["scout_commands", "scout_summary"]
     assert res.baseline is not None and res.baseline.failed >= 1
 
 
@@ -119,3 +120,6 @@ def test_scout_baseline_runs_on_the_target_branch(ctx_factory, fake_detect, tmp_
     res = run_scout(ctx, url, target="release")
     assert res.baseline.passed == 3
     assert ctx.git.current_branch() == "release"
+    release = subprocess.run(["git", "rev-parse", "release"], cwd=url, capture_output=True,
+                             text=True, check=True).stdout.strip()
+    assert json.loads(ctx.read_artifact("start.json")) == {"sha": release, "branch": "release"}

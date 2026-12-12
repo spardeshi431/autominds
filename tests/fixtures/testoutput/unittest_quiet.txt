@@ -1,0 +1,21 @@
+.FEs.
+======================================================================
+ERROR: test_io (test_calc.CalcTest.test_io)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/tests/test_calc.py", line 12, in test_io
+    raise RuntimeError("boom")
+RuntimeError: boom
+
+======================================================================
+FAIL: test_div (test_calc.CalcTest.test_div)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/tests/test_calc.py", line 9, in test_div
+    self.assertEqual(1 / 2, 1)
+AssertionError: 0.5 != 1
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.001s
+
+FAILED (failures=1, errors=1, skipped=1)

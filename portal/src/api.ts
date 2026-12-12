@@ -1,7 +1,8 @@
 import type {
   AgentCard, BenchResult, ControlAction, Event, EventQuery, LlmCallDetail, LlmCallQuery,
-  LlmCallSummary, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
-  RunSummary, StatusPost, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+  LlmCallSummary, ReviewThread, ModelsResponse, ModelSetView, DiscoverRequest, ModelSetDraft, AutoLadders, ModelTestResult, ProbeResult, ProbeSuggested, Question, RunCreated, RunDetail,
+  AuthMe, RunSummary, RunStages, RepoCompare, RepoFile, RepoRef, RepoTree, StatusPost, TranscriptAgent, TranscriptItem, TranscriptQuery, TimelineItem, UsageGroup, UsageRow, ChangeRequestCreated,
+  GithubStatus, DeviceStart, DevicePoll, GithubRepo, ForkResult,
 } from "./types";
 
 export class ApiError extends Error {
@@ -23,19 +24,29 @@ function validationLines(items: unknown[]): string {
   }).join("\n");
 }
 
+let redirecting = false;
+/** Test-only: allow the sign-in redirect to fire again. */
+export function __resetLoginRedirect() { redirecting = false; }
+
 async function failure(res: Response): Promise<ApiError> {
   let detail = res.statusText;
+  let login: unknown;
   try {
     const body = await res.text();
     try {
       const parsed = JSON.parse(body);
       const d = parsed?.detail;
+      login = parsed?.login;
       detail = typeof d === "string" ? d : Array.isArray(d) ? validationLines(d) : d !== undefined ? JSON.stringify(d) : body || detail;
     } catch {
       detail = body || detail;
     }
   } catch {
     /* keep statusText */
+  }
+  if (res.status === 401 && typeof login === "string" && login && !redirecting) {
+    redirecting = true;
+    window.location.assign(`${login}?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
   }
   return new ApiError(res.status, detail);
 }
@@ -67,6 +78,8 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export const getMe = () => http<AuthMe>("/api/auth/me");
+export const logout = () => http<void>("/auth/logout", { method: "POST" });
 export const getRuns = () => http<RunSummary[]>("/api/runs");
 export const getRun = (id: string) => http<RunDetail>(`/api/runs/${enc(id)}`);
 // Multipart: the browser sets Content-Type with the boundary, so it is deliberately not set here.
@@ -79,9 +92,25 @@ export const getUsage = (id: string, group: UsageGroup = "agent") =>
   http<UsageRow[]>(`/api/runs/${enc(id)}/usage${qs({ group })}`);
 export const getLlmCalls = (id: string, q: LlmCallQuery = {}) =>
   http<LlmCallSummary[]>(`/api/runs/${enc(id)}/llm-calls${qs(q)}`);
+export const getTranscriptAgents = (id: string) =>
+  http<TranscriptAgent[]>(`/api/runs/${enc(id)}/transcript/agents`);
+export const getTranscript = (id: string, q: TranscriptQuery = {}) =>
+  http<TranscriptItem[]>(`/api/runs/${enc(id)}/transcript${qs(q)}`);
+export const getTranscriptCall = (id: string, callId: number) =>
+  http<TranscriptItem>(`/api/runs/${enc(id)}/transcript/llm-calls/${callId}`);
 export const getLlmCall = (callId: number) => http<LlmCallDetail>(`/api/llm-calls/${callId}`);
 export const getArtifact = (id: string, name: string) =>
   http<string>(`/api/runs/${enc(id)}/artifacts/${enc(name)}`);
+export const getRepoRefs = (id: string) => http<RepoRef[]>(`/api/runs/${enc(id)}/repo/refs`);
+export const getRepoTree = (id: string, ref: string) =>
+  http<RepoTree>(`/api/runs/${enc(id)}/repo/tree${qs({ ref })}`);
+export const getRepoFile = (id: string, ref: string, path: string) =>
+  http<RepoFile>(`/api/runs/${enc(id)}/repo/file${qs({ ref, path })}`);
+export const getRepoCompare = (id: string, base: string, head: string, path?: string) =>
+  http<RepoCompare>(`/api/runs/${enc(id)}/repo/compare${qs({ base, head, path })}`);
+export const getStages = (id: string) => http<RunStages>(`/api/runs/${enc(id)}/stages`);
+export const getReviewThreads = (id: string, task?: number) =>
+  http<ReviewThread[]>(`/api/runs/${enc(id)}/review-threads${qs({ task })}`);
 export const getStatusPosts = (id: string) => http<StatusPost[]>(`/api/runs/${enc(id)}/status-posts`);
 export const getQuestions = (id: string) => http<Question[]>(`/api/runs/${enc(id)}/questions`);
 export const answerQuestion = (qid: number, answer: string) =>
@@ -104,3 +133,15 @@ export const autoAssign = (draft: ModelSetDraft) =>
   http<AutoLadders>("/api/model-set/auto-assign", json("POST", draft));
 export const saveModelSet = (draft: ModelSetDraft) => http<ModelSetView>("/api/model-set", json("PUT", draft));
 export const revertModelSet = () => http<ModelSetView>("/api/model-set", { method: "DELETE" });
+
+export const getGithubStatus = () => http<GithubStatus>("/api/github/status");
+export const githubDeviceStart = () => http<DeviceStart>("/api/github/device/start", { method: "POST" });
+export const githubDevicePoll = () => http<DevicePoll>("/api/github/device/poll", { method: "POST" });
+export const githubConnectToken = (token: string) =>
+  http<GithubStatus>("/api/github/token", json("POST", { token }));
+export const githubDisconnect = () => http<void>("/api/github/connection", { method: "DELETE" });
+export const getGithubRepos = () => http<GithubRepo[]>("/api/github/repos");
+export const lookupGithubRepo = (fullName: string) => http<GithubRepo>(`/api/github/repos/${fullName}`);
+export const getGithubBranches = (fullName: string) => http<string[]>(`/api/github/repos/${fullName}/branches`);
+export const forkGithubRepo = (fullName: string) =>
+  http<ForkResult>(`/api/github/repos/${fullName}/fork`, { method: "POST" });

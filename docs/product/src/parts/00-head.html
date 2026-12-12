@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AutoMinds Product Guide</title>
+<meta name="author" content="Coditas">
+<meta name="description" content="AutoMinds, the autonomous software factory built for the Coditas AIfwd Buildathon: what it is, how every part works, and how to run it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Urbanist:wght@600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+@page { size: A4; margin: 25mm 20mm 22mm 20mm; }
+@page cover { margin: 0; }
+:root {
+  --violet: #9900E6; --turq: #11CAE6; --red: #FF174F; --purple: #5B0FFE;
+  --ink: #171717; --g1: #736A85; --g2: #EBE9EF; --g3: #f5f5f5; --tint: #F7F0FD;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: Inter, "Helvetica Neue", Arial, sans-serif; font-size: 10pt; line-height: 1.5;
+  color: var(--ink); -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  font-feature-settings: "cv11", "ss01";
+}
+a { color: var(--violet); text-decoration: none; }
+strong { font-weight: 600; }
+em { font-style: italic; }
+
+/* ---------- covers ---------- */
+.cover {
+  page: cover; width: 210mm; height: 297mm; position: relative; overflow: hidden; color: #fff;
+  background: linear-gradient(135deg, #9900E6 0%, #11CAE6 100%); break-after: page;
+}
+.cover .deco { position: absolute; border-radius: 50%; border: 1.2px solid rgba(255,255,255,.18); }
+.cover .logo { position: absolute; top: 78mm; left: 0; right: 0; text-align: center; }
+.cover .logo img { height: 15mm; }
+.cover .title { position: absolute; top: 104mm; left: 20mm; right: 20mm; text-align: center; }
+.cover h1 { font-family: Urbanist, sans-serif; font-weight: 800; font-size: 46pt; line-height: 1.15; margin: 0; letter-spacing: -.01em; }
+.cover .kicker { font-family: Urbanist, sans-serif; font-weight: 700; font-size: 14pt; letter-spacing: .24em; text-transform: uppercase; opacity: .9; margin-bottom: 5mm; }
+.cover .line { width: 60mm; height: 1.2mm; background: var(--turq); margin: 8mm auto 7mm; border-radius: 1mm; box-shadow: 0 0 0 .4mm rgba(255,255,255,.35); }
+.cover .sub { font-weight: 500; font-size: 13.5pt; line-height: 1.5; color: rgba(255,255,255,.86); max-width: 140mm; margin: 0 auto; }
+.cover .meta { position: absolute; bottom: 24mm; left: 20mm; right: 20mm; display: flex; justify-content: space-between; font-weight: 500; font-size: 10pt; color: rgba(255,255,255,.86); }
+.back .logo { top: 112mm; }
+.back .tagline { position: absolute; top: 140mm; left: 30mm; right: 30mm; text-align: center; font-family: Urbanist, sans-serif; font-weight: 700; font-size: 17pt; line-height: 1.4; }
+.back .contact { position: absolute; top: 175mm; left: 20mm; right: 20mm; text-align: center; font-weight: 500; font-size: 10.5pt; color: rgba(255,255,255,.86); line-height: 1.7; }
+
+/* ---------- chapters and headings ---------- */
+.chapter { break-before: page; }
+.front { break-before: page; }
+h1.ch { font-family: Urbanist, sans-serif; font-weight: 700; font-size: 26pt; line-height: 1.2; color: var(--violet); margin: 0 0 3mm; break-after: avoid; }
+h1.ch .num { display: block; font-size: 10.5pt; letter-spacing: .16em; text-transform: uppercase; color: var(--g1); font-weight: 700; margin-bottom: 1.5mm; }
+.ch-rule { height: 2px; background: linear-gradient(135deg, #9900E6, #11CAE6); margin: 0 0 5mm; }
+.lede { font-size: 11.5pt; line-height: 1.55; color: #2b2b2b; margin-bottom: 4mm; }
+h2 { font-family: Urbanist, sans-serif; font-weight: 700; font-size: 18pt; line-height: 1.25; margin: 6mm 0 2.2mm; break-after: avoid; }
+h2 .n { color: var(--violet); margin-right: 2mm; }
+h3 { font-family: Urbanist, sans-serif; font-weight: 600; font-size: 14pt; line-height: 1.25; margin: 4.2mm 0 1.5mm; break-after: avoid; }
+h4 { font-family: Inter, sans-serif; font-weight: 600; font-size: 10pt; margin: 3.5mm 0 1mm; break-after: avoid; color: var(--ink); }
+p { margin: 0 0 2.2mm; orphans: 3; widows: 3; }
+ul, ol { margin: 0 0 3mm; padding-left: 5.5mm; }
+li { margin: 0 0 .8mm; }
+li > ul, li > ol { margin-top: 1mm; }
+.keep { break-inside: avoid; }
+.pb { break-before: page; }
+.small { font-size: 9pt; }
+.muted { color: var(--g1); }
+hr { border: 0; border-top: 1px solid var(--g2); margin: 5mm 0; }
+
+/* ---------- callouts ---------- */
+.callout { background: var(--g3); border-left: 4px solid var(--violet); padding: 2.6mm 3.8mm 1.6mm; margin: 2.6mm 0 3.4mm; border-radius: 0 3px 3px 0; break-inside: avoid; }
+.callout.long { break-inside: auto; }
+.callout .ttl { display: block; font-weight: 600; font-size: 8.5pt; letter-spacing: .09em; text-transform: uppercase; margin-bottom: 1.2mm; }
+.callout p:last-child, .callout ul:last-child, .callout ol:last-child { margin-bottom: 1mm; }
+.plain { border-left-color: var(--violet); } .plain .ttl { color: var(--violet); }
+.hood { border-left-color: var(--turq); } .hood .ttl { color: var(--turq); }
+.watch { border-left-color: var(--red); } .watch .ttl { color: var(--red); }
+.hood, .hood p, .hood li { font-size: 9.2pt; }
+
+/* ---------- tables ---------- */
+table { width: 100%; border-collapse: collapse; font-size: 9pt; line-height: 1.38; margin: 2mm 0 4mm; }
+thead { display: table-header-group; }
+thead th { background: var(--violet); color: #fff; font-weight: 600; text-align: left; padding: 1.8mm 2.2mm; vertical-align: bottom; border: 1px solid var(--violet); }
+td { padding: 1.5mm 2.2mm; border: 1px solid var(--g2); vertical-align: top; }
+tbody tr:nth-child(even) td { background: var(--g3); }
+tr { break-inside: avoid; }
+table.compact { font-size: 9pt; line-height: 1.34; }
+table.compact td, table.compact th { padding: .9mm 1.7mm; }
+td.nowrap, th.nowrap { white-space: nowrap; }
+td code, th code { font-size: 8pt; }
+thead th code { background: rgba(255,255,255,.22); color: #fff; }
+.tcap { font-size: 8.5pt; color: var(--g1); margin: -2.5mm 0 4.5mm; }
+
+/* ---------- figures, code ---------- */
+figure { margin: 2.5mm 0 4mm; break-inside: avoid; }
+figure img { width: 100%; display: block; border: 1px solid var(--g2); border-radius: 4px; }
+figure.narrow img { width: 82%; margin: 0 auto; }
+figure.mid img { width: 92%; margin: 0 auto; }
+figure svg { display: block; width: 100%; height: auto; }
+figcaption { font-size: 8.5pt; color: var(--g1); line-height: 1.45; margin-top: 2mm; }
+figcaption b { color: var(--ink); font-weight: 600; }
+code, kbd { font-family: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace; font-size: 8.4pt; background: #F3EDFA; color: #3a1d5c; padding: .1mm 1mm; border-radius: 2px; }
+pre { font-family: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace; font-size: 8pt; line-height: 1.45; background: var(--g3); border: 1px solid var(--g2); border-left: 3px solid var(--purple); padding: 3mm 4mm; margin: 2mm 0 4mm; white-space: pre-wrap; break-inside: avoid; color: #1f1f1f; }
+pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+pre .c { color: var(--g1); }
+pre .k { color: var(--violet); font-weight: 600; }
+
+/* ---------- misc blocks ---------- */
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; margin: 2mm 0 4mm; }
+.grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2.5mm; margin: 2mm 0 3mm; }
+.grid4 .card { padding: 2.5mm 2.8mm; font-size: 8.8pt; line-height: 1.4; }
+.grid4 .card h4 { font-size: 10.5pt; margin-bottom: 1mm; }
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3.5mm; margin: 2mm 0 4mm; }
+.card { border: 1px solid var(--g2); border-radius: 4px; padding: 3mm 3.5mm; break-inside: avoid; background: #fff; }
+.card h4 { margin-top: 0; font-family: Urbanist, sans-serif; font-size: 11.5pt; color: var(--violet); }
+.card p:last-child { margin-bottom: 0; }
+.stat { text-align: center; padding: 3mm 2mm; }
+.stat .v { font-family: Urbanist, sans-serif; font-weight: 800; font-size: 19pt; color: var(--violet); line-height: 1.1; }
+.stat .l { font-size: 8.5pt; color: var(--g1); }
+.pill { display: inline-block; font-size: 7.8pt; font-weight: 600; padding: .3mm 2mm; border-radius: 3mm; border: 1px solid var(--g2); background: #fff; color: var(--g1); white-space: nowrap; }
+.pill.v { color: var(--violet); border-color: #d9b3f5; }
+.pill.t { color: #0a8fa3; border-color: #9fe7f2; }
+.facts td:first-child { width: 33%; font-weight: 600; }
+.station-head { display: flex; align-items: baseline; justify-content: space-between; gap: 3mm; border-bottom: 1px solid var(--g2); margin: 5mm 0 2mm; break-after: avoid; }
+.station-head h3 { margin: 0 0 1mm; }
+.kv { display: grid; grid-template-columns: 24mm 1fr; column-gap: 3mm; row-gap: .8mm; font-size: 9.4pt; line-height: 1.42; margin: 1mm 0 2.6mm; }
+.kv dt { font-weight: 600; color: var(--g1); }
+.kv dd { margin: 0; }
+.qa h3 { font-family: Inter, sans-serif; font-size: 10.5pt; font-weight: 600; color: var(--violet); margin: 4mm 0 1mm; }
+.qa p { margin-bottom: 2mm; }
+.qa .item { break-inside: avoid; }
+dl.gloss { margin: 0; columns: 3; column-gap: 5.5mm; }
+dl.gloss div { break-inside: avoid; margin: 0 0 2.0mm; }
+dl.gloss dt { font-weight: 600; color: var(--violet); font-size: 9pt; line-height: 1.35; }
+dl.gloss dd { margin: 0; font-size: 8.6pt; line-height: 1.4; }
+.letter { font-family: Urbanist, sans-serif; font-weight: 800; color: var(--turq); font-size: 13pt; margin: 2mm 0 1mm; break-after: avoid; column-span: none; }
+
+/* image clipping for mostly-empty full-page screenshots */
+.clip { overflow: hidden; border: 1px solid var(--g2); border-radius: 4px; }
+.clip img { border: 0; border-radius: 0; }
+figure.mid .clip { width: 80%; margin: 0 auto; }
+/* FAQ in two columns */
+.qa .cols { columns: 2; column-gap: 7mm; }
+.qa .item { break-inside: avoid; margin-bottom: 1.5mm; }
+.qa .item h3 { margin-top: 0; }
+/* ---------- contents ---------- */
+.toc { margin-top: 2mm; }
+.toc ol { list-style: none; padding: 0; margin: 0; }
+.toc li.l1 { display: flex; align-items: baseline; padding: .8mm 0 .35mm; border-bottom: 1px solid var(--g2); margin: 0; font-family: Urbanist, sans-serif; font-weight: 700; font-size: 11pt; line-height: 1.3; break-inside: avoid; }
+.toc li.l2 { display: flex; align-items: baseline; padding: 0 0 0 11mm; margin: 0; font-size: 8.6pt; line-height: 1.28; color: #333; }
+.toc .n { color: var(--violet); width: 11mm; flex: none; }
+.toc .t { flex: 1; }
+.toc .t a { color: inherit; }
+.toc .dots { flex: 1; border-bottom: 1px dotted #c9c3d3; margin: 0 2mm; transform: translateY(-1mm); min-width: 6mm; }
+.toc li.l2 .t { flex: none; }
+.toc .pg { color: var(--g1); font-family: Inter, sans-serif; font-weight: 500; font-size: 9pt; min-width: 6mm; text-align: right; }
+.toc li.l1 .t { flex: none; }
+.toc-cols { columns: 1; }
+</style>
+</head>
+<body>
+
+<!-- ================================================================ COVER -->
+<section class="cover" aria-label="Cover">
+  <div class="deco" style="width:150mm;height:150mm;right:-55mm;top:-45mm;"></div>
+  <div class="deco" style="width:95mm;height:95mm;right:-20mm;top:-12mm;"></div>
+  <div class="deco" style="width:130mm;height:130mm;left:-60mm;bottom:-40mm;"></div>
+  <div class="logo"><img src="https://coditas-brand-assets.web.app/logos/lite.png" alt="Coditas"></div>
+  <div class="title">
+    <div class="kicker">Product Guide</div>
+    <h1>AutoMinds</h1>
+    <div class="line"></div>
+    <p class="sub">The autonomous software factory, explained from first principles: what it is, how every part works, why it is built that way, and how to run it on the day.</p>
+  </div>
+  <div class="meta"><span>Coditas AIfwd Buildathon &middot; Saturday 12 December 2026</span><span>For technical and non-technical readers</span></div>
+</section>
+
+<!-- ================================================================ HOW TO READ -->
+<section class="front" id="howto">
+  <h1 class="ch"><span class="num">Before you start</span>How to read this guide</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">This guide explains AutoMinds to two kinds of readers who are both new to generative AI: people who will not touch the code (managers, designers, judges, teammates), and engineers who code every day but have not yet built with language models. You do not need to read it front to back.</p>
+
+  <h2>Two tracks through the same pages</h2>
+  <div class="grid2">
+    <div class="card"><h4>If you do not write code</h4>
+      <p>Read the main text and the violet <strong>In plain words</strong> boxes. Skip the turquoise <strong>Under the hood</strong> boxes; nothing in the main text depends on them. Start with chapters 1 to 4, then the portal tour in chapter 11, the glossary and the FAQ.</p></div>
+    <div class="card"><h4>If you are an engineer</h4>
+      <p>Read everything. The turquoise boxes name the exact files, functions, limits and data shapes. Chapter 2 is a quick primer on the language-model vocabulary used everywhere else. Chapters 5 to 10 are the reference.</p></div>
+  </div>
+
+  <h2>The three kinds of boxes</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span>
+    <p>An everyday comparison or a one-paragraph explanation, written for someone who has never seen the code. Example: <em>AutoMinds is like a small factory. Each station on the line does one job, checks its input, and passes a labelled box to the next station.</em></p></div>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p>The exact detail for engineers: file and function names, numbers, data shapes. Example: <em>stations are called from <code>Orchestrator._station()</code> in <code>autominds/orchestrator.py</code>, which writes a <code>stations</code> row and emits <code>station.enter</code> and <code>station.exit</code> events.</em></p></div>
+  <div class="callout watch"><span class="ttl">Watch out</span>
+    <p>Limits, gotchas and things that can fail. Example: <em>a model removed from the active set while a run is in progress is skipped, and its calls fall back to the next model on the ladder.</em></p></div>
+
+  <h2>One example all the way through</h2>
+  <p>Most chapters use the same small example, the <strong>Todo API</strong> run that appears in the screenshots. Its problem statement is one sentence: <em>&ldquo;Build a small todo service with a health endpoint, persistence and validation.&rdquo;</em> The plan has five tasks: <em>Add health endpoint</em>, <em>Persist todos in SQLite</em>, <em>Validate todo payloads</em>, <em>Paginate todo listing</em> and <em>Fix due-date timezone bug</em>. The run ends with 14 of 14 tests passing, 12 tests written, 5 commits, $0.02 of model cost, 56.1k tokens, 39 minutes elapsed and 1 human input.</p>
+  <div class="callout watch"><span class="ttl">Watch out: sample data, not results</span>
+    <p>The Todo API run, and every number in every screenshot (including the probe scores and the bench table), is <strong>sample data seeded for demonstration</strong>. It shows what the screens look like; it is not a measured result. The coding-agent bake-off, a live probe and the live bench all need a model API key and are <strong>still pending</strong>. This guide claims no benchmark numbers.</p></div>
+
+  <h2>Conventions</h2>
+  <ul>
+    <li><code>monospace</code> marks file names, commands, settings and values you would type. Paths are relative to the repository root, for example <code>config/factory.yaml</code>.</li>
+    <li><code>autominds</code> in a command means <code>uv run autominds</code>, run from the repository root.</li>
+    <li>Clock times are India Standard Time (<code>Asia/Kolkata</code>), the zone set in <code>config/factory.yaml</code>.</li>
+    <li>&ldquo;The factory&rdquo; means AutoMinds. &ldquo;The repo&rdquo; means the target repository the factory works on, not the AutoMinds code itself.</li>
+  </ul>
+  <p class="small muted">Every technical statement in this guide was checked against the AutoMinds source code on 10 December 2026. Where the code and the original design documents disagree, the guide follows the code.</p>
+</section>
+
+<!-- ================================================================ CONTENTS -->
+<section class="front" id="contents">
+  <h1 class="ch"><span class="num">Contents</span>What is inside</h1>
+  <div class="ch-rule"></div>
+  <nav class="toc">
+  <ol>
+    <li class="l1"><span class="n">&nbsp;</span><span class="t"><a href="#howto">How to read this guide</a></span><span class="dots"></span><span class="pg" data-for="howto">2</span></li>
+    <li class="l1"><span class="n">1</span><span class="t"><a href="#s1">AutoMinds in one page</a></span><span class="dots"></span><span class="pg" data-for="s1">0</span></li>
+    <li class="l1"><span class="n">2</span><span class="t"><a href="#s2">GenAI basics for newcomers</a></span><span class="dots"></span><span class="pg" data-for="s2">0</span></li>
+    <li class="l1"><span class="n">3</span><span class="t"><a href="#s3">The buildathon and why AutoMinds is shaped this way</a></span><span class="dots"></span><span class="pg" data-for="s3">0</span></li>
+    <li class="l1"><span class="n">4</span><span class="t"><a href="#s4">The big picture</a></span><span class="dots"></span><span class="pg" data-for="s4">0</span></li>
+    <li class="l2"><span class="t"><a href="#s4-story">A run, told as a story</a></span><span class="dots"></span><span class="pg" data-for="s4-story">0</span></li>
+    <li class="l1"><span class="n">5</span><span class="t"><a href="#s5">The stations, one by one</a></span><span class="dots"></span><span class="pg" data-for="s5">0</span></li>
+    <li class="l2"><span class="t"><a href="#st-scout">Scout, Standards, Analyst, Planner</a></span><span class="dots"></span><span class="pg" data-for="st-scout">0</span></li>
+    <li class="l2"><span class="t"><a href="#st-dev">Developer, Gate, Reviewer, Merge</a></span><span class="dots"></span><span class="pg" data-for="st-dev">0</span></li>
+    <li class="l2"><span class="t"><a href="#st-qa">Final QA, Deployer, Reporter</a></span><span class="dots"></span><span class="pg" data-for="st-qa">0</span></li>
+    <li class="l2"><span class="t"><a href="#s5-rules">The rules that keep the work honest</a></span><span class="dots"></span><span class="pg" data-for="s5-rules">0</span></li>
+    <li class="l2"><span class="t"><a href="#s5-options">Stopping early, skipped stations and review mode</a></span><span class="dots"></span><span class="pg" data-for="s5-options">0</span></li>
+    <li class="l1"><span class="n">6</span><span class="t"><a href="#s6">Models</a></span><span class="dots"></span><span class="pg" data-for="s6">0</span></li>
+    <li class="l2"><span class="t"><a href="#s6-gateway">The Model Gateway</a></span><span class="dots"></span><span class="pg" data-for="s6-gateway">0</span></li>
+    <li class="l2"><span class="t"><a href="#s6-ladders">Roles and role ladders</a></span><span class="dots"></span><span class="pg" data-for="s6-ladders">0</span></li>
+    <li class="l2"><span class="t"><a href="#s6-connect">Connecting models from the portal</a></span><span class="dots"></span><span class="pg" data-for="s6-connect">0</span></li>
+    <li class="l2"><span class="t"><a href="#s6-auto">Automatic assignment</a></span><span class="dots"></span><span class="pg" data-for="s6-auto">0</span></li>
+    <li class="l2"><span class="t"><a href="#s6-probe">The probe</a></span><span class="dots"></span><span class="pg" data-for="s6-probe">0</span></li>
+    <li class="l1"><span class="n">7</span><span class="t"><a href="#s7">Runners and helper services</a></span><span class="dots"></span><span class="pg" data-for="s7">0</span></li>
+    <li class="l2"><span class="t"><a href="#s7-hands">The coding-agent runner (&ldquo;hands&rdquo;)</a></span><span class="dots"></span><span class="pg" data-for="s7-hands">0</span></li>
+    <li class="l2"><span class="t"><a href="#s7-tests">The test runner</a></span><span class="dots"></span><span class="pg" data-for="s7-tests">0</span></li>
+    <li class="l2"><span class="t"><a href="#s7-bench">Bench runner and bake-off script</a></span><span class="dots"></span><span class="pg" data-for="s7-bench">0</span></li>
+    <li class="l2"><span class="t"><a href="#s7-services">Intake, status reporter, watchdog, broker, clock</a></span><span class="dots"></span><span class="pg" data-for="s7-services">0</span></li>
+    <li class="l1"><span class="n">8</span><span class="t"><a href="#s8">Context: what the models see and how AutoMinds remembers</a></span><span class="dots"></span><span class="pg" data-for="s8">0</span></li>
+    <li class="l2"><span class="t"><a href="#s8-llm">What each model call sees</a></span><span class="dots"></span><span class="pg" data-for="s8-llm">0</span></li>
+    <li class="l2"><span class="t"><a href="#s8-prompts">Prompt templates and where each prompt is recorded</a></span><span class="dots"></span><span class="pg" data-for="s8-prompts">0</span></li>
+    <li class="l2"><span class="t"><a href="#s8-storage">Where everything is stored</a></span><span class="dots"></span><span class="pg" data-for="s8-storage">0</span></li>
+    <li class="l2"><span class="t"><a href="#s8-resume">The audit trail and resuming after a crash</a></span><span class="dots"></span><span class="pg" data-for="s8-resume">0</span></li>
+    <li class="l1"><span class="n">9</span><span class="t"><a href="#s9">Safety, honesty and the rules</a></span><span class="dots"></span><span class="pg" data-for="s9">0</span></li>
+    <li class="l1"><span class="n">10</span><span class="t"><a href="#s10">Time: checkpoint, freeze and late change requests</a></span><span class="dots"></span><span class="pg" data-for="s10">0</span></li>
+    <li class="l1"><span class="n">11</span><span class="t"><a href="#s11">Portal tour</a></span><span class="dots"></span><span class="pg" data-for="s11">0</span></li>
+    <li class="l2"><span class="t"><a href="#s11-new">New Run and run options</a></span><span class="dots"></span><span class="pg" data-for="s11-new">0</span></li>
+    <li class="l2"><span class="t"><a href="#s11-floor">Factory Floor</a></span><span class="dots"></span><span class="pg" data-for="s11-floor">0</span></li>
+    <li class="l2"><span class="t"><a href="#s11-obs">Observability</a></span><span class="dots"></span><span class="pg" data-for="s11-obs">0</span></li>
+    <li class="l2"><span class="t"><a href="#s11-tx">Transcripts, Repo and Changes</a></span><span class="dots"></span><span class="pg" data-for="s11-tx">0</span></li>
+    <li class="l2"><span class="t"><a href="#s11-models">Models and Bench</a></span><span class="dots"></span><span class="pg" data-for="s11-models">0</span></li>
+    <li class="l1"><span class="n">12</span><span class="t"><a href="#s12">Running it</a></span><span class="dots"></span><span class="pg" data-for="s12">0</span></li>
+    <li class="l1"><span class="n">13</span><span class="t"><a href="#s13">Glossary</a></span><span class="dots"></span><span class="pg" data-for="s13">0</span></li>
+    <li class="l1"><span class="n">14</span><span class="t"><a href="#s14">Frequently asked questions</a></span><span class="dots"></span><span class="pg" data-for="s14">0</span></li>
+    <li class="l1"><span class="n">A</span><span class="t"><a href="#s15">Appendix</a></span><span class="dots"></span><span class="pg" data-for="s15">0</span></li>
+    <li class="l2"><span class="t"><a href="#ap-api">A.1 API endpoints</a></span><span class="dots"></span><span class="pg" data-for="ap-api">0</span></li>
+    <li class="l2"><span class="t"><a href="#ap-status">A.2 Status payload and run metrics</a></span><span class="dots"></span><span class="pg" data-for="ap-status">0</span></li>
+    <li class="l2"><span class="t"><a href="#ap-limits">A.3 Limits and timings</a></span><span class="dots"></span><span class="pg" data-for="ap-limits">0</span></li>
+    <li class="l2"><span class="t"><a href="#ap-events">A.4 Event types</a></span><span class="dots"></span><span class="pg" data-for="ap-events">0</span></li>
+  </ol>
+  </nav>
+</section>

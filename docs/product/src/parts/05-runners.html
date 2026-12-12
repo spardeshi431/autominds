@@ -1,0 +1,137 @@
+
+<!-- ================================================================ 7. RUNNERS -->
+<section class="chapter" id="s7">
+  <h1 class="ch"><span class="num">Chapter 7</span>Runners and helper services</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">Around the stations sit a number of smaller machines. Most of them are <strong>runners</strong>. This chapter explains the word, then each runner and helper service in turn: what it starts, how it keeps that thing under control, and what it records.</p>
+
+  <div class="callout plain"><span class="ttl">In plain words: what is a &ldquo;runner&rdquo;?</span>
+    <p>A runner is a supervisor. It starts something else (a program, a loop, a whole rehearsal run), watches it, stops it if it takes too long or misbehaves, and writes down what happened. The coding agent does not decide how long it may run or what it may see: its runner does. The test command does not decide whether a run passed: the test runner reads the output and decides.</p></div>
+
+  <table class="compact">
+    <thead><tr><th style="width:23%">Runner or service</th><th>What it starts or watches</th><th style="width:30%">Code</th></tr></thead>
+    <tbody>
+      <tr><td>Coding-agent runner (&ldquo;hands&rdquo;)</td><td>OpenCode or mini-swe-agent, one process per attempt</td><td><code>hands/opencode.py</code>, <code>hands/miniswe.py</code>, <code>hands/base.py</code></td></tr>
+      <tr><td>Test runner</td><td>The repo's test command; reads the results</td><td><code>workspace/detect.py</code>, <code>workspace/testparse.py</code></td></tr>
+      <tr><td>Shell runner</td><td>Every other command (install, build, lint, git)</td><td><code>workspace/shell.py</code></td></tr>
+      <tr><td>Bench runner</td><td>A complete rehearsal run on a sample problem, then hidden tests</td><td><code>autominds/bench.py</code></td></tr>
+      <tr><td>Bake-off script</td><td>One coding agent on one problem, for comparison</td><td><code>scripts/bakeoff.py</code></td></tr>
+      <tr><td>Intake runner</td><td>Change-request adapters, polled every 30 s</td><td><code>autominds/intake.py</code></td></tr>
+      <tr><td>Status reporter</td><td>A timer that posts the status payload</td><td><code>autominds/status_reporter.py</code></td></tr>
+      <tr><td>Watchdog</td><td>The server process itself</td><td><code>autominds/watchdog.py</code></td></tr>
+      <tr><td>Human-question broker</td><td>A question, its countdown and its default</td><td><code>autominds/human.py</code></td></tr>
+      <tr><td>Freeze clock</td><td>The time of day and the phase it implies</td><td><code>autominds/clock.py</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="s7-hands"><span class="n">7.1</span>The coding-agent runner (&ldquo;hands&rdquo;)</h2>
+  <p>AutoMinds borrows a proven open-source coding agent instead of writing its own; the design calls it the <strong>hands</strong>. Two are supported behind one interface. Which one runs is set by <code>hands:</code> in <code>config/factory.yaml</code>: <code>opencode</code> (the default) or <code>miniswe</code>.</p>
+  <div class="grid2">
+    <div class="card"><h4>OpenCode (default)</h4>
+      <p>An actively maintained open-source coding agent, run headless from npm with <code>npx -y opencode-ai@1.19.6 run &hellip;</code>. It reads, edits and runs commands with its own tools, and streams JSON events that AutoMinds turns into live steps on the Observability page. The first run downloads it once into <code>data/npm-cache</code>.</p></div>
+    <div class="card"><h4>mini-swe-agent (fallback)</h4>
+      <p>A small Python agent (version 2.4.6) whose only action is a bash command. AutoMinds runs it in a separate Python process through its own small entry point, <code>autominds.hands.miniswe_runner</code>, and reads its saved trajectory at the end.</p></div>
+  </div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The coding agent works in a sealed room. It gets its own empty home folder, sees only a short list of harmless settings, has no API keys (it talks to the models only through the factory's gateway), is not allowed to commit or push, and is stopped, together with anything it started, when its time is up. Everything it says and does is written to a transcript.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:24%">Safeguard</th><th>How</th></tr></thead>
+    <tbody>
+      <tr><td>Isolated home</td><td><code>HOME</code> is <code>runs/&lt;run_id&gt;/hands/home</code>, with its own config and data folders, so the agent cannot read the user's own settings or credentials.</td></tr>
+      <tr><td>Allow-listed environment</td><td>Only <code>PATH</code> (with AutoMinds' own virtual environment removed, so <code>python</code> and <code>pytest</code> are the repo's), <code>LANG</code>, <code>LC_ALL</code>, <code>TERM</code>, <code>TMPDIR</code>, <code>SHELL</code>, <code>USER</code>, <code>NODE_OPTIONS</code>, plus build-cache locations (Maven <code>~/.m2</code>, Gradle <code>~/.gradle</code>, pip <code>~/.cache/pip</code>) so builds are not slowed down.</td></tr>
+      <tr><td>No keys</td><td>The agent's provider is the gateway URL for this run and task, with the placeholder key <code>local</code>. The gateway adds the real key on the way out.</td></tr>
+      <tr><td>No git writes</td><td>OpenCode's permission file denies <code>git push*</code>, <code>git commit*</code>, <code>git checkout*</code>, <code>git reset*</code> and <code>sudo *</code>; every other shell command and file edit is allowed. The brief tells both agents: &ldquo;NEVER touch git &hellip; The factory commits for you.&rdquo;</td></tr>
+      <tr><td>Time limit</td><td>20 minutes per run (<code>hands_timeout_s</code>), never past the start of the final phase. On timeout the exit code is 124.</td></tr>
+      <tr><td>Clean stop</td><td>The agent starts in its own process group; on every exit (success, failure or timeout) the whole group is killed, so no test server or watcher is left behind.</td></tr>
+      <tr><td>Transcript</td><td>Every output line is kept: OpenCode in <code>runs/&lt;run_id&gt;/hands/task-&lt;n&gt;-&lt;k&gt;.jsonl</code>, mini-swe-agent in <code>task-&lt;n&gt;-&lt;k&gt;.traj.json</code> (plus the brief in <code>task-&lt;n&gt;-&lt;k&gt;.brief.json</code>). One <code>tool_commands</code> row keeps the last 20,000 characters. The portal's Transcripts page shows the OpenCode steps, grouped by attempt; for mini-swe-agent it shows the model calls and the command, not the <code>.traj.json</code> file.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The git deny rules are enforced by OpenCode's own permission system. mini-swe-agent has no such switch: for it the &ldquo;never touch git&rdquo; rule is an instruction in the brief. In both cases the factory, not the agent, stages and commits the work, and only after the Gate passes.</p></div>
+  <div class="callout hood long"><span class="ttl">Under the hood</span>
+    <p><strong>OpenCode.</strong> <code>OpenCodeHands.run()</code> writes <code>runs/&lt;run_id&gt;/hands/opencode.json</code> before every run: one provider named <code>autominds</code> (npm package <code>@ai-sdk/openai-compatible</code>) whose <code>baseURL</code> is <code>http://127.0.0.1:8100/g/&lt;run_id&gt;/developer/&lt;task&gt;/v1</code>, listing every allowed model key; the permission rules above; <code>autoupdate: false</code>; <code>share: "disabled"</code>. The command is <code>&hellip; run --pure --auto -m autominds/&lt;model_key&gt; --format json --title task-&lt;n&gt; --dir &lt;repo&gt; &lt;brief&gt;</code>. Caches go to <code>data/opencode-cache</code> and <code>data/npm-cache</code>. Reference documents that match the task are copied into the isolated home as skills (<code>.claude/skills/&lt;topic&gt;-&lt;n&gt;/SKILL.md</code>, first 20,000 characters). Each <code>text</code>, <code>tool_use</code> and <code>step_finish</code> event becomes a <code>hands.step</code> event and updates the developer's &ldquo;current step&rdquo;.</p>
+    <p><strong>mini-swe-agent.</strong> <code>MiniSweHands.run()</code> starts <code>python -m autominds.hands.miniswe_runner &lt;brief.json&gt; &lt;traj.json&gt;</code>. The runner builds a <code>LitellmModel</code> named <code>openai/&lt;model_key&gt;</code> with <code>api_base</code> set to the gateway and <code>api_key</code> <code>local</code>, a <code>LocalEnvironment</code> in the repo with a 300 s limit per command, and a <code>DefaultAgent</code> with a step limit of 40 and a wall-clock limit equal to the hands timeout (the process itself gets 30 s more). It succeeds only if the agent ends with the status <code>Submitted</code>.</p>
+    <p><strong>Shared.</strong> <code>hands/base.py</code>: <code>child_env()</code> builds the allow-listed environment, <code>run_streaming()</code> starts the process with <code>start_new_session=True</code>, pumps output lines to a callback, kills the group with SIGKILL in a <code>finally</code> block, and writes exactly one <code>tool_commands</code> row with the brief masked as <code>&lt;brief&gt;</code>.</p>
+  </div>
+
+  <h2 id="s7-tests"><span class="n">7.2</span>The test runner</h2>
+  <p>To check work, the factory must first know how to run a project's tests, then understand what the test output says. Both are done by plain code, with a model only as a fallback for detection.</p>
+  <table class="compact">
+    <thead><tr><th style="width:12%">Stack</th><th style="width:17%">Recognised by</th><th>Test command</th><th style="width:19%">Results read from</th></tr></thead>
+    <tbody>
+      <tr><td>Python</td><td><code>pyproject.toml</code>, <code>setup.py</code> or <code>requirements*.txt</code></td><td><code>.venv/bin/python -m pytest -q --junitxml=.autominds/junit.xml</code>. Install builds a private <code>.venv</code> with uv, Poetry or pip depending on the lock files, and always installs pytest (and ruff if the project configures it).</td><td>JUnit XML</td></tr>
+      <tr><td>Node</td><td><code>package.json</code></td><td>Vitest: <code>CI=1 npx vitest run</code> with a JUnit reporter. Jest: <code>npx jest --ci</code> with <code>jest-junit</code>. Otherwise <code>CI=1 npm test --silent</code>. Install is <code>npm ci</code> with a lock file, else <code>npm install</code>.</td><td>JUnit XML, or the console summary</td></tr>
+      <tr><td>Java (Maven)</td><td><code>pom.xml</code></td><td><code>./mvnw -q -B test</code> (or <code>mvn</code> without a wrapper)</td><td>Surefire XML reports</td></tr>
+      <tr><td>Java (Gradle)</td><td><code>build.gradle*</code></td><td><code>./gradlew test</code></td><td>Gradle XML reports</td></tr>
+      <tr><td>Go</td><td><code>go.mod</code></td><td><code>go test ./... -json</code></td><td>Go's JSON events</td></tr>
+      <tr><td>Anything else</td><td>&mdash;</td><td>The Scout asks the model to propose the commands from the README, manifests and file tree.</td><td>Whatever the output shows</td></tr>
+    </tbody>
+  </table>
+  <p>Results are read in a fixed order of trust: a <strong>JUnit XML</strong> report if one was written, then the summary line of <strong>pytest</strong>, <strong>Jest</strong>, <strong>Vitest</strong> or <strong>Mocha</strong>, then <strong>go test</strong> JSON events, and as a last resort only the <strong>exit code</strong> (zero counts as one pass, non-zero as one failure). Every result has the same shape: passed, failed, errors, skipped, total, the names of the failing tests, where the numbers came from, and the exit code.</p>
+  <p>The same runner is used four times in a run's life, and each use is stored as a <code>test_runs</code> row with its <strong>phase</strong>: <code>baseline</code> (the Scout, before any change), <code>gate</code> (every Gate attempt), <code>final</code> (Final QA on the target branch) and <code>hidden</code> (the bench's hidden tests). The difference between baseline and gate is what the baseline rule is about (chapter 5).</p>
+  <div class="callout hood"><span class="ttl">Under the hood: the shell runner</span><p>Every command the factory runs for the repo goes through <code>Shell.run()</code> (<code>workspace/shell.py</code>): <code>bash -c</code> in the repo, in its own process group (killed on every exit), with a timeout (900 s by default), stdin closed and git prompts disabled. Commands that come from the repo (install, build, lint, test, run) get an allow-listed environment with every variable whose name contains KEY, TOKEN, SECRET, PASSW, CREDENTIAL or AUTH removed, and are checked against the deny-list first (chapter 9). Each command writes a <code>tool_commands</code> row (command, folder, exit code, duration, timed out, last 20,000 characters of output) and a <code>tool.command</code> event. Detection also sets the run command and port (from a <code>Dockerfile</code> <code>EXPOSE</code>, compose <code>ports</code>, a <code>PORT=</code> in <code>.env.example</code>, or 8000, 3000 or 8080 by stack).</p></div>
+
+  <h2 id="s7-bench"><span class="n">7.3</span>The bench runner</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The bench is a dress rehearsal. It runs the whole factory on a sample problem exactly as on the day, including a change request in the middle and a time limit, then grades the result with tests the factory never saw. It is how the team tunes prompts, limits and model choices, and how it will show evidence to judges once a key is available.</p></div>
+  <p><code>autominds bench [--problems GLOB] [--profile NAME] [--models PATH]</code> runs every matching problem in <code>bench/problems/</code>, one after another. For each one:</p>
+  <ol>
+    <li>Copy the problem's <code>repo/</code> to <code>runs/bench-src/&lt;problem&gt;-&lt;time&gt;/work</code>, make it a git repository, and make a bare clone, <code>remote.git</code>, that plays the team's fork.</li>
+    <li>Create a run against that remote with a freeze set <code>time_budget_min</code> minutes from now (rounded up to the minute), so the wind-down and final phases happen as on the day.</li>
+    <li>After <code>change_request_after_min</code> minutes, inject <code>change_request.md</code> as a change request, if the run is still going.</li>
+    <li>Wait for the run (budget plus 10 minutes of slack); abort it if it is still running.</li>
+    <li>Clone the remote again into a fresh folder, install, copy in the hidden tests and run <code>hidden_cmd</code>. A problem that needs a running service gets its URL from <code>deploy.json</code>; if the deploy was not healthy, the passed count is forced to 0.</li>
+    <li>Store a <code>bench_results</code> row (problem, profile, run id, hidden passed and total, tokens, cost, duration) and a <code>test_runs</code> row with phase <code>hidden</code>, and print a table line.</li>
+  </ol>
+  <table class="compact">
+    <thead><tr><th>Problem</th><th>Shape</th><th style="width:16%">Budget</th><th style="width:28%">Change request</th></tr></thead>
+    <tbody>
+      <tr><td><code>py-todo-api</code></td><td>Add tags to a FastAPI todo service (pytest)</td><td>60 min</td><td>At minute 20: tags become case-insensitive</td></tr>
+      <tr><td><code>node-notes-app</code></td><td>Paginate an Express notes list (Vitest)</td><td>60 min</td><td>At minute 15</td></tr>
+      <tr><td><code>greenfield-shortener</code></td><td>Empty repo: build a URL shortener; graded as a black box over HTTP</td><td>60 min</td><td>At minute 25</td></tr>
+      <tr><td><code>java-inventory</code></td><td>Low-stock alerts on a Spring Boot 3 API (Maven, slower suite)</td><td>90 min</td><td>None</td></tr>
+    </tbody>
+  </table>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The bench needs a model key and <strong>has not been run live yet</strong>. The Bench page in Figure 32 shows sample rows. A bench session forces status posts and intake adapters off, so it never posts to the organizers; it takes the single-instance lock and serves the portal on port 8100 while it runs. <code>--profile</code> is only a label stored on the result rows; <code>--models</code> loads another models file for that session.</p></div>
+
+  <h3>The bake-off script</h3>
+  <p><code>scripts/bakeoff.py</code> answers one question: which coding agent works better through our gateway? It gives one agent (<code>--hands opencode</code> or <code>miniswe</code>) one model (<code>--model</code>) and the whole problem statement as a single task, then runs the hidden tests, repeating <code>--repeat</code> times (default 2). Each run uses a throwaway data folder and a free port, never the real <code>data/</code> or <code>runs/</code>. It prints, and with <code>--out</code> appends, CSV rows with the columns <code>hands, model, repeat, ok, hidden_passed, hidden_total, llm_calls, tokens_in, tokens_out, cost_usd, duration_s</code>.</p>
+  <p>The decision rule in <code>docs/decisions.md</code> is: highest hidden pass rate first, then fewest tokens, then shortest wall time, over the matrix {OpenCode, mini-swe-agent} &times; {qwen3-coder, deepseek-v3.2} &times; 2 repeats. Two known limits: the script never sends the change request, so on <code>py-todo-api</code> the best possible score is 7 of 10; and the first repeat pays OpenCode's one-time download in its duration.</p>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The bake-off result is <strong>pending</strong>: it needs <code>OPENROUTER_API_KEY</code>. Until it runs, the default stays <code>hands: opencode</code>.</p></div>
+
+  <h2 id="s7-services"><span class="n">7.4</span>The intake runner</h2>
+  <p>Change requests reach the run's inbox by three paths: the <strong>Change request</strong> box on the Factory Floor, <code>POST /api/runs/{id}/change-requests</code>, and optional <strong>intake adapters</strong> configured for the day in <code>config/factory.yaml</code>. The intake runner is a background thread that polls the adapters every 30 seconds while a run is active.</p>
+  <pre><code>intake_adapters:
+  - {type: poll_url, url: "https://...", extract: "json:data.change_request"}
+  - {type: watch_file, path: "/path/to/change_request.txt"}</code></pre>
+  <ul>
+    <li><strong>poll_url</strong> fetches the URL (10 s timeout). HTTP 204 means &ldquo;nothing yet&rdquo;. Any other non-200 reply, or an HTML page, is reported as an error instead of becoming a change request. <code>extract</code> can pick a value out of a JSON reply (<code>json:&lt;dotted.key&gt;</code>) or out of text (<code>regex:&lt;pattern&gt;</code>, group 1). The same body is never taken twice.</li>
+    <li><strong>watch_file</strong> reads the file whenever its modification time changes, and takes the text if it differs from last time.</li>
+    <li><strong>Safety caps.</strong> Text is cut at 8,000 characters. A text already in the inbox is ignored, also after a restart. At most 3 adapter change requests are taken per run; later ones are logged as suppressed. A failing adapter is reported at most once a minute and never stops the others.</li>
+  </ul>
+  <p>Every change request is stored with status <code>pending</code>, adds one to the run's external inputs, and emits a <code>change_request.received</code> event. Chapter 10 explains when it is applied.</p>
+
+  <h2><span class="n">7.5</span>The status reporter</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A clock on the wall that, every three minutes, fills in the organizers' status form with numbers from the logbook and sends it. If the post fails, it simply tries again next time; it never disturbs the run.</p></div>
+  <p>The reporter is configured in <code>config/status.yaml</code>: <code>enabled</code>, <code>url</code>, <code>method</code> (POST), <code>interval_s</code> (180), <code>headers</code>, <code>body_format</code> (<code>json</code> or <code>form</code>) and <code>fields</code>. Each field is a small template over the run's metrics, for example <code>"{{ m.tests_passing }} of {{ m.tests_total }} passing"</code>; on Saturday only these templates change to match the organizers' format. Appendix A.2 lists every metric.</p>
+  <ul>
+    <li>It posts while the run is <code>running</code> or <code>paused</code>, and once more when the run ends, so the last post shows the final state.</li>
+    <li>Each post (payload, HTTP status, error) is saved in <code>status_posts</code> and emits a <code>status.post</code> event; the Observability page lists them.</li>
+    <li>A template that fails blanks only its own field. Network errors are recorded, never raised. The request times out after 10 s.</li>
+    <li>It ships with <code>enabled: false</code>. <code>autominds status test RUN_ID</code> posts once, regardless of <code>enabled</code>, and prints the payload and the HTTP status.</li>
+  </ul>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>Templates are rendered in a sandboxed Jinja2 environment with strict undefined variables (a typo fails that field instead of printing an empty value silently). The metrics come from <code>compute_metrics()</code> in <code>autominds/metrics.py</code>, which reads only the database.</p></div>
+
+  <h2><span class="n">7.6</span>The watchdog</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A night watchman for the server. <code>autominds start</code> does not run the server directly: it runs the watchdog, which starts the server and restarts it within seconds if it ever dies. On restart, every run that was in progress resumes on its own. No human is needed, so no human input is counted.</p></div>
+  <ul>
+    <li><strong>Restart policy.</strong> Any non-zero exit is restarted after a 2 s pause, up to 20 times in a row. A server that ran for at least 5 minutes before dying resets the count, because that is a new crash, not a crash loop. Exit code 0 ends the watchdog.</li>
+    <li><strong>Exit 3 is final.</strong> It means another AutoMinds process holds the lock (or the server could not start); restarting cannot fix that, so the watchdog stops and says so.</li>
+    <li><strong>Terminal-proof.</strong> The watchdog ignores SIGHUP (sent when a terminal closes) and starts the server in its own session. Ctrl-C or SIGTERM is forwarded to the server, which gets 15 s to stop before it is killed. Running it inside <code>tmux</code> or <code>screen</code> is still the safe way.</li>
+    <li><strong>Honest counting.</strong> The watchdog passes the restart number to the new server in <code>AUTOMINDS_RESTART_COUNT</code>. The server then logs &ldquo;server restarted by watchdog&rdquo; (not a human input). A restart without that variable is logged as &ldquo;server restarted manually&rdquo; and counts one human input per resumed run.</li>
+  </ul>
+  <div class="callout hood"><span class="ttl">Under the hood: the single-instance lock</span><p><code>acquire_instance_lock()</code> in <code>autominds/app.py</code> takes an exclusive <code>flock</code> on <code>data/autominds.lock</code> for the life of the process. <code>serve</code>, <code>run</code>, <code>resume</code> and <code>bench</code> exit with code 3 if it is held. Only the lock holder resumes interrupted runs at start-up, so two processes can never drive the same run.</p></div>
+
+  <h2><span class="n">7.7</span>The human-question broker</h2>
+  <p>Only the Analyst asks questions in the current code, and only for blocking ambiguities. The broker stores the question with its options, default and a deadline (<code>question_timeout_s</code>, 180 s), shows it on the Factory Floor with a countdown, marks the agent as <em>waiting</em>, and checks for an answer every second. An answer adds one human input and emits <code>human.answer</code>; a timeout takes the default, emits <code>human.timeout</code>, and counts nothing. A question still open when the server restarts is marked <em>expired</em>, because nobody is waiting for its answer any more.</p>
+
+  <h2><span class="n">7.8</span>The freeze clock</h2>
+  <p>The freeze clock turns the time of day into a <strong>phase</strong>: <code>normal</code>, <code>wind_down</code>, <code>final</code> or <code>frozen</code>. Stations do not read the clock themselves; the orchestrator checks it at every boundary and acts on phase changes, the checkpoint and push retries. Chapter 10 is about the clock.</p>
+</section>

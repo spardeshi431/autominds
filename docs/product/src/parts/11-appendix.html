@@ -1,0 +1,164 @@
+
+<!-- ================================================================ APPENDIX -->
+<section class="chapter" id="s15">
+  <h1 class="ch"><span class="num">Appendix</span>Reference tables</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">Lookup material for engineers: every HTTP endpoint, the status payload and run metrics, all limits and timings, and every event type.</p>
+
+  <h2 id="ap-api"><span class="n">A.1</span>API endpoints</h2>
+  <p>All on the AutoMinds server (default <code>http://127.0.0.1:8100</code>). The portal uses only these.</p>
+  <table class="compact">
+    <thead><tr><th style="width:9%">Method</th><th style="width:40%">Path</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td>POST</td><td><code>/g/{run}/{agent}/{task}/v1/chat/completions</code></td><td>The Model Gateway (OpenAI-compatible; streaming supported). <code>task</code> is <code>-</code> for none.</td></tr>
+      <tr><td>GET</td><td><code>/g/{run}/{agent}/{task}/v1/models</code></td><td>The allowed model keys, in OpenAI list format.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs</code></td><td>All runs, newest first, with progress, cost, tokens and duration.</td></tr>
+      <tr><td>POST</td><td><code>/api/runs</code></td><td>Create and start a run. Form fields: <code>problem</code>, <code>repo_url</code> or <code>empty=true</code>, <code>target_branch</code>, <code>freeze_at</code>, <code>checkpoint_at</code>, <code>standards</code> (files), and the run options <code>stop_after</code> (<code>spec</code>, <code>plan</code>, <code>review</code>, <code>merge</code>, <code>full</code>), <code>push</code>, <code>final_qa</code>, <code>deploy</code>. Returns <code>run_id</code>.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}</code></td><td>The run row, its metrics, stations, tasks, artifact list and <code>options</code>.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/events</code></td><td>Events; filters <code>after</code>, <code>type</code>, <code>agent</code>, <code>task</code>, <code>limit</code> (default 500, at most 2,000).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/audit.json</code></td><td>The whole event log as a downloadable JSON file.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/stream</code></td><td>Server-sent events: each new event, metrics every 2 s, a heartbeat every 15 s; resumes from <code>Last-Event-ID</code>.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/agents</code></td><td>One card per agent: status, step, model, calls, tokens, cost, time spent.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/timeline</code></td><td>Station visits with agent, task, start, end and status.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/usage?group=agent|model|task</code></td><td>Calls, tokens and cost grouped.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/llm-calls</code></td><td>Call summaries; filters <code>agent</code>, <code>model</code>, <code>task</code>.</td></tr>
+      <tr><td>GET</td><td><code>/api/llm-calls/{call_id}</code></td><td>One call with its full request and response.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/transcript</code></td><td>One time-ordered list of model calls, commands, coding-agent steps and key events; filters <code>agent</code>, <code>task</code>, <code>after</code> (a cursor), <code>limit</code> (default 500, at most 2,000); <code>bodies=false</code> returns light model calls (no messages, reply and tool arguments cut at 2,000 characters).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/transcript/llm-calls/{call_id}</code></td><td>One model call of the run in full, as the default transcript returns it; 404 if it belongs to another run.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/transcript/agents</code></td><td>Every agent with its numbers of calls, commands and steps.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/refs</code></td><td>The branches and commits of the run that may be browsed: start, target, task branches, task commits.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/tree?ref=</code></td><td>Every file of a ref, with its size (at most 5,000).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/file?ref=&amp;path=</code></td><td>One file's text (at most 200 KB), or a binary flag.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/repo/compare?base=&amp;head=[&amp;path=]</code></td><td>Changed files between two refs with line counts; with <code>path</code>, that file's diff (at most 300 KB).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/stages</code></td><td>Station visits with the artifacts each wrote, and each task's base, head and changed files.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/artifacts/{name}</code></td><td>An artifact's text (registered names only).</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/status-posts</code></td><td>Every status post with payload and HTTP status.</td></tr>
+      <tr><td>GET</td><td><code>/api/runs/{id}/questions</code></td><td>Questions asked to humans in this run.</td></tr>
+      <tr><td>POST</td><td><code>/api/questions/{qid}/answer</code></td><td>Answer a question (<code>{"answer": "..."}</code>); 409 if it is no longer open.</td></tr>
+      <tr><td>POST</td><td><code>/api/runs/{id}/change-requests</code></td><td>Submit a change request (<code>{"text": "..."}</code>); 409 for an aborted run.</td></tr>
+      <tr><td>POST</td><td><code>/api/runs/{id}/pause</code>, <code>/resume</code>, <code>/abort</code></td><td>Run controls; each counts as a human input. 409 when not allowed in the current status.</td></tr>
+      <tr><td>GET</td><td><code>/api/models</code></td><td>Every model in the active set, with its roles and whether it is allowed.</td></tr>
+      <tr><td>POST</td><td><code>/api/models/{key}/test</code></td><td>One-attempt test of one model (JSON mode if enabled).</td></tr>
+      <tr><td>POST</td><td><code>/api/probe</code></td><td>Start a probe in the background (202); 409 if one is already running.</td></tr>
+      <tr><td>GET</td><td><code>/api/probe/latest</code>, <code>/api/probe/suggested</code></td><td>The latest probe batch, and the ladders it suggests (<code>suggested</code> answers 404 before any probe).</td></tr>
+      <tr><td>GET</td><td><code>/api/bench</code></td><td>All bench results.</td></tr>
+      <tr><td>GET, PUT, DELETE</td><td><code>/api/model-set</code></td><td>Read, save (and apply) or remove the portal-connected model set. Keys are never returned.</td></tr>
+      <tr><td>POST</td><td><code>/api/model-set/discover</code></td><td>List a provider's model ids (<code>GET {base}/models</code>, 10 s, 1 MB).</td></tr>
+      <tr><td>POST</td><td><code>/api/model-set/auto-assign</code></td><td>Preview the automatic ladders for a draft set, without saving.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="keep">
+  <h2 id="ap-status"><span class="n">A.2</span>Status payload and run metrics</h2>
+  <p>The status payload is whatever <code>fields</code> in <code>config/status.yaml</code> say. The shipped templates are:</p>
+  <pre><code>team:             "AutoMinds"
+task:             "{{ m.current_task_index }} of {{ m.tasks_total }} · {{ m.current_task_title }}"
+station:          "{{ m.station }}"
+tests:            "{{ m.tests_passing }} of {{ m.tests_total }} passing"
+commits:          "{{ m.commits }}"
+cost:             "${{ '%.2f'|format(m.cost_usd) }}"
+stuck_on:         "{{ m.stuck_on }}"
+percent_complete: "{{ m.percent_complete|round|int }}"</code></pre>
+  </div>
+  <p>Templates can use any of these metrics (<code>RunMetrics</code>, computed by <code>compute_metrics()</code> from the database):</p>
+  <table class="compact">
+    <thead><tr><th style="width:26%">Metric <code>m.&hellip;</code></th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>tasks_total</code>, <code>tasks_done</code>, <code>tasks_blocked</code></td><td>Tasks in the plan; merged (or reviewed, in review mode); blocked.</td></tr>
+      <tr><td><code>current_task_index</code>, <code>current_task_title</code></td><td>The task in progress (or the next one), by position in the plan.</td></tr>
+      <tr><td><code>percent_complete</code></td><td>Station-based before the plan, then 10 + 85 &times; done / tasks in the plan; 100 when done with every task merged or reviewed, or when the run options stopped it before the tasks.</td></tr>
+      <tr><td><code>station</code>, <code>phase</code></td><td>The current station; the clock phase from the latest <code>clock.phase</code> event.</td></tr>
+      <tr><td><code>stuck_on</code></td><td>&ldquo;waiting for answer: &hellip;&rdquo;, &ldquo;task N: reason&rdquo; for the latest blocked task, or &ldquo;nothing&rdquo;.</td></tr>
+      <tr><td><code>tests_passing</code>, <code>tests_failing</code>, <code>tests_total</code></td><td>From the latest Gate or Final QA test run (failing includes errors).</td></tr>
+      <tr><td><code>tests_written</code></td><td>Latest total minus the baseline total.</td></tr>
+      <tr><td><code>commits</code>, <code>push_failing</code></td><td>Recorded commits; whether the last push failed.</td></tr>
+      <tr><td><code>tokens_in</code>, <code>tokens_out</code>, <code>cost_usd</code></td><td>Sums over the run's model calls.</td></tr>
+      <tr><td><code>human_inputs</code>, <code>external_inputs</code></td><td>The two counters on the run.</td></tr>
+      <tr><td><code>elapsed_s</code></td><td>Seconds since the run was created (frozen at the last event once the run has stopped).</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="ap-limits"><span class="n">A.3</span>Limits and timings</h2>
+  <table class="compact">
+    <thead><tr><th style="width:44%">Limit</th><th style="width:16%">Value</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td>Fix attempts per task before escalation</td><td>3 (+1 escalated)</td><td><code>limits.max_fix_attempts</code></td></tr>
+      <tr><td>Review rounds per task</td><td>2</td><td><code>limits.max_review_rounds</code></td></tr>
+      <tr><td>Question timeout</td><td>180 s</td><td><code>limits.question_timeout_s</code></td></tr>
+      <tr><td>Repo command timeout (install, build, lint, test)</td><td>900 s</td><td><code>limits.command_timeout_s</code></td></tr>
+      <tr><td>Coding-agent run</td><td>1,200 s, min 60 s</td><td><code>limits.hands_timeout_s</code>, cut at the final phase</td></tr>
+      <tr><td>Tasks per plan</td><td>1 to 8</td><td><code>limits.plan_min_tasks</code>, <code>plan_max_tasks</code></td></tr>
+      <tr><td>Diff size per task</td><td>3,000 lines</td><td><code>limits.max_diff_lines</code> (lock files excluded)</td></tr>
+      <tr><td>Run token budget</td><td>5,000,000</td><td><code>limits.run_token_budget</code> (warn at 80%)</td></tr>
+      <tr><td>Wind-down, final phase</td><td>30, 10 min before freeze</td><td><code>clock.wind_down_min</code>, <code>final_min</code></td></tr>
+      <tr><td>Gateway retries on one model</td><td>2, 5, 15, 30 s; &le; 120 s</td><td><code>gateway/core.py</code></td></tr>
+      <tr><td>Upstream model request timeout</td><td>300 s (10 s connect)</td><td><code>gateway/core.py</code></td></tr>
+      <tr><td>Models per ladder (portal, auto-assign)</td><td>1 to 3</td><td><code>probe/runner.py</code> <code>LADDER_LEN</code></td></tr>
+      <tr><td>JSON reply tries</td><td>2 per model, 2 models</td><td><code>llm.py</code></td></tr>
+      <tr><td>Plan re-asks after validation errors</td><td>2</td><td><code>stations/planner.py</code></td></tr>
+      <tr><td>Automatic retries of the run sequence</td><td>3, 60 s apart</td><td><code>orchestrator.py</code></td></tr>
+      <tr><td>Tries to apply one change request</td><td>3</td><td><code>orchestrator.py</code></td></tr>
+      <tr><td>Adapter change requests per run; text size</td><td>3; 8,000 chars</td><td><code>intake.py</code></td></tr>
+      <tr><td>Intake poll interval; poll timeout</td><td>30 s; 10 s</td><td><code>intake.py</code></td></tr>
+      <tr><td>Status post interval; request timeout</td><td>180 s; 10 s</td><td><code>status.yaml</code>; <code>status_reporter.py</code></td></tr>
+      <tr><td>Await-change-request poll</td><td>5 s</td><td><code>orchestrator.py</code></td></tr>
+      <tr><td>Push timeout; retry of a failed push</td><td>120 s; every 60 s</td><td><code>workspace/git.py</code>; <code>orchestrator.py</code></td></tr>
+      <tr><td>Final push</td><td>3 tries, 15 s apart</td><td><code>orchestrator.py</code></td></tr>
+      <tr><td>Deploy health check; alive check; Docker</td><td>60 s; 10 s; 900 s</td><td><code>stations/deployer.py</code></td></tr>
+      <tr><td>mini-swe-agent steps; per command</td><td>40; 300 s</td><td><code>hands/miniswe_runner.py</code></td></tr>
+      <tr><td>Brief: file lines; file chars; failure chars; rules; map files</td><td>400; 40,000; 6,000; 10; 8</td><td><code>hands/brief.py</code>, <code>workspace/repomap.py</code></td></tr>
+      <tr><td><code>context.md</code> for Analyst and Planner; Planner repo map</td><td>6,000; 8,000 chars</td><td><code>orchestrator.py</code>, <code>stations/planner.py</code></td></tr>
+      <tr><td>Reviewer diff</td><td>30,000 chars</td><td><code>stations/reviewer.py</code></td></tr>
+      <tr><td>Standards per document; all documents</td><td>30,000; 60,000 chars</td><td><code>stations/standards.py</code></td></tr>
+      <tr><td>Final QA test names; test file size</td><td>800; 300 KB</td><td><code>stations/qa.py</code></td></tr>
+      <tr><td>Stored command output</td><td>last 20,000 chars</td><td><code>workspace/shell.py</code>, <code>hands/base.py</code></td></tr>
+      <tr><td>Watchdog: restarts in a row; reset after; pause; stop grace</td><td>20; 300 s; 2 s; 15 s</td><td><code>watchdog.py</code></td></tr>
+      <tr><td>Probe: bugfix test limit; max output tokens</td><td>60 s; 2,048</td><td><code>probe/checks.py</code></td></tr>
+      <tr><td>Model discovery: time; size</td><td>10 s; 1 MB</td><td><code>api/routes.py</code></td></tr>
+      <tr><td>Repo browser: git query; tree; file; diff</td><td>10 s; 5,000 files; 200 KB; 300 KB</td><td><code>workspace/gitread.py</code></td></tr>
+      <tr><td>Transcript: page; text per message or output; coding-agent file</td><td>500 (max 2,000); 20,000 chars; 20,000 lines or 20 MB</td><td><code>transcript.py</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="ap-events"><span class="n">A.4</span>Event types</h2>
+  <p>The 35 event types in <code>autominds/events.py</code>, as they appear in the audit log's Type filter.</p>
+  <table class="compact">
+    <thead><tr><th style="width:30%">Type</th><th>Emitted when</th></tr></thead>
+    <tbody>
+      <tr><td><code>run.created</code></td><td>A run is created (repo URL, target branch, standards documents, run options).</td></tr>
+      <tr><td><code>run.started</code></td><td>A run starts or resumes (<code>resumed</code> in the payload).</td></tr>
+      <tr><td><code>run.finished</code>, <code>run.failed</code>, <code>run.paused</code>, <code>run.aborted</code></td><td>A run ends in that status; a failure carries the error and the end of its traceback.</td></tr>
+      <tr><td><code>station.enter</code>, <code>station.exit</code></td><td>A station starts, and finishes or fails.</td></tr>
+      <tr><td><code>llm.call</code></td><td>A model call succeeded (call id, model, tokens, cost).</td></tr>
+      <tr><td><code>tool.command</code></td><td>A shell command ran (command id, exit code, duration, timed out).</td></tr>
+      <tr><td><code>tool.denied</code></td><td>A command was refused by the deny-list.</td></tr>
+      <tr><td><code>hands.step</code></td><td>One step of the coding agent (text, tool use, step finished).</td></tr>
+      <tr><td><code>artifact.written</code></td><td>An artifact file was written (with the station and task that wrote it).</td></tr>
+      <tr><td><code>task.status</code></td><td>A task changed status (developing, gating, reviewing, merged, reviewed, blocked, skipped).</td></tr>
+      <tr><td><code>gate.result</code></td><td>The Gate passed or failed a task, with the reasons.</td></tr>
+      <tr><td><code>review.verdict</code></td><td>The Reviewer approved or requested changes, with the model and items.</td></tr>
+      <tr><td><code>decision</code></td><td>Any decision with its reason: ambiguity resolved, deploy result, skipped task, station skipped by a run option, deferred change request, checkpoint push failed, budget used, model set updated, and more.</td></tr>
+      <tr><td><code>human.question</code>, <code>human.answer</code>, <code>human.timeout</code></td><td>A question was asked, answered, or timed out to its default.</td></tr>
+      <tr><td><code>change_request.received</code>, <code>change_request.applied</code></td><td>A change request arrived (with its source), or was applied (with spec and plan versions).</td></tr>
+      <tr><td><code>replan</code></td><td>The plan was updated after a change request (titles before and after).</td></tr>
+      <tr><td><code>git.commit</code>, <code>git.merge</code></td><td>The factory committed task work, or merged a task into the target.</td></tr>
+      <tr><td><code>git.push</code>, <code>git.push_failed</code></td><td>A push succeeded or failed (with the output tail).</td></tr>
+      <tr><td><code>status.post</code></td><td>A status post was sent (with the HTTP status).</td></tr>
+      <tr><td><code>checkpoint</code></td><td>The checkpoint push succeeded (with the commit SHA), or push is disabled.</td></tr>
+      <tr><td><code>clock.phase</code></td><td>The clock phase changed (<code>from</code>, <code>to</code>).</td></tr>
+      <tr><td><code>retry</code>, <code>fallback</code></td><td>The gateway retried the same model, or moved to the next model on the ladder.</td></tr>
+      <tr><td><code>escalation</code></td><td>A task, or a JSON call, moved to the next model on its ladder.</td></tr>
+      <tr><td><code>error</code></td><td>Something failed and was handled (with the error and, where useful, a traceback tail).</td></tr>
+      <tr><td><code>watchdog.restart</code></td><td>The server restarted and resumed a run (by the watchdog, or manually and counted).</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ================================================================ BACK COVER -->
+<section class="cover back" aria-label="Back cover">
+  <div class="deco" style="width:150mm;height:150mm;left:-55mm;top:-45mm;"></div>
+  <div class="deco" style="width:120mm;height:120mm;right:-45mm;bottom:-35mm;"></div>
+  <div class="logo"><img src="https://coditas-brand-assets.web.app/logos/lite.png" alt="Coditas"></div>
+  <div class="tagline">Clean code evangelists delivering exceptional products with clean code and exceptional UX.</div>
+  <div class="contact">AutoMinds &middot; built for the Coditas AIfwd Buildathon, 12 December 2026<br>coditas.com</div>
+</section>

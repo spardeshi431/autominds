@@ -1,0 +1,304 @@
+
+<!-- ================================================================ 5. STATIONS -->
+<section class="chapter" id="s5">
+  <h1 class="ch"><span class="num">Chapter 5</span>The stations, one by one</h1>
+  <div class="ch-rule"></div>
+  <p class="lede">A station is one worker on the line with one job. This chapter describes all eleven: what each one reads, what it writes, which model role it uses, how it can fail and how the factory recovers, and the exact limits that apply. The chapter ends with the rules that keep the work honest, and with the run options that stop a run early.</p>
+
+  <table class="compact">
+    <thead><tr><th style="width:4%">#</th><th style="width:13%">Station</th><th>Its job in one line</th><th style="width:13%">Model role</th><th style="width:30%">Writes</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>Scout</td><td>Clone, detect commands, run the existing tests, map the code</td><td>scout</td><td><code>context.md</code>, <code>commands.json</code>, <code>baseline.json</code>, <code>repo_map.json</code></td></tr>
+      <tr><td>2</td><td>Standards</td><td>Turn standards documents into a checklist</td><td>standards (only with documents)</td><td><code>standards_checklist.md</code>, <code>skills_index.json</code></td></tr>
+      <tr><td>3</td><td>Analyst</td><td>Problem &#8594; spec with criteria and exact contract</td><td>analyst</td><td><code>spec.md</code>, <code>spec.json</code>, <code>contract.json</code>, <code>spec_v1.json</code></td></tr>
+      <tr><td>4</td><td>Planner</td><td>Spec &#8594; 1 to 8 ordered tasks</td><td>planner</td><td><code>plan.json</code>, <code>plan.md</code></td></tr>
+      <tr><td>5</td><td>Developer</td><td>The coding agent implements one task, with tests</td><td>developer</td><td>code on <code>autominds/task-&lt;n&gt;</code>, a transcript</td></tr>
+      <tr><td>6</td><td>Gate</td><td>Run tests and rule checks; pass or fail</td><td>none</td><td><code>gate_&lt;n&gt;.json</code></td></tr>
+      <tr><td>7</td><td>Reviewer</td><td>A second model reviews the diff</td><td>reviewer</td><td><code>review_&lt;n&gt;_&lt;round&gt;.json</code></td></tr>
+      <tr><td>8</td><td>Merge</td><td>Commit, merge into the target, push</td><td>none</td><td>commits</td></tr>
+      <tr><td>9</td><td>Final QA</td><td>Full suite on the target; map criteria to tests</td><td>qa</td><td><code>acceptance.json</code></td></tr>
+      <tr><td>10</td><td>Deployer</td><td>Start the app locally and check it answers</td><td>none</td><td><code>deploy.json</code>, <code>deploy.log</code></td></tr>
+      <tr><td>11</td><td>Reporter</td><td>Write the final report from the database</td><td>reporter</td><td><code>REPORT.md</code></td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 5.1. The eleven stations. Artifacts are written to <code>runs/&lt;run_id&gt;/artifacts/</code> and listed in the <code>artifacts</code> table. A run's options can leave out stations 4 to 10 (section 5.2); Scout, Standards, Analyst and Reporter always run.</p>
+
+  <div class="callout hood"><span class="ttl">Under the hood: what every station has in common</span>
+    <p>Every station runs through <code>Orchestrator._station()</code>. Before it starts, a <strong>boundary check</strong> (<code>_boundary</code>) looks for a pause or abort request, checks the token budget, and ticks the freeze clock (phase changes, the checkpoint push, retries of a failed push). The station then gets a <code>stations</code> row with status <code>running</code>, the run's <code>current_station</code> is updated, a <code>station.enter</code> event is emitted and the agent's status becomes <code>working</code>. On success the row becomes <code>done</code>; on an exception it becomes <code>failed</code> with the error text, and a <code>station.exit</code> event is emitted either way. Top-level stations already <code>done</code> are not run again after a restart; their result is rebuilt from their artifact files.</p>
+  </div>
+
+  <div class="callout plain"><span class="ttl">In plain words: what happens when something goes wrong outside a task</span>
+    <p>If a station before or after the task loop fails (a network blip during the clone, a model that will not produce a valid spec), the factory does not give up at once. It records the error, waits a minute and tries the whole sequence again, skipping the stations that already finished. After three such automatic retries it marks the run <em>failed</em>; a failed run can always be resumed. Automatic retries are not human inputs.</p>
+  </div>
+
+  <!-- SCOUT -->
+  <div class="station-head" id="st-scout"><h3>1 &middot; Scout</h3><span><span class="pill v">model role: scout</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The Scout does what a good engineer does in the first hour on a new codebase: clone it, read the README, work out how to install it and run its tests, run the tests to see what already works and what is already broken, sketch a map of the code, and write short onboarding notes for everyone else.</p></div>
+  <dl class="kv">
+    <dt>Reads</dt><dd>The repository URL and target branch; the README (first 4,000 characters); manifest files such as <code>package.json</code>, <code>pyproject.toml</code>, <code>requirements.txt</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>go.mod</code>, <code>Makefile</code>, <code>Dockerfile</code> (first 1,500 characters each); the file tree (3 levels deep, at most 200 entries).</dd>
+    <dt>Writes</dt><dd><code>commands.json</code> (stack, install, test, lint, build and run commands, port, test-report location); <code>baseline.json</code> (the starting test result); <code>repo_map.json</code> (every source file with its functions and classes); <code>context.md</code> (a model-written summary of at most 60 lines); one <code>test_runs</code> row with phase <code>baseline</code>.</dd>
+    <dt>Steps</dt><dd>Clone into <code>runs/&lt;run_id&gt;/repo</code> &#8594; check out the target branch &#8594; detect the stack and commands from files (chapter 7) &#8594; if no test command was found, ask the model &#8594; install &#8594; run the baseline tests &#8594; build the repo map &#8594; ask the model for <code>context.md</code>.</dd>
+    <dt>Fails when</dt><dd>The clone fails, or the summary call fails. Recovery: the automatic retry described above. An install that fails is logged and the Scout carries on. If no test command can be found, the Scout continues without one; the Gate will then refuse every change with &ldquo;there is no test command&rdquo; until a later re-detection finds one.</dd>
+    <dt>Limits</dt><dd>Install and baseline commands time out after 900 s (<code>command_timeout_s</code>).</dd>
+  </dl>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p><code>autominds/stations/scout.py</code>, <code>run_scout()</code>. <strong>Greenfield</strong> (an empty project) is detected by <code>is_greenfield()</code>: the repo holds nothing but <code>.git</code>, files starting with <code>readme</code> or <code>license</code>, <code>docs</code>, <code>.autominds</code> and <code>.venv</code>. A greenfield run skips the install and the baseline. After a task is merged with still no test command, <code>redetect_commands()</code> detects again on the new code (the scaffold now names the stack), installs, and rewrites <code>commands.json</code>. A test-report glob suggested by the model is rejected if it is absolute or contains <code>..</code>. The repo map (<code>workspace/repomap.py</code>) uses regular expressions for Python, JavaScript, TypeScript, Java and Go symbols, covers at most 400 files, skips <code>.git</code>, <code>node_modules</code>, <code>.venv</code>, <code>dist</code>, <code>build</code>, <code>target</code> and lists files over 512 KB without symbols. It is rebuilt after every merge.</p>
+  </div>
+
+  <!-- STANDARDS -->
+  <div class="station-head"><h3>2 &middot; Standards</h3><span><span class="pill v">model role: standards (only with documents)</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Company standards documents are long. A reviewer needs a short list of things to check. The Standards station turns whatever documents were uploaded with the run into at most 25 numbered, checkable rules, and files each document under a topic (UI, API, testing or general) so the right reference can be handed to the developer for the right task.</p></div>
+  <dl class="kv">
+    <dt>Reads</dt><dd>The documents uploaded with the run, copied to <code>runs/&lt;run_id&gt;/inputs/</code>. PDF text is extracted with pypdf. Each document is cut to at most 30,000 characters, and all of them together to about 60,000.</dd>
+    <dt>Writes</dt><dd><code>standards_checklist.md</code> (the numbered rules) and <code>skills_index.json</code> (topic, title and path of each document).</dd>
+    <dt>No documents</dt><dd>The built-in checklist in <code>prompts/default_standards.md</code> (15 rules) is used, and no model is called.</dd>
+    <dt>Fails when</dt><dd>A document cannot be read: it is skipped with an error event and the others are used.</dd>
+  </dl>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p><code>stations/standards.py</code>. The checklist is cached in <code>data/standards-cache/&lt;sha256&gt;.md</code>, keyed by a hash of all document texts, so the same documents never cost a second model call. Topics come from the file name and the first headings: <code>ui</code> (words ui, brand, frontend), <code>api</code> (api, rest, backend), <code>testing</code> (any word starting with &ldquo;test&rdquo;), else <code>general</code>. A document is offered to a task when its topic equals the task's kind or a word in the task's title.</p>
+  </div>
+
+  <!-- ANALYST -->
+  <div class="station-head"><h3>3 &middot; Analyst</h3><span><span class="pill v">model role: analyst</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The Analyst writes down what &ldquo;done&rdquo; means, as numbered statements anyone can check (&ldquo;AC-2: <code>GET /todos?tag=unknown</code> returns <code>[]</code> with status 200&rdquo;). It also copies, letter for letter, every exact name the problem mentions, because the organizers' hidden tests will call those exact names. A route spelled <code>/todo</code> instead of <code>/todos</code> fails every hidden test, however good the code is.</p></div>
+  <dl class="kv">
+    <dt>Reads</dt><dd>The problem statement, plus any change requests received so far (appended under a &ldquo;Change request&rdquo; heading); the first 6,000 characters of <code>context.md</code>; the JSON schema of a spec.</dd>
+    <dt>Writes</dt><dd><code>spec.json</code> and <code>spec.md</code>; <code>contract.json</code> (the contract items alone); <code>spec_v1.json</code> (the first version, kept as the base for later change requests); one <code>decision</code> event per ambiguity it resolved.</dd>
+    <dt>Questions</dt><dd>An ambiguity is marked <em>blocking</em> only when the answer would change the data model or the public API and neither the repo nor the problem settles it. Blocking ones go to a human with a 180 s countdown; the rest take their default at once. Either way the answer is added to the spec's assumptions.</dd>
+    <dt>Fails when</dt><dd>The model cannot produce a valid spec after its retries and escalation (chapter 2). Recovery: the automatic retry of the run sequence.</dd>
+  </dl>
+  <div class="callout hood"><span class="ttl">Under the hood: the spec's shape</span>
+    <p><code>artifacts.py</code>, class <code>Spec</code>: <code>version</code>, <code>summary</code>, <code>acceptance</code> (each <code>{id: "AC-n", text, status}</code> with status <code>active</code>, <code>added</code>, <code>changed</code> or <code>removed</code>), <code>contract</code> (each <code>{id: "C-n", kind, value, detail, ac}</code>, where <code>kind</code> is <code>route</code>, <code>symbol</code>, <code>file</code>, <code>cli_flag</code>, <code>field</code>, <code>response_shape</code> or <code>other</code> and <code>value</code> is copied verbatim), <code>assumptions</code>, <code>ambiguities</code> (<code>{question, blocking, default, options}</code>) and <code>out_of_scope</code>. The prompt tells the model to put only the bare path in a route's <code>value</code> (<code>/stats/{code}</code>), and the bare name in a symbol's or field's (<code>shorten</code>, <code>tags</code>), because that is what the Gate searches for.</p>
+  </div>
+
+  <!-- PLANNER -->
+  <div class="station-head"><h3>4 &middot; Planner</h3><span><span class="pill v">model role: planner</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The Planner cuts the spec into small jobs that can be built and tested one after another, most important first: the jobs that deliver the exact names in the contract come first, so the core of the feature lands early. Each job lists the criteria it satisfies and the tests it must add. Code then checks the plan like a strict project manager, and sends it back with a list of mistakes if needed.</p></div>
+  <dl class="kv">
+    <dt>Reads</dt><dd>The spec; the first 6,000 characters of <code>context.md</code>; the repo map (up to 8,000 characters); whether the repo is greenfield; the task limits.</dd>
+    <dt>Writes</dt><dd><code>plan.json</code> and <code>plan.md</code>; one <code>tasks</code> row per task with status <code>pending</code>.</dd>
+    <dt>Each task</dt><dd><code>id</code>, <code>title</code>, <code>kind</code> (<code>scaffold</code>, <code>feature</code>, <code>test</code>, <code>deploy</code> or <code>fix</code>), <code>goal</code>, <code>acceptance</code> (AC ids), <code>contract_items</code> (C ids), <code>files</code>, <code>new_files</code>, <code>tests_to_add</code>, <code>depends_on</code>.</dd>
+    <dt>Checks</dt><dd>Between 1 and 8 tasks; ids unique and increasing; every referenced AC and contract item exists; dependencies only on earlier tasks; every active AC and every contract item covered by some task; in a greenfield repo, task 1 is a <code>scaffold</code>. A listed file that does not exist yet is moved to <code>new_files</code>.</dd>
+    <dt>Fails when</dt><dd>The plan is still invalid after two re-asks (three tries in all). Recovery: the automatic retry of the run sequence.</dd>
+    <dt>Limits</dt><dd><code>plan_min_tasks: 1</code>, <code>plan_max_tasks: 8</code>.</dd>
+  </dl>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>The design spec says 3 to 8 tasks; the code (and this guide) uses 1 to 8, from <code>config/factory.yaml</code>. A small problem may legitimately be one task.</p></div>
+
+  <!-- DEVELOPER -->
+  <div class="station-head" id="st-dev"><h3>5 &middot; Developer (the hands)</h3><span><span class="pill v">model role: developer</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The builder. AutoMinds prepares a one-page job sheet for the task (the <strong>task brief</strong>) and hands it to a borrowed coding agent, which reads files, edits them, runs the tests and stops when it thinks the job is done. The agent works on its own branch and is not allowed to commit or push: AutoMinds commits only after its own checks pass.</p></div>
+  <dl class="kv">
+    <dt>Reads</dt><dd>The task brief: goal, criteria, contract items, the likely files (trimmed), a code map excerpt, the top standards rules, matching reference documents, the test command, the previous failure and any review items. Chapter 8 shows exactly how it is assembled.</dd>
+    <dt>Writes</dt><dd>Edits in the working tree on branch <code>autominds/task-&lt;n&gt;</code>; a transcript in <code>runs/&lt;run_id&gt;/hands/</code>; a <code>hands.step</code> event per agent step; one <code>tool_commands</code> row for the whole agent run.</dd>
+    <dt>Fails when</dt><dd>The agent exits with an error or runs out of time. That is one failed attempt; its error text goes into the next attempt's brief.</dd>
+    <dt>Limits</dt><dd>20 minutes per agent run (<code>hands_timeout_s: 1200</code>), shortened so it never runs into the final phase before the freeze (but never below 60 s).</dd>
+  </dl>
+  <p>Each attempt starts on a fresh branch created from the current target head, so a failed attempt never leaves debris for the next one. The two coding agents, OpenCode and mini-swe-agent, are described in chapter 7.</p>
+
+  <!-- GATE -->
+  <div class="station-head"><h3>6 &middot; Gate</h3><span><span class="pill t">no model: plain code</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The inspector. The Gate runs the project's real build and test commands and checks a list of rules. It uses no model, so it cannot be talked into passing anything. If any check fails, the work goes back to the Developer with the exact reasons and the end of the test output.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:26%">Check</th><th>Fails the task when</th></tr></thead>
+    <tbody>
+      <tr><td>Install</td><td>(Re-run only when the change touched a manifest or lock file; never fails the gate by itself.)</td></tr>
+      <tr><td>Build</td><td>A build command exists and exits non-zero.</td></tr>
+      <tr><td>Lint</td><td>Never: the result is recorded and shown to the Reviewer.</td></tr>
+      <tr><td>Tests run</td><td>There is no test command, the command was denied, or it timed out.</td></tr>
+      <tr><td>New failures</td><td>Any failing test that was not already failing at baseline. Also when tests fail but their names cannot be read and there are more failures than at baseline, or the command exits non-zero with no failures reported.</td></tr>
+      <tr><td>Test-change rule</td><td>A test file that existed was deleted; a file has fewer test definitions than before; a skip marker was added. (Edits to existing tests go to the Reviewer.)</td></tr>
+      <tr><td>Contract</td><td>A contract item of this task cannot be found in the code, or an item delivered by an earlier merged task has disappeared.</td></tr>
+      <tr><td>New tests</td><td>The total number of tests did not grow (tasks of kind feature, fix, test and scaffold).</td></tr>
+      <tr><td>Diff size</td><td>More than 3,000 added plus removed lines, not counting lock files.</td></tr>
+      <tr><td>Secrets</td><td>An added line looks like an AWS access key, a private key, an <code>sk-</code> API key or a GitHub token.</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 5.2. Gate checks, in the order they run (<code>stations/gate.py</code>).</p>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p>The Gate first stages everything (<code>git add -A</code>) and judges the staged tree against the task's base commit, so it sees exactly what the agent changed. Tests run with <code>PYTHONDONTWRITEBYTECODE=1</code> and stale JUnit reports are deleted first. &ldquo;New failures&rdquo; compares failing test ids with <code>baseline.failing</code>; &ldquo;new tests&rdquo; compares the total with the last merged task's gate result (or the baseline). The result goes to <code>gate_&lt;n&gt;.json</code> (<code>GateResult</code>: passed, reasons, tests, new_failures, tests_added, test_changes, contract_missing, diff_lines, secrets, lint_ok, build_ok, failure_text, lint_output), a <code>test_runs</code> row with phase <code>gate</code>, and a <code>gate.result</code> event. The failure text handed back to the Developer has the reasons, up to 20 failing test names and the last 6,000 characters of test output.</p>
+  </div>
+
+  <!-- REVIEWER -->
+  <div class="station-head"><h3>7 &middot; Reviewer</h3><span><span class="pill v">model role: reviewer</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A second pair of eyes, deliberately a different model, preferably from a different family than the one that wrote the code, because models from the same family tend to share blind spots. It reads the change against the task's criteria, the contract and the standards checklist, and either approves it or lists what must change.</p></div>
+  <dl class="kv">
+    <dt>Reads</dt><dd>The task goal and its criteria; its contract items; the standards checklist; the lint result; the list of existing test files the change modified; the diff (cut to 30,000 characters).</dd>
+    <dt>Writes</dt><dd><code>review_&lt;n&gt;_&lt;round&gt;.json</code> (<code>verdict</code>, <code>items</code> with severity <code>must</code> or <code>should</code>, <code>test_modifications</code>, <code>summary</code>) and a <code>review.verdict</code> event.</dd>
+    <dt>Verdict</dt><dd>Any <code>must</code> item means <em>changes requested</em>. Code adds a <code>must</code> item for every modified existing test file that the Reviewer did not approve with a citation of an active acceptance criterion.</dd>
+    <dt>Then</dt><dd><em>Approve</em>: on to Merge. <em>Changes requested</em> with review rounds left (at most 2 per task): back to the Developer with the items; this does not use up a fix attempt. No rounds left, or the wind-down has begun: the work is merged anyway and a decision &ldquo;merged with open review items&rdquo; is logged, unless an unapproved test modification remains, which is never merged.</dd>
+  </dl>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>If the reviewer model cannot produce a valid review even after its retries and escalation, the change is <strong>approved</strong> with the summary &ldquo;reviewer unavailable&rdquo; and an error event is logged. The Gate has already passed at that point, and test-file edits are still checked by code. Look for this error in the audit log if reviews seem too easy.</p></div>
+
+  <!-- MERGE -->
+  <div class="station-head"><h3>8 &middot; Merge</h3><span><span class="pill t">no model: plain code</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Shipping. Merge commits the task's work with a clear message, merges it into the target branch with a merge commit (so each task stays visible in the history), and pushes the target branch to the team's fork straight away, so the submission is always up to date.</p></div>
+  <dl class="kv">
+    <dt>Commit</dt><dd><code>&lt;type&gt;(task-&lt;n&gt;): &lt;title&gt;</code>, then the goal, then <code>Refs: AC-1, AC-2</code>. The type follows the task kind: scaffold &#8594; <code>chore</code>, feature &#8594; <code>feat</code>, test &#8594; <code>test</code>, deploy &#8594; <code>build</code>, fix &#8594; <code>fix</code>.</dd>
+    <dt>Merge</dt><dd><code>git merge --no-ff</code> into the target with the message <code>merge: task-&lt;n&gt; &lt;title&gt;</code>, then <code>git push</code> to <code>origin</code> (or the first remote if there is no <code>origin</code>), when pushing is enabled (<code>push: true</code>) and a remote exists.</dd>
+    <dt>Fails when</dt><dd>The merge conflicts: it is aborted, the attempt counts as failed, and the next attempt starts again from the current target. A failed <em>push</em> does not fail the task: the run is flagged <code>push_failing</code> and the push is retried about once a minute and again at the end.</dd>
+    <dt>Afterwards</dt><dd>The new test totals become the reference for the next task, the repo map is rebuilt, and commands are re-detected if there is still no test command.</dd>
+    <dt>Run options</dt><dd>Merge does not run in a run that stops at the spec, the plan or the review (section 5.2). With push switched off it still merges, locally, and pushes nothing.</dd>
+  </dl>
+
+  <!-- FINAL QA -->
+  <div class="station-head" id="st-qa"><h3>9 &middot; Final QA, and the one-time coverage task</h3><span><span class="pill v">model role: qa</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The final inspection of what will actually be submitted. Final QA checks out the target branch, runs the whole test suite once more, and then asks: for each acceptance criterion, which tests prove it? A criterion with no test is a gap. The factory fills gaps once, with one extra task whose only job is to add the missing tests.</p></div>
+  <dl class="kv">
+    <dt>Reads</dt><dd>The target branch; the test command; the active criteria; the names of all tests found in tracked test files (up to 800 names; files over 300 KB are skipped).</dd>
+    <dt>Writes</dt><dd><code>acceptance.json</code>: one row per criterion (<code>ac</code>, <code>covered_by</code>, <code>status</code> covered or uncovered), the full-suite result, and <code>mapped</code>; a <code>test_runs</code> row with phase <code>final</code>.</dd>
+    <dt>Honesty</dt><dd>Only test names that really exist are kept; any name the model invents is dropped.</dd>
+    <dt>Coverage task</dt><dd>Added at most once per run, only if the mapping worked, at least one criterion is uncovered, the clock is in the normal phase and the token budget is not exhausted. It is a <code>test</code> task titled &ldquo;Coverage: tests for AC-&hellip;&rdquo; with up to 8 existing test files as context, and it goes through the normal Developer, Gate, Reviewer, Merge loop. Final QA then runs once more (<code>final_qa_recheck</code>).</dd>
+    <dt>Fails when</dt><dd>The mapping call fails: <code>mapped</code> is set to false and an error is logged. A failure in Final QA never stops the report from being written.</dd>
+  </dl>
+
+  <!-- DEPLOYER -->
+  <div class="station-head"><h3>10 &middot; Deployer</h3><span><span class="pill t">no model: plain code</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The Deployer tries to start the finished app on this machine, the way a person would, and checks that it answers. It tries Docker Compose first, then a plain Dockerfile, then the run command the Scout detected.</p></div>
+  <dl class="kv">
+    <dt>Order</dt><dd>A compose file (<code>docker compose -p autominds-&lt;run&gt; up -d --build</code>) &#8594; a <code>Dockerfile</code> (<code>docker build</code> and <code>docker run</code>) &#8594; the detected run command. Docker is skipped if it is not installed; a failed Docker attempt is cleaned up before the run command is tried.</dd>
+    <dt>Healthy means</dt><dd>An HTTP request to <code>http://127.0.0.1:&lt;port&gt;/</code> gets any answer below 500 within 60 s. With no known port: the process is still alive after 10 s.</dd>
+    <dt>Writes</dt><dd><code>deploy.json</code> (method, URL, healthy, detail, process id, port) and, for a run command, its output in <code>runs/&lt;run_id&gt;/deploy.log</code>.</dd>
+    <dt>Fails when</dt><dd>Nothing starts, or nothing answers. The result is recorded as not healthy; the report is still written.</dd>
+  </dl>
+  <div class="callout hood"><span class="ttl">Under the hood</span>
+    <p><code>stations/deployer.py</code>. A run command gets a free port (the detected one if it is free), the environment variables <code>PORT</code> and <code>SERVER_PORT</code>, and the port number inside the command is rewritten (<code>--port 8000</code>, <code>:8000</code>, <code>PORT=8000</code>). It starts in its own process group with an allow-listed environment; a process left by an earlier attempt is stopped first, using the recorded start time to avoid killing a recycled process id. Docker commands time out after 900 s. If nothing is runnable the result is <code>method: none</code>; unlike an idea in the design spec, no extra task is added.</p>
+  </div>
+
+  <!-- REPORTER -->
+  <div class="station-head"><h3>11 &middot; Reporter</h3><span><span class="pill v">model role: reporter (summary only)</span></span></div>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The Reporter writes <code>REPORT.md</code> for the judges. A model writes only a short paragraph of prose; every table and every number is taken straight from the database.</p></div>
+  <p><code>REPORT.md</code> has these sections: a <strong>Summary</strong> (at most 150 words, written by the model from a list of facts); <strong>Tasks</strong> (id, title, kind, status, attempts, review rounds, model, blocked reason); <strong>Tests</strong> (baseline versus final); <strong>Acceptance</strong> (covered criteria and the tests that cover them); <strong>Commits</strong>; <strong>Tokens &amp; Cost</strong> (totals, by agent and by model); <strong>Human inputs</strong> (questions, human and external input counts); <strong>Change requests</strong>; <strong>Decisions</strong> (up to 200); <strong>Deploy</strong>; and a <strong>Timeline</strong> of every station with its duration. If the summary call fails, the report says &ldquo;Summary unavailable.&rdquo; and is written anyway.</p>
+</section>
+
+<!-- ================================================================ RULES -->
+<section class="sub" id="s5-rules">
+  <h2><span class="n">5.1</span>The rules that keep the work honest</h2>
+
+  <h3>The baseline rule</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Some repositories arrive with tests that already fail. Those are not the factory's fault, and it does not try to fix them unless the problem asks. But any test that passed at the start and fails now is the factory's to fix. That is why the Scout runs the tests before touching anything.</p></div>
+  <p>The Gate compares the names of today's failing tests with the baseline's failing tests (<code>baseline.json</code>). Only new names count as new failures.</p>
+
+  <h3>The test-change rule</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>The easiest way to make a test suite pass is to delete or loosen the tests. The factory forbids that. A test that existed may never be deleted or skipped. It may be <em>changed</em> only when a requirement changed that behaviour, and then the Reviewer must approve each changed file, naming the requirement.</p></div>
+  <ul>
+    <li><strong>Deleted test file</strong> (including a rename to a non-test name) &#8594; the Gate fails.</li>
+    <li><strong>Fewer test definitions</strong> in a file than before (<code>def test_</code>, <code>it(</code>, <code>test(</code>, <code>@Test</code>, <code>func Test</code>) &#8594; the Gate fails.</li>
+    <li><strong>A new skip marker</strong> (<code>@pytest.mark.skip</code>, <code>pytest.skip(</code>, <code>.skip(</code>, <code>xit(</code>, <code>xdescribe(</code>, <code>@Disabled</code>, <code>@Ignore</code>, <code>t.Skip(</code>) &#8594; the Gate fails.</li>
+    <li><strong>Any edit to an existing test file</strong>, including a loosened assertion &#8594; the Reviewer must approve that file with an active AC id; otherwise code adds a <code>must</code> item, and an unapproved test modification is never merged.</li>
+  </ul>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>workspace/testdiff.py</code>, <code>analyze_test_changes()</code>. A file counts as a test file if its name matches <code>test_*.py</code>, <code>*_test.py</code>, <code>*.test.js/ts(x)</code>, <code>*.spec.js/ts(x)</code> or <code>*_test.go</code>, or if it sits under a <code>test</code>, <code>tests</code> or <code>__tests__</code> folder. The comparison is between the staged tree and the task's base commit. The approval check is <code>_apply_rules()</code> in <code>stations/reviewer.py</code>.</p></div>
+
+  <h3>The contract check</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>Before merging, the Gate searches the code for every exact name the task promised. If the problem said <code>GET /tags</code>, the word <code>tags</code> must appear as a route segment somewhere in the non-test code. It is a quick, mechanical check, not a proof, but it catches the most expensive mistake on the day: a correct feature under the wrong name.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:20%">Contract kind</th><th>How it is checked (<code>git grep</code> over non-test, non-documentation files)</th></tr></thead>
+    <tbody>
+      <tr><td><code>file</code></td><td>The path (or glob) exists in the repo.</td></tr>
+      <tr><td><code>route</code></td><td>The longest static path segment appears as a segment, for example <code>stats</code> from <code>GET /stats/{code}</code>. Routes with no static segment are left to the Reviewer and Final QA.</td></tr>
+      <tr><td><code>symbol</code>, <code>field</code></td><td>The bare identifier appears as a whole word: <code>def shorten(url: str)</code> &#8594; <code>shorten</code>.</td></tr>
+      <tr><td><code>cli_flag</code></td><td>The flag name appears as a whole word: <code>--port</code> &#8594; <code>port</code>.</td></tr>
+      <tr><td><code>response_shape</code></td><td>Not checked by code; left to the Reviewer and Final QA.</td></tr>
+      <tr><td><code>other</code></td><td>A single token is searched for; a whole sentence is not checked.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Fix attempts and escalation</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A task gets three tries on the developer ladder's first model. If all three fail the Gate, the fourth try goes to the next, usually stronger, model on the ladder: the factory &ldquo;escalates&rdquo; the problem to a model with more expertise. Review rounds are counted separately and do not use up tries.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:26%">Attempt</th><th>Model</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>1, 2, 3</td><td>Developer ladder, first model</td><td>Each failed attempt adds its failure text to the next brief.</td></tr>
+      <tr><td>4</td><td>Developer ladder, second model</td><td>An <code>escalation</code> event is logged. Only if the ladder has a second model, the token budget is not exhausted and the clock is in the normal phase.</td></tr>
+      <tr><td>After that</td><td>&mdash;</td><td>The task is <strong>blocked</strong> (see below).</td></tr>
+    </tbody>
+  </table>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p><code>Orchestrator._do_task()</code> allows <code>max_fix_attempts + 1</code> attempts; <code>_developer_model()</code> picks <code>ladder[1]</code> once <code>attempts &ge; max_fix_attempts</code> (or on the retry of a blocked task). Counters and the last failure are saved after each attempt in the <code>tasks</code> row and <code>task_&lt;n&gt;_state.json</code>, so a restart continues the count instead of starting over. The run's token budget (<code>run_token_budget: 5000000</code>) logs a decision at 80% and, at 100%, stops escalations and the coverage task; it does not stop the run.</p></div>
+
+  <h3>Blocking, and one retry</h3>
+  <p>A task that still fails after its attempts is marked <strong>blocked</strong>, with the first line of its last failure as the reason. Its unfinished work is not thrown away: it is committed on the task's own branch as <code>chore(task-&lt;n&gt;): blocked work in progress</code> (never merged), and the factory returns to the target branch and moves on to tasks that do not depend on it. Tasks whose dependencies never merged are marked <strong>skipped</strong>, with the reason (&ldquo;dependency 2 blocked&rdquo;).</p>
+  <p>When no runnable task is left, each blocked task gets <strong>one more try</strong> on a fresh branch: a single attempt, on the escalated model, with its last failure plus the repository's <code>context.md</code> added to the brief, and its own allowance of review rounds. If that fails too, it stays blocked, and the Floor's <em>Stuck on</em> line names it.</p>
+
+  <h3>Wind-down and park on freeze</h3>
+  <p>From the <strong>wind-down</strong> (30 minutes before the freeze) no new task starts: tasks not yet started are marked skipped with the reason <code>freeze</code>, and a task already in progress gets one last attempt, with no escalation. When the clock reaches the <strong>final phase</strong> (10 minutes before the freeze), any task still in progress is stopped and <strong>parked</strong>: blocked with the reason <code>freeze</code>, its edits committed on its own branch, never merged. If the freeze itself has already passed, the edits are dropped instead, because nothing may be committed after the freeze. Chapter 10 covers the clock.</p>
+</section>
+
+<!-- ================================================================ RUN OPTIONS -->
+<section class="sub" id="s5-options">
+  <h2><span class="n">5.2</span>Stopping early, skipped stations and review mode</h2>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>By default a run goes all the way: it builds every task, merges each one into the target branch, pushes it, checks the finished result and starts the app. Sometimes you want less: only a spec to read, only a plan, or the code built and reviewed but not shipped yet. Each run can be told how far to go (<strong>Run until</strong>) and whether to push, run the final QA and deploy. Whatever you choose, the factory still writes its report, and it says plainly which stations it left out.</p></div>
+  <table class="compact">
+    <thead><tr><th style="width:22%">Run until (portal)</th><th style="width:14%"><code>--stop-after</code></th><th>Stations that run</th><th style="width:26%">Target branch</th></tr></thead>
+    <tbody>
+      <tr><td>Spec only</td><td><code>spec</code></td><td>Scout, Standards, Analyst, then the Reporter</td><td>Untouched, nothing pushed</td></tr>
+      <tr><td>Plan</td><td><code>plan</code></td><td>As above, plus the Planner</td><td>Untouched, nothing pushed</td></tr>
+      <tr><td>Review &mdash; no merge</td><td><code>review</code></td><td>As above, plus Developer, Gate and Reviewer for every task, on stacked branches</td><td>Untouched, nothing pushed</td></tr>
+      <tr><td>Merge &mdash; no QA or deploy</td><td><code>merge</code></td><td>As above, plus Merge after each task</td><td>Merged; pushed unless push is off</td></tr>
+      <tr><td>Everything (the default)</td><td><code>full</code></td><td>All eleven stations</td><td>Merged; pushed unless push is off</td></tr>
+    </tbody>
+  </table>
+  <p class="tcap">Table 5.3. How far a run goes (<code>autominds/runoptions.py</code>). The Reporter always runs.</p>
+  <p>Three switches sit next to <em>Run until</em>:</p>
+  <ul>
+    <li><strong>Push to remote</strong> (CLI: <code>--no-push</code> switches it off). Ticked, the run follows <code>push</code> in <code>config/factory.yaml</code>; unticked, it never pushes the target: not after a merge, not at the checkpoint, not at the end. It matters only for <em>Merge</em> and <em>Everything</em>, because the shorter runs never push.</li>
+    <li><strong>Final QA</strong> (<code>--no-qa</code>). Off: no full-suite check of the target and no coverage task.</li>
+    <li><strong>Deploy</strong> (<code>--no-deploy</code>). Off: the app is not started.</li>
+  </ul>
+  <p>Final QA and Deploy matter only for <em>Everything</em>. The portal greys out the switches that a <em>Run until</em> choice makes irrelevant.</p>
+
+  <h3>Skipped stations</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>A station the options leave out does not silently vanish, and it is never shown as done or as failed. It is recorded as <strong>skipped</strong>, with the reason &ldquo;run option&rdquo;, and the Floor, the Changes page and the report all say so. A run that stopped where it was told to is simply <em>done</em>, and its progress reads 100%.</p></div>
+  <div class="callout hood"><span class="ttl">Under the hood</span><p>The options are stored as JSON in <code>runs.options_json</code> when the run is created, and never change. For each station they leave out, <code>Orchestrator._skip_stations()</code> writes one <code>stations</code> row with status <code>skipped</code> and detail <code>run option</code>, and a <code>decision</code> event &ldquo;skipped &lt;station&gt; (run option)&rdquo;, in pipeline order. After a <em>spec</em> or <em>plan</em> stop, a change request still pending is marked <em>deferred</em> (&ldquo;the run stops after the plan&rdquo;). <code>REPORT.md</code> opens with a line such as <code>Run options: run until review (no merge) | push off | final QA off | deploy off</code>, then <code>Skipped by run options: merge, final_qa, deploy</code>, and says <em>skipped (run option)</em> under Acceptance and Deploy. The progress percentage counts a <code>reviewed</code> task like a merged one, and is 100% for a finished run that its options stopped before the tasks.</p></div>
+
+  <h3>Review mode: stacked branches, the target untouched</h3>
+  <div class="callout plain"><span class="ttl">In plain words</span><p>In review mode the factory does all the real work (it writes the code, runs the tests and has every change reviewed) but ships nothing to the target. Instead of merging a finished task into the team's branch, it leaves it on the task's own branch and starts the next task on top of it, like a stack of trays. The last branch of the stack holds all the work. The target branch stays exactly as it was when the run started: nothing is merged or pushed to it, so people can read the result before anything is merged.</p></div>
+  <figure>
+  <svg viewBox="0 0 640 262" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" role="img" aria-label="Merged tasks compared with stacked branches">
+    <line x1="322" y1="8" x2="322" y2="236" stroke="#EBE9EF" stroke-width="1.2"/>
+    <text x="10" y="18" font-size="10" font-weight="700" fill="#171717">Everything (the default): merge after each task</text>
+    <text x="336" y="18" font-size="10" font-weight="700" fill="#171717">Review &#8212; no merge: stacked branches</text>
+    <!-- left: merge after each task -->
+    <g fill="none" stroke="#11CAE6" stroke-width="1.8">
+      <path d="M40,150 C56,150 62,100 80,100 C98,100 104,150 120,150"/>
+      <path d="M120,150 C136,150 142,100 160,100 C178,100 184,150 200,150"/>
+      <path d="M200,150 C216,150 222,100 240,100 C258,100 264,150 280,150"/>
+    </g>
+    <line x1="28" y1="150" x2="300" y2="150" stroke="#9900E6" stroke-width="2.4"/>
+    <circle cx="40" cy="150" r="6" fill="#fff" stroke="#9900E6" stroke-width="2"/>
+    <g fill="#9900E6"><circle cx="120" cy="150" r="6"/><circle cx="200" cy="150" r="6"/><circle cx="280" cy="150" r="6"/></g>
+    <g fill="#11CAE6"><circle cx="80" cy="100" r="5"/><circle cx="160" cy="100" r="5"/><circle cx="240" cy="100" r="5"/></g>
+    <g font-size="8.3" fill="#0a8fa3" text-anchor="middle" font-family="JetBrains Mono, monospace"><text x="80" y="88">task-1</text><text x="160" y="88">task-2</text><text x="240" y="88">task-3</text></g>
+    <text x="28" y="174" font-size="9" font-weight="600" fill="#9900E6">main: each task merged, then pushed</text>
+    <g font-size="8.8" fill="#171717"><text x="28" y="200">Each task branch starts from main, which</text><text x="28" y="213">already holds every earlier task.</text></g>
+    <!-- right: stacked branches -->
+    <g fill="none" stroke="#11CAE6" stroke-width="1.8">
+      <path d="M360,180 C382,180 398,140 420,140"/>
+      <path d="M420,140 C442,140 468,100 490,100"/>
+      <path d="M490,100 C512,100 538,60 560,60"/>
+    </g>
+    <line x1="348" y1="180" x2="630" y2="180" stroke="#9900E6" stroke-width="2.4"/>
+    <circle cx="360" cy="180" r="6" fill="#fff" stroke="#9900E6" stroke-width="2"/>
+    <g fill="#11CAE6"><circle cx="420" cy="140" r="5"/><circle cx="490" cy="100" r="5"/><circle cx="560" cy="60" r="5"/></g>
+    <g font-size="8.3" fill="#0a8fa3" font-family="JetBrains Mono, monospace"><text x="426" y="157">autominds/task-1</text><text x="496" y="117">autominds/task-2</text><text x="570" y="63">task-3</text></g>
+    <text x="570" y="76" font-size="8.4" fill="#736A85">holds tasks 1 to 3</text>
+    <text x="348" y="200" font-size="9" font-weight="600" fill="#9900E6">main: untouched, nothing pushed</text>
+    <g font-size="8.8" fill="#171717"><text x="348" y="222">Each task branch starts from the one before it,</text><text x="348" y="235">so later tasks build on earlier, reviewed work.</text></g>
+    <!-- legend -->
+    <g font-size="8.6" fill="#736A85">
+      <circle cx="16" cy="252" r="4.5" fill="#fff" stroke="#9900E6" stroke-width="1.8"/><text x="26" y="255">run start</text>
+      <circle cx="96" cy="252" r="4.5" fill="#9900E6"/><text x="106" y="255">merge commit on main</text>
+      <circle cx="222" cy="252" r="4" fill="#11CAE6"/><text x="232" y="255">task commit on its own branch</text>
+    </g>
+  </svg>
+  <figcaption><b>Figure 4.</b> The target branch in a normal run and in review mode. Notice that in review mode <code>main</code> never moves, and that the last task branch already contains the work of the tasks before it.</figcaption>
+  </figure>
+  <div class="callout hood long"><span class="ttl">Under the hood</span>
+    <ul>
+      <li><strong>Where a branch starts.</strong> <code>Orchestrator._task_start()</code>: the first task branch starts at the target head, each later one at the tip of the task reviewed last (the <code>tasks</code> row with status <code>reviewed</code> and the newest <code>reviewed_at</code>). That start is also the Gate's base commit, so each task is judged on its own changes.</li>
+      <li><strong>Instead of Merge.</strong> After the Reviewer, <code>commit_task()</code> commits the work on <code>autominds/task-&lt;n&gt;</code> with the usual message. The task becomes <code>reviewed</code>, and its <code>head_sha</code> (the branch tip) and <code>reviewed_at</code> are written in the same update. A task that depends on a reviewed task may run, as if it were merged.</li>
+      <li><strong>No pushes of the target.</strong> <code>RunOptions.effective_push()</code> is false for <em>spec</em>, <em>plan</em> and <em>review</em>, whatever <code>push</code> says: the target is never pushed or merged, a checkpoint is recorded as &ldquo;checkpoint: push disabled&rdquo;, and the task branches stay local, in <code>runs/&lt;run_id&gt;/repo</code>.</li>
+      <li><strong>Reference totals.</strong> The test totals to beat come from the newest reviewed task's Gate result, and the contract items of reviewed tasks count as delivered, exactly as merged ones do in a normal run.</li>
+      <li><strong>In every run.</strong> Each task records <code>base_sha</code> (where its branch started) and <code>head_sha</code> (its merge commit, or its reviewed tip), and the Scout writes <code>start.json</code> with the commit the run started from. The Repo and Changes pages (chapter 11) use them.</li>
+    </ul>
+  </div>
+  <div class="callout watch"><span class="ttl">Watch out</span><p>A run that stops before merging, or has push switched off, never pushes the target (with <em>Review on GitHub</em>, only task branches). It cannot make the 13:30 checkpoint or the 15:30 submission. On the event day the real run keeps the defaults (<em>Everything</em>, push ticked); the other choices are for rehearsals and dry runs.</p></div>
+</section>

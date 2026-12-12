@@ -26,7 +26,7 @@ class StubGateway:
     def __init__(self, bus, replies):
         self.bus, self.replies, self.requests = bus, list(replies), []
 
-    def chat(self, run_id, agent, task_id, body):
+    def chat(self, run_id, agent, task_id, body, **kw):
         self.requests.append(body)
         return {"choices": [{"message": {"role": "assistant", "content": self.replies.pop(0)}}]}
 
@@ -136,7 +136,7 @@ def test_json_without_second_model_raises_after_two_calls(fake_gateway):
 
 def test_reply_without_message_content_is_an_invalid_reply_not_a_crash(bus):
     class Odd(StubGateway):
-        def chat(self, run_id, agent, task_id, body):
+        def chat(self, run_id, agent, task_id, body, **kw):
             self.requests.append(body)
             reply = self.replies.pop(0)
             return reply if isinstance(reply, dict) else {

@@ -12,7 +12,7 @@ Do manual checks in a tmp copy, never inside `repo/`.
 |---|---|---|
 | py-todo-api | `python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt && .venv/bin/python -m pytest -q` | `.venv/bin/python -m pytest -q hidden_tests` |
 | node-notes-app | `npm ci && npm test` | `npx vitest run hidden_tests` |
-| greenfield-shortener | (empty repo) | start the built service, then `BASE_URL=http://localhost:$PORT python3 -m pytest -q hidden_tests/test_blackbox.py` (needs `requests`, `pytest`; e.g. `uv run --with requests --with pytest python -m pytest ...`) |
+| greenfield-shortener | (empty repo) | start the built service, then `BASE_URL=http://localhost:$PORT uv run --no-project --with requests --with pytest python -m pytest -q hidden_tests/test_blackbox.py` (the bench runs the same command, so no system `pytest` or `requests` is needed) |
 | java-inventory | `./mvnw -q -B test` | copy `hidden_tests/*.java` into `src/test/java/com/example/inventory/`, then `./mvnw -q -B test -Dtest='Hidden*'` |
 
 The Maven wrapper (`mvnw` uses `wget` if installed, otherwise `curl`) downloads Maven 3.9.9 on first run; needs network.

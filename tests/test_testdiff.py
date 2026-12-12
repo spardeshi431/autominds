@@ -232,3 +232,13 @@ def test_file_contract_without_extension_accepts_a_doc_variant(tmp_path, value, 
 def test_file_contract_does_not_stretch_beyond_doc_suffixes(tmp_path, value, present):
     (tmp_path / present).write_text("x")
     assert check_contract(tmp_path, [ContractItem(id="C-1", kind="file", value=value)]) == ["C-1"]
+
+
+def test_test_only_items_are_names_that_live_only_in_test_files(contract_repo):
+    from autominds.workspace.testdiff import items_only_in_tests
+    items = [ContractItem(id="C-1", kind="symbol", value="helper_only_in_tests()"),
+             ContractItem(id="C-2", kind="symbol", value="createApp()"),
+             ContractItem(id="C-3", kind="symbol", value="brand_new_fn"),
+             ContractItem(id="C-4", kind="route", value="/only-in-tests"),
+             ContractItem(id="C-5", kind="field", value="helper_only_in_tests")]
+    assert items_only_in_tests(contract_repo, items) == ["C-1", "C-5"]

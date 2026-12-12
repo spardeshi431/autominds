@@ -178,6 +178,21 @@ def _file_found(repo: Path, value: str) -> bool:
                for p in path.parent.iterdir())
 
 
+def items_only_in_tests(repo: Path, items: list[ContractItem]) -> list[str]:
+    """Ids of symbol/field items that the repo has only in test files: an existing test helper the
+    analyst picked up from the code, never something the feature's code will define."""
+    out = []
+    for item in items:
+        if item.kind not in ("symbol", "field") or (args := _grep_args(item)) is None:
+            continue
+        p = subprocess.run(f"git grep -l {args}", shell=True, cwd=repo, capture_output=True,
+                           text=True, errors="replace", check=False)
+        files = p.stdout.splitlines() if p.returncode == 0 else []
+        if files and all(is_test_file(f) for f in files):
+            out.append(item.id)
+    return out
+
+
 def check_contract(repo: Path, items: list[ContractItem], shell: Shell | None = None,
                    run_id: str | None = None, task_id: int | None = None,
                    errors: list[str] | None = None) -> list[str]:

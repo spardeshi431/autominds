@@ -176,6 +176,16 @@ def test_gate_requires_new_tests_for_feature(gate_env):
     assert gate_env.gate(_task(kind="deploy")).passed
 
 
+def test_gate_accepts_a_task_whose_work_is_already_done(gate_env):
+    """Earlier tasks already built and tested this one's contract: nothing to change or add."""
+    gate_env.spec = Spec(summary="s", acceptance=[AcceptanceCriterion(id="AC-1", text="a")],
+                         contract=[ContractItem(id="C-1", kind="symbol", value="add")])
+    r = gate_env.gate(_task(contract_items=["C-1"]))
+    assert r.passed and r.diff_lines == 0
+    # without contract evidence an empty task still has to add its tests
+    assert not gate_env.gate(_task(contract_items=[])).passed
+
+
 def test_gate_lists_modified_existing_tests_without_failing(gate_env):
     _add_mul(gate_env)
     t = gate_env.repo / "tests" / "test_calc.py"

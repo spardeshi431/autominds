@@ -84,3 +84,18 @@ def test_analyst_prompts_ask_for_testable_acs(name, kw):
     from autominds.prompts import render
     text = render(name, **kw)
     assert "exact status code" in text and "No project-wide criteria" in text
+
+
+def test_analyst_drops_contract_names_that_exist_only_in_test_files(ctx_factory):
+    """A helper the analyst saw in the existing tests is not an API: the gate never finds it in
+    code and would fail every attempt of the task that owns it."""
+    ctx = ctx_factory({"analyst": [make_spec(contract=[
+        dict(id="C-1", kind="route", value="/api/todos", ac=["AC-1"]),
+        dict(id="C-2", kind="symbol", value="do", detail="test helper", ac=["AC-1"]),
+        dict(id="C-3", kind="symbol", value="add", ac=["AC-1"])])]}, repo="pyrepo")
+    (ctx.workdir / "tests" / "helpers_test.py").write_text("def do(x):\n    return x\n")
+    ctx.git._must("add -A")
+    spec = run_analyst(ctx, "Build /api/todos", "ctx")
+    assert [c.id for c in spec.contract] == ["C-1", "C-3"]
+    assert any("C-2" in a for a in spec.assumptions)
+    assert "C-2" not in ctx.read_artifact("contract.json")

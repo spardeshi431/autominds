@@ -233,10 +233,15 @@ def _run(ctx, task, spec, commands, base_ref, before, baseline) -> GateResult:
             _describe(by_id[i]) for i in broken))
     contract_missing = contract_missing + broken
 
-    if tests is not None and tests_added <= 0 and task.kind in TESTS_REQUIRED_KINDS:
+    diff_lines, secrets = _scan_diff(git.diff(base_ref, None), _stored_github_token(ctx))
+    # an empty diff whose contract is all present with green tests: earlier tasks already built and
+    # tested this one, so there is nothing to add (without contract evidence, tests are still due)
+    already_done = (diff_lines == 0 and bool(wanted) and not contract_missing
+                    and tests is not None and tests.exit_code == 0
+                    and tests.failed + tests.errors == 0 and not tests.failing)
+    if tests is not None and tests_added <= 0 and task.kind in TESTS_REQUIRED_KINDS and not already_done:
         reasons.append("no new tests were added")
 
-    diff_lines, secrets = _scan_diff(git.diff(base_ref, None), _stored_github_token(ctx))
     if diff_lines > limits.max_diff_lines:
         reasons.append(f"diff too large: {diff_lines} lines > {limits.max_diff_lines}")
     if secrets:

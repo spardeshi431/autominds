@@ -164,3 +164,49 @@ def test_pinned_closed_model_still_raises_model_not_allowed(bus, fake_gateway):
     llm = LLM(fake_gateway(GOOD), "r1", mc)
     with pytest.raises(ModelNotAllowed):
         llm.json("analyst", [{"role": "user", "content": "x"}], Out, model_key="closed")
+
+
+class CutGateway(StubGateway):
+    """Replies are (content, finish_reason) pairs, like a reasoning model that ran out of budget."""
+
+    def chat(self, run_id, agent, task_id, body, **kw):
+        self.requests.append(body)
+        content, finish = self.replies.pop(0)
+        return {"choices": [{"message": {"role": "assistant", "content": content},
+                             "finish_reason": finish}]}
+
+
+def test_json_cut_off_reply_retries_with_a_doubled_budget(bus):
+    gw = CutGateway(bus, [("", "length"), (GOOD, "stop")])
+    out = LLM(gw, "r1", _models()).json("analyst", [{"role": "user", "content": "go"}], Out)
+    assert out == Out(name="a", count=1)
+    assert [r["max_tokens"] for r in gw.requests] == [8192, 16384]
+    retry = gw.requests[1]["messages"][-1]["content"]
+    assert "cut off" in retry and "token limit" in retry
+
+
+def test_json_raised_budget_stays_inside_the_model_context(bus):
+    models = _models()
+    models.models["m1"].context = 12000
+    gw = CutGateway(bus, [('{"name": "a"', "length"), (GOOD, "stop")])
+    LLM(gw, "r1", models).json("analyst", [{"role": "user", "content": "x" * 3500}], Out)
+    first, second = (r["max_tokens"] for r in gw.requests)
+    assert first == 8192 and 8192 < second <= 12000 - 1000
+
+
+def test_json_normal_invalid_reply_keeps_the_budget(bus):
+    gw = CutGateway(bus, [(BAD, "stop"), (GOOD, "stop")])
+    LLM(gw, "r1", _models()).json("analyst", [], Out)
+    assert [r["max_tokens"] for r in gw.requests] == [8192, 8192]
+
+
+def test_text_empty_cut_off_reply_is_asked_again_with_a_doubled_budget(bus):
+    gw = CutGateway(bus, [("", "length"), ("summary", "stop")])
+    assert LLM(gw, "r1", _models()).text("analyst", [{"role": "user", "content": "x"}]) == "summary"
+    assert [r["max_tokens"] for r in gw.requests] == [4096, 8192]
+
+
+def test_text_partial_cut_off_reply_is_kept(bus):
+    gw = CutGateway(bus, [("half a summ", "length")])
+    assert LLM(gw, "r1", _models()).text("analyst", []) == "half a summ"
+    assert len(gw.requests) == 1

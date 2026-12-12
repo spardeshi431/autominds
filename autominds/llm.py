@@ -13,6 +13,10 @@ from autominds.gateway.core import AGENT_ROLE, Gateway
 
 T = TypeVar("T", bound=BaseModel)
 
+CUT_OFF = "length"  # finish_reason of a reply that hit max_tokens
+CHARS_PER_TOKEN = 3.5  # rough prompt estimate when keeping a raised budget inside the context
+CONTEXT_MARGIN = 1000  # tokens kept free for the estimate's error
+
 _FENCE = re.compile(r"```(?:json|JSON)?[ \t]*\n?(.*?)```", re.DOTALL)
 _OPEN_TO_CLOSE = {"{": "}", "[": "]"}
 
@@ -89,9 +93,20 @@ class LLM:
             model = self.models.models.get(ladder[0]) if ladder else None
             return model is not None and model.json_mode
 
+    def _raised_budget(self, model_key: str, messages: list[dict], max_tokens: int) -> int:
+        """Twice `max_tokens` for a reply that was cut off (a reasoning model can spend the whole
+        budget thinking), kept inside the model's context; never lower than `max_tokens`."""
+        try:
+            context = self.models.resolve(model_key)[0].context
+        except Exception:  # noqa: BLE001 - unknown or closed model: the gateway decides
+            return max_tokens * 2
+        prompt = int(sum(len(str(m.get("content") or "")) for m in messages) / CHARS_PER_TOKEN)
+        return max(max_tokens, min(max_tokens * 2, context - prompt - CONTEXT_MARGIN))
+
     def _call(self, agent: str, messages: list[dict], task_id: int | None, model_key: str,
               max_tokens: int, temperature: float | None, json_mode: bool = False,
-              prompt_name: str | None = None) -> str:
+              prompt_name: str | None = None) -> tuple[str, str | None]:
+        """-> (content, finish_reason)"""
         body: dict = {"model": model_key, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             body["temperature"] = temperature
@@ -100,9 +115,10 @@ class LLM:
         extra = {"prompt_name": prompt_name} if prompt_name else {}  # provenance, never in the body
         resp = self.gateway.chat(self.run_id, agent, task_id, body, **extra)
         try:
-            return resp["choices"][0]["message"].get("content") or ""
+            choice = resp["choices"][0]
+            return choice["message"].get("content") or "", choice.get("finish_reason")
         except (KeyError, IndexError, TypeError, AttributeError):
-            return ""  # an empty reply: JSON callers re-ask with the parse error
+            return "", None  # an empty reply: JSON callers re-ask with the parse error
 
     def _default_key(self, agent: str) -> str:
         ladder = self.models.ladder(AGENT_ROLE[agent])
@@ -115,8 +131,16 @@ class LLM:
              model_key: str | None = None, max_tokens: int = 4096,
              temperature: float = 0.2, prompt_name: str | None = None) -> str:
         key = model_key or self._default_key(agent)
-        return self._call(agent, messages, task_id, key, max_tokens, temperature,
-                          prompt_name=prompt_name)
+        content, finish = self._call(agent, messages, task_id, key, max_tokens, temperature,
+                                     prompt_name=prompt_name)
+        if content or finish != CUT_OFF:
+            return content  # a partial text is still usable
+        budget = self._raised_budget(key, messages, max_tokens)
+        if budget == max_tokens:
+            return content
+        content, _ = self._call(agent, messages, task_id, key, budget, temperature,
+                                prompt_name=prompt_name)
+        return content
 
     def _attempt(self, agent: str, messages: list[dict], schema: type[T], task_id: int | None,
                  key: str, max_tokens: int,
@@ -125,16 +149,26 @@ class LLM:
         msgs = list(messages)
         raw = ""
         errors: list[str] = []
+        budget = max_tokens
         for n in range(2):
-            raw = self._call(agent, msgs, task_id, key, max_tokens, 0.2, json_mode=True,
-                             prompt_name=prompt_name)
+            raw, finish = self._call(agent, msgs, task_id, key, budget, 0.2, json_mode=True,
+                                     prompt_name=prompt_name)
             try:
                 return schema.model_validate(extract_json(raw)), raw, ""
             except ValidationError as e:
                 errors = [f"{'.'.join(map(str, d['loc'])) or '(root)'}: {d['msg']}" for d in e.errors()]
             except ValueError as e:
                 errors = [f"Reply is not valid JSON: {e}"]
-            if n == 0:
+            if n == 0 and finish == CUT_OFF:
+                budget = self._raised_budget(key, msgs, budget)
+                msgs = msgs + [
+                    {"role": "assistant", "content": raw},
+                    {"role": "user", "content": (
+                        "Your previous reply was cut off at the token limit before the JSON was "
+                        "complete. Think briefly, then reply with only the complete JSON, "
+                        "matching the required schema.")},
+                ]
+            elif n == 0:
                 msgs = msgs + [
                     {"role": "assistant", "content": raw},
                     {"role": "user", "content": (

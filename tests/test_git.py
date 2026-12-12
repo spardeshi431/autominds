@@ -71,6 +71,24 @@ def test_exclude_appends_patterns(git):
     assert text.count(".autominds/") == 1 and ".venv/" in text
 
 
+def test_test_reports_at_the_root_are_never_committed(git):
+    """ts-nest-tasks: the developer ran jest's junit reporter without the output dir, and the
+    merge committed a 225-line junit.xml into the delivered repo. A source folder named like a
+    report folder deeper in the tree is still code."""
+    from autominds.workspace.git import SCRATCH_EXCLUDES
+    git.exclude(SCRATCH_EXCLUDES)
+    _write(git, "junit.xml", "<testsuites/>\n")
+    for d in ("coverage", "test-results", "src/coverage"):
+        (git.repo / d).mkdir(parents=True)
+    (git.repo / "coverage/lcov.info").write_text("x\n")
+    (git.repo / "test-results/r.xml").write_text("x\n")
+    (git.repo / "src/coverage/report.py").write_text("x = 1\n")
+    git.commit_all("feat: work")
+    files = git.shell.run("r1", "t", "git ls-files", git.repo).output.split()
+    assert "src/coverage/report.py" in files
+    assert not {"junit.xml", "coverage/lcov.info", "test-results/r.xml"} & set(files)
+
+
 def test_merge_conflict_raises_and_aborts(git):
     _write(git, "f.txt", "base\n")
     git.commit_all("chore: base")

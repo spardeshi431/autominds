@@ -24,8 +24,11 @@ SHOW_SCOPE_GIT = (2, 26)  # `git config --show-scope`
 CONFIG_UNSAFE = "local git config overrides network settings; pushing without GitHub credentials"
 URL_NOT_RUN_REPO = "push URL is not the run's repository; pushing without GitHub credentials"
 _SAFE_BRANCH = re.compile(r"\S+")
+# test reports a developer's own test run leaves at the root (jest-junit without its output
+# dir writes ./junit.xml): anchored, so a source folder named `coverage` stays code
 SCRATCH_EXCLUDES = [".autominds/", ".venv/", "node_modules/", "__pycache__/", "*.pyc",
-                    ".pytest_cache/", ".coverage"]
+                    ".pytest_cache/", ".coverage", "/junit.xml", "/coverage/", "/test-results/",
+                    "/.nyc_output/"]
 
 
 class GitError(Exception):
